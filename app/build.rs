@@ -11,6 +11,7 @@ fn main() {
     println!("cargo:rerun-if-changed=app.rc");
     println!("cargo:rerun-if-changed=../crates/dc-release/src/version_info.rs");
     println!("cargo:rerun-if-env-changed=GRAVECORD_BUILD_VERSION");
+    println!("cargo:rerun-if-env-changed=GRAVECORD_BUILD_TAG");
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
     std::fs::copy(
         "assets/branding/gravecord/app/gravecord.ico",
