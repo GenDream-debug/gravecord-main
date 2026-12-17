@@ -127,7 +127,11 @@ fn stepper_button(
         .justify_center()
         .text_size(px(14.))
         .font_weight(FontWeight(700.))
-        .text_color(color(if enabled { "--text-strong" } else { "--text-muted" }))
+        .text_color(color(if enabled {
+            "--text-strong"
+        } else {
+            "--text-muted"
+        }))
         .when(!enabled, |d| d.opacity(0.45).cursor_not_allowed())
         .when(enabled, |d| {
             d.cursor_pointer()
@@ -226,7 +230,8 @@ impl Root {
                         count > 1,
                         move |this, cx| {
                             if let Some(purchase) = this.nitro.purchase.as_mut() {
-                                purchase.extra.gift_quantity = clamp_quantity(count.saturating_sub(1));
+                                purchase.extra.gift_quantity =
+                                    clamp_quantity(count.saturating_sub(1));
                                 purchase.extra.gift_quantity_custom = true;
                             }
                             cx.notify();

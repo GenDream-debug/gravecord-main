@@ -34,19 +34,13 @@ const LAB_PANEL_BG: u32 = 0x071519e6;
 const LAB_TILE_BG: u32 = 0x0c1e24ee;
 
 /// Official Checkpoint 2026 audio CDN URLs (`103254`).
-const BGM_URL: &str =
-    "https://cdn.discordapp.com/assets/content/d271231f4934992caed169c11586a1da060d37b5fd8804b56666b547f03836bd.mp3";
-const SFX_NEXT_URL: &str =
-    "https://cdn.discordapp.com/assets/content/aada5b40828140b41a56df82e81783cd43fd60e30ac1eb3c9f93a087b95dcf03.mp3";
-const SFX_TO_LAB_URL: &str =
-    "https://cdn.discordapp.com/assets/content/04536b9e5b26d0b6e85116ce546b7d5ba97da31e7de7a1e02da262bcd5249bb0.mp3";
-const SFX_CLICK_URL: &str =
-    "https://cdn.discordapp.com/assets/content/82d771ff521a99ea8e26239d2f2e48ae847e39575bc5bce396739b430b8a6fda.mp3";
-const SFX_SAVE_URL: &str =
-    "https://cdn.discordapp.com/assets/content/7ff087600e0a6a745646ef51b33c7e4b77ae940e4d6335769c630c356cb8c378.mp3";
+const BGM_URL: &str = "https://cdn.discordapp.com/assets/content/d271231f4934992caed169c11586a1da060d37b5fd8804b56666b547f03836bd.mp3";
+const SFX_NEXT_URL: &str = "https://cdn.discordapp.com/assets/content/aada5b40828140b41a56df82e81783cd43fd60e30ac1eb3c9f93a087b95dcf03.mp3";
+const SFX_TO_LAB_URL: &str = "https://cdn.discordapp.com/assets/content/04536b9e5b26d0b6e85116ce546b7d5ba97da31e7de7a1e02da262bcd5249bb0.mp3";
+const SFX_CLICK_URL: &str = "https://cdn.discordapp.com/assets/content/82d771ff521a99ea8e26239d2f2e48ae847e39575bc5bce396739b430b8a6fda.mp3";
+const SFX_SAVE_URL: &str = "https://cdn.discordapp.com/assets/content/7ff087600e0a6a745646ef51b33c7e4b77ae940e4d6335769c630c356cb8c378.mp3";
 const GAMETIME_ART_KEY: &str = "checkpoint:gametime-art";
-const GAMETIME_ART_URL: &str =
-    "https://cdn.discordapp.com/assets/content/312abde9b19fcf85150d507de3f33096992506459b895ab3ea8d92c8f1e04a28.png";
+const GAMETIME_ART_URL: &str = "https://cdn.discordapp.com/assets/content/312abde9b19fcf85150d507de3f33096992506459b895ab3ea8d92c8f1e04a28.png";
 
 pub(crate) const KEY_GET: &str = "checkpoint:get";
 pub(crate) const KEY_COMPLETE: &str = "checkpoint:complete";
@@ -176,14 +170,62 @@ impl TraitTab {
     fn earned_suffix(self) -> &'static str {
         let tr = data::is_turkish();
         match self {
-            Self::Base => if tr { "Kazanılan Orijinal:" } else { "Bases Earned:" },
-            Self::OutfitColor => if tr { "Kazanılan Renkler:" } else { "Colorways Earned:" },
-            Self::Face => if tr { "Kazanılan İfadeler:" } else { "Expressions Earned:" },
-            Self::Outfit => if tr { "Kazanılan Kıyafetler:" } else { "Outfits Earned:" },
-            Self::Hat => if tr { "Kazanılan Başlıklar:" } else { "Headwear Earned:" },
-            Self::Shoes => if tr { "Kazanılan Ayakkabılar:" } else { "Shoes Earned:" },
-            Self::Wearable => if tr { "Kazanılan Giyilebilir Öğeler:" } else { "Wearables Earned:" },
-            Self::Aura => if tr { "Kazanılan Auralar:" } else { "Auras Earned:" },
+            Self::Base => {
+                if tr {
+                    "Kazanılan Orijinal:"
+                } else {
+                    "Bases Earned:"
+                }
+            }
+            Self::OutfitColor => {
+                if tr {
+                    "Kazanılan Renkler:"
+                } else {
+                    "Colorways Earned:"
+                }
+            }
+            Self::Face => {
+                if tr {
+                    "Kazanılan İfadeler:"
+                } else {
+                    "Expressions Earned:"
+                }
+            }
+            Self::Outfit => {
+                if tr {
+                    "Kazanılan Kıyafetler:"
+                } else {
+                    "Outfits Earned:"
+                }
+            }
+            Self::Hat => {
+                if tr {
+                    "Kazanılan Başlıklar:"
+                } else {
+                    "Headwear Earned:"
+                }
+            }
+            Self::Shoes => {
+                if tr {
+                    "Kazanılan Ayakkabılar:"
+                } else {
+                    "Shoes Earned:"
+                }
+            }
+            Self::Wearable => {
+                if tr {
+                    "Kazanılan Giyilebilir Öğeler:"
+                } else {
+                    "Wearables Earned:"
+                }
+            }
+            Self::Aura => {
+                if tr {
+                    "Kazanılan Auralar:"
+                } else {
+                    "Auras Earned:"
+                }
+            }
         }
     }
 }
@@ -372,11 +414,10 @@ impl CheckpointStats {
                         name: guild["name"].as_str().unwrap_or_default().to_owned(),
                         icon: guild["icon"].as_str().map(str::to_owned),
                         messages: g["num_messages_sent"].as_f64().unwrap_or(0.0).round() as u64,
-                        voice_minutes: g["num_voice_minutes"].as_f64().unwrap_or(0.0).round() as u64,
-                        days_interacted: g["num_days_interacted"]
-                            .as_f64()
-                            .unwrap_or(0.0)
-                            .round() as u64,
+                        voice_minutes: g["num_voice_minutes"].as_f64().unwrap_or(0.0).round()
+                            as u64,
+                        days_interacted: g["num_days_interacted"].as_f64().unwrap_or(0.0).round()
+                            as u64,
                         days_percentile: g["num_days_interacted_percentile"].as_f64(),
                     });
                 }
@@ -389,7 +430,10 @@ impl CheckpointStats {
             if let Some(arr) = stats["emojis"]["emojis"].as_array() {
                 for e in arr {
                     out.emojis.push(EmojiStatEntry {
-                        id: e["id"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
+                        id: e["id"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned),
                         name: e["name"].as_str().unwrap_or_default().to_owned(),
                         animated: e["animated"].as_bool().unwrap_or(false),
                     });
@@ -561,7 +605,11 @@ impl Default for CheckpointState {
 
 impl CheckpointState {
     fn effective_gain(&self) -> f32 {
-        if self.muted { 0.0 } else { self.volume.clamp(0.0, 1.0) }
+        if self.muted {
+            0.0
+        } else {
+            self.volume.clamp(0.0, 1.0)
+        }
     }
 
     fn sync_bgm_gain(&self) {
@@ -955,10 +1003,7 @@ fn checkpoint_user_avatar_url(id: &str, avatar: Option<&str>) -> Option<String> 
             "https://cdn.discordapp.com/avatars/{id}/{av}.webp?size=160"
         ))
     } else {
-        let idx = id
-            .parse::<u64>()
-            .map(|uid| (uid >> 22) % 6)
-            .unwrap_or(0);
+        let idx = id.parse::<u64>().map(|uid| (uid >> 22) % 6).unwrap_or(0);
         Some(format!(
             "https://cdn.discordapp.com/embed/avatars/{idx}.png"
         ))
@@ -1250,9 +1295,7 @@ impl Root {
                 true
             }
             KEY_SIDEKICK_DM_CHANNEL => {
-                if ok
-                    && let Some(cid) = inner["id"].as_str().and_then(|s| s.parse::<u64>().ok())
-                {
+                if ok && let Some(cid) = inner["id"].as_str().and_then(|s| s.parse::<u64>().ok()) {
                     let msg = if data::is_turkish() {
                         "Checkpoint 2026'da yardımcım sensin!"
                     } else {
@@ -1311,26 +1354,16 @@ impl Root {
             .flex()
             .items_center()
             .justify_center()
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .bg(linear_gradient(
-                        135.,
-                        linear_color_stop(rgba(0x000000e6), 0.0),
-                        linear_color_stop(rgba(0x00000055), 0.52),
-                    )),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .bg(linear_gradient(
-                        315.,
-                        linear_color_stop(rgba(0x000000e6), 0.0),
-                        linear_color_stop(rgba(0x00000000), 0.52),
-                    )),
-            )
+            .child(div().absolute().inset_0().bg(linear_gradient(
+                135.,
+                linear_color_stop(rgba(0x000000e6), 0.0),
+                linear_color_stop(rgba(0x00000055), 0.52),
+            )))
+            .child(div().absolute().inset_0().bg(linear_gradient(
+                315.,
+                linear_color_stop(rgba(0x000000e6), 0.0),
+                linear_color_stop(rgba(0x00000000), 0.52),
+            )))
             .hover(|s| s.bg(rgba(CYAN_PRIMARY)))
             .child(self.anchor_probe("checkpoint-intro-btn"))
             .child(
@@ -1666,16 +1699,11 @@ impl Root {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .bg(linear_gradient(
-                                    135.,
-                                    linear_color_stop(rgba(0x000000cc), 0.0),
-                                    linear_color_stop(rgba(0x00000044), 0.6),
-                                )),
-                        )
+                        .child(div().absolute().inset_0().bg(linear_gradient(
+                            135.,
+                            linear_color_stop(rgba(0x000000cc), 0.0),
+                            linear_color_stop(rgba(0x00000044), 0.6),
+                        )))
                         .child(div().relative().child(icon("checkpoint", 18., "--white"))),
                 )
                 .child(
@@ -1954,24 +1982,23 @@ impl Root {
                         .items_center()
                         .gap(px(10.))
                         .child(
-                            div()
-                                .w(px(110.))
-                                .h(px(24.))
-                                .cursor_pointer()
-                                .child(
-                                    canvas(
-                                        |bounds, window, _| {
-                                            window.insert_hitbox(bounds, HitboxBehavior::Normal)
-                                        },
-                                        move |bounds, hitbox, window, _| {
-                                            let track_y = bounds.center().y - px(2.5);
-                                            let track_w = f32::from(bounds.size.width).max(1.0);
-                                            let ent_move = entity_drag.clone();
-                                            let apply_x = move |pos_x: gpui::Pixels, cx: &mut gpui::App| {
-                                                let v = (f32::from(pos_x - bounds.left()) / track_w)
+                            div().w(px(110.)).h(px(24.)).cursor_pointer().child(
+                                canvas(
+                                    |bounds, window, _| {
+                                        window.insert_hitbox(bounds, HitboxBehavior::Normal)
+                                    },
+                                    move |bounds, hitbox, window, _| {
+                                        let track_y = bounds.center().y - px(2.5);
+                                        let track_w = f32::from(bounds.size.width).max(1.0);
+                                        let ent_move = entity_drag.clone();
+                                        let apply_x =
+                                            move |pos_x: gpui::Pixels, cx: &mut gpui::App| {
+                                                let v = (f32::from(pos_x - bounds.left())
+                                                    / track_w)
                                                     .clamp(0.0, 1.0);
                                                 let _ = ent_move.update(cx, |this, cx| {
-                                                    if let Some(cp) = this.checkpoint_2026.as_mut() {
+                                                    if let Some(cp) = this.checkpoint_2026.as_mut()
+                                                    {
                                                         cp.volume = v;
                                                         cp.muted = v <= 0.005;
                                                         cp.sync_bgm_gain();
@@ -1980,91 +2007,89 @@ impl Root {
                                                 });
                                             };
 
-                                            let hb_down = hitbox.clone();
-                                            let ent_down = entity_drag.clone();
-                                            window.on_mouse_event(
-                                                move |ev: &MouseDownEvent, phase, window, cx| {
-                                                    if phase != DispatchPhase::Bubble
-                                                        || ev.button != MouseButton::Left
-                                                        || !hb_down.is_hovered(window)
+                                        let hb_down = hitbox.clone();
+                                        let ent_down = entity_drag.clone();
+                                        window.on_mouse_event(
+                                            move |ev: &MouseDownEvent, phase, window, cx| {
+                                                if phase != DispatchPhase::Bubble
+                                                    || ev.button != MouseButton::Left
+                                                    || !hb_down.is_hovered(window)
+                                                {
+                                                    return;
+                                                }
+                                                VOL_DRAG.with(|c| c.set(true));
+                                                let v = (f32::from(ev.position.x - bounds.left())
+                                                    / track_w)
+                                                    .clamp(0.0, 1.0);
+                                                let _ = ent_down.update(cx, |this, cx| {
+                                                    if let Some(cp) = this.checkpoint_2026.as_mut()
                                                     {
-                                                        return;
+                                                        cp.volume = v;
+                                                        cp.muted = v <= 0.005;
+                                                        cp.sync_bgm_gain();
                                                     }
-                                                    VOL_DRAG.with(|c| c.set(true));
-                                                    let v = (f32::from(ev.position.x - bounds.left())
-                                                        / track_w)
-                                                        .clamp(0.0, 1.0);
-                                                    let _ = ent_down.update(cx, |this, cx| {
-                                                        if let Some(cp) =
-                                                            this.checkpoint_2026.as_mut()
-                                                        {
-                                                            cp.volume = v;
-                                                            cp.muted = v <= 0.005;
-                                                            cp.sync_bgm_gain();
-                                                        }
-                                                        cx.notify();
-                                                    });
-                                                    cx.stop_propagation();
-                                                },
-                                            );
+                                                    cx.notify();
+                                                });
+                                                cx.stop_propagation();
+                                            },
+                                        );
 
-                                            window.on_mouse_event(
-                                                move |ev: &MouseMoveEvent, phase, _, cx| {
-                                                    if phase != DispatchPhase::Bubble {
-                                                        return;
-                                                    }
-                                                    if VOL_DRAG.with(|c| c.get()) {
-                                                        if ev.pressed_button
-                                                            == Some(MouseButton::Left)
-                                                        {
-                                                            apply_x(ev.position.x, cx);
-                                                        } else {
-                                                            VOL_DRAG.with(|c| c.set(false));
-                                                        }
-                                                        cx.stop_propagation();
-                                                    }
-                                                },
-                                            );
-
-                                            window.on_mouse_event(
-                                                move |ev: &MouseUpEvent, phase, _, _| {
-                                                    if phase == DispatchPhase::Bubble
-                                                        && ev.button == MouseButton::Left
+                                        window.on_mouse_event(
+                                            move |ev: &MouseMoveEvent, phase, _, cx| {
+                                                if phase != DispatchPhase::Bubble {
+                                                    return;
+                                                }
+                                                if VOL_DRAG.with(|c| c.get()) {
+                                                    if ev.pressed_button == Some(MouseButton::Left)
                                                     {
+                                                        apply_x(ev.position.x, cx);
+                                                    } else {
                                                         VOL_DRAG.with(|c| c.set(false));
                                                     }
-                                                },
-                                            );
+                                                    cx.stop_propagation();
+                                                }
+                                            },
+                                        );
 
-                                            let track = gpui::Bounds::new(
+                                        window.on_mouse_event(
+                                            move |ev: &MouseUpEvent, phase, _, _| {
+                                                if phase == DispatchPhase::Bubble
+                                                    && ev.button == MouseButton::Left
+                                                {
+                                                    VOL_DRAG.with(|c| c.set(false));
+                                                }
+                                            },
+                                        );
+
+                                        let track = gpui::Bounds::new(
+                                            point(bounds.left(), track_y),
+                                            size(bounds.size.width, px(5.)),
+                                        );
+                                        window.paint_quad(
+                                            fill(track, rgba(0xffffff33)).corner_radii(px(3.)),
+                                        );
+                                        let filled_w = (track_w * frac).max(0.0);
+                                        if filled_w > 0.5 {
+                                            let active = gpui::Bounds::new(
                                                 point(bounds.left(), track_y),
-                                                size(bounds.size.width, px(5.)),
+                                                size(px(filled_w), px(5.)),
                                             );
                                             window.paint_quad(
-                                                fill(track, rgba(0xffffff33)).corner_radii(px(3.)),
+                                                fill(active, rgba(accent)).corner_radii(px(3.)),
                                             );
-                                            let filled_w = (track_w * frac).max(0.0);
-                                            if filled_w > 0.5 {
-                                                let active = gpui::Bounds::new(
-                                                    point(bounds.left(), track_y),
-                                                    size(px(filled_w), px(5.)),
-                                                );
-                                                window.paint_quad(
-                                                    fill(active, rgba(accent)).corner_radii(px(3.)),
-                                                );
-                                            }
-                                            let knob_x = bounds.left() + px(filled_w) - px(6.);
-                                            let knob = gpui::Bounds::new(
-                                                point(knob_x, bounds.center().y - px(6.)),
-                                                size(px(12.), px(12.)),
-                                            );
-                                            window.paint_quad(
-                                                fill(knob, rgba(0xffffffff)).corner_radii(px(6.)),
-                                            );
-                                        },
-                                    )
-                                    .size_full(),
-                                ),
+                                        }
+                                        let knob_x = bounds.left() + px(filled_w) - px(6.);
+                                        let knob = gpui::Bounds::new(
+                                            point(knob_x, bounds.center().y - px(6.)),
+                                            size(px(12.), px(12.)),
+                                        );
+                                        window.paint_quad(
+                                            fill(knob, rgba(0xffffffff)).corner_radii(px(6.)),
+                                        );
+                                    },
+                                )
+                                .size_full(),
+                            ),
                         )
                         .child(
                             div()
@@ -2165,16 +2190,13 @@ impl Root {
                         .text_color(rgba(CYAN_PRIMARY))
                         .child(cp_str("8hclXY")),
                 )
-                .child(
-                    div()
-                        .text_size(px(14.))
-                        .text_color(rgba(0xdfdfdfaa))
-                        .child(if data::is_turkish() {
-                            "Verilerin derleniyor..."
-                        } else {
-                            "Compiling data..."
-                        }),
-                )
+                .child(div().text_size(px(14.)).text_color(rgba(0xdfdfdfaa)).child(
+                    if data::is_turkish() {
+                        "Verilerin derleniyor..."
+                    } else {
+                        "Compiling data..."
+                    },
+                ))
                 .into_any_element()
         } else {
             let content = match slide {
@@ -2715,91 +2737,85 @@ impl Root {
                             .child(cp_str("TTkbUY")),
                     ),
             )
-            .child(
-                div()
-                    .w(px(380.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.))
-                    .children(top_guilds.into_iter().enumerate().map(|(rank, g)| {
-                        let pic = self.images.get(&format!("cp-guild:{}", g.id)).cloned();
-                        let initial = g
-                            .name
-                            .chars()
-                            .next()
-                            .unwrap_or('#')
-                            .to_uppercase()
-                            .to_string();
-                        div()
-                            .p(px(14.))
-                            .rounded(px(12.))
-                            .bg(rgba(LAB_PANEL_BG))
-                            .border_1()
-                            .border_color(if rank == 0 {
-                                rgba(CYAN_PRIMARY)
-                            } else {
-                                rgba(0x34e2f144)
-                            })
-                            .flex()
-                            .items_center()
-                            .gap(px(14.))
-                            .child(
-                                div()
-                                    .w(px(26.))
-                                    .text_size(px(16.))
-                                    .font_weight(FontWeight(800.))
-                                    .text_color(rgba(CYAN_PRIMARY))
-                                    .child(format!("#{}", rank + 1)),
-                            )
-                            .child(if let Some(p) = pic {
-                                img(p)
-                                    .size(px(48.))
-                                    .rounded(px(10.))
-                                    .object_fit(ObjectFit::Cover)
-                                    .into_any_element()
-                            } else {
-                                div()
-                                    .size(px(48.))
-                                    .rounded(px(10.))
-                                    .bg(rgba(0x1482a744))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_size(px(18.))
-                                    .font_weight(FontWeight(800.))
-                                    .text_color(rgba(CHECKPOINT_WHITE))
-                                    .child(initial)
-                                    .into_any_element()
-                            })
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.))
-                                    .child(
-                                        div()
-                                            .text_size(px(16.))
-                                            .font_weight(FontWeight(700.))
-                                            .text_color(rgba(CHECKPOINT_WHITE))
-                                            .truncate()
-                                            .child(g.name.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(12.))
-                                            .text_color(rgba(0xdfdfdf99))
-                                            .child(format!(
-                                                "{} {} • {}",
-                                                format_number(g.messages),
-                                                dc_intl::t("OIgYlQ"),
-                                                format_duration_short(g.voice_minutes)
-                                            )),
+            .child(div().w(px(380.)).flex().flex_col().gap(px(12.)).children(
+                top_guilds.into_iter().enumerate().map(|(rank, g)| {
+                    let pic = self.images.get(&format!("cp-guild:{}", g.id)).cloned();
+                    let initial = g
+                        .name
+                        .chars()
+                        .next()
+                        .unwrap_or('#')
+                        .to_uppercase()
+                        .to_string();
+                    div()
+                        .p(px(14.))
+                        .rounded(px(12.))
+                        .bg(rgba(LAB_PANEL_BG))
+                        .border_1()
+                        .border_color(if rank == 0 {
+                            rgba(CYAN_PRIMARY)
+                        } else {
+                            rgba(0x34e2f144)
+                        })
+                        .flex()
+                        .items_center()
+                        .gap(px(14.))
+                        .child(
+                            div()
+                                .w(px(26.))
+                                .text_size(px(16.))
+                                .font_weight(FontWeight(800.))
+                                .text_color(rgba(CYAN_PRIMARY))
+                                .child(format!("#{}", rank + 1)),
+                        )
+                        .child(if let Some(p) = pic {
+                            img(p)
+                                .size(px(48.))
+                                .rounded(px(10.))
+                                .object_fit(ObjectFit::Cover)
+                                .into_any_element()
+                        } else {
+                            div()
+                                .size(px(48.))
+                                .rounded(px(10.))
+                                .bg(rgba(0x1482a744))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(18.))
+                                .font_weight(FontWeight(800.))
+                                .text_color(rgba(CHECKPOINT_WHITE))
+                                .child(initial)
+                                .into_any_element()
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .text_size(px(16.))
+                                        .font_weight(FontWeight(700.))
+                                        .text_color(rgba(CHECKPOINT_WHITE))
+                                        .truncate()
+                                        .child(g.name.clone()),
+                                )
+                                .child(
+                                    div().text_size(px(12.)).text_color(rgba(0xdfdfdf99)).child(
+                                        format!(
+                                            "{} {} • {}",
+                                            format_number(g.messages),
+                                            dc_intl::t("OIgYlQ"),
+                                            format_duration_short(g.voice_minutes)
+                                        ),
                                     ),
-                            )
-                    })),
-            )
+                                ),
+                        )
+                }),
+            ))
             .into_any_element()
     }
 
@@ -2947,13 +2963,16 @@ impl Root {
     }
 
     /// Emoji reveal (matching screenshot #8: glowing animated emoji showcase left + big count & top 5 buttons right).
-    fn render_cp_emoji_reveal(&self, state: &CheckpointState, cx: &mut Context<Self>) -> AnyElement {
+    fn render_cp_emoji_reveal(
+        &self,
+        state: &CheckpointState,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let emojis: Vec<&EmojiStatEntry> = state.stats.emojis.iter().take(5).collect();
-        let active_idx = state
-            .active_emoji_idx
-            .min(emojis.len().saturating_sub(1));
+        let active_idx = state.active_emoji_idx.min(emojis.len().saturating_sub(1));
         let active_emoji = emojis.get(active_idx).copied();
-        let active_pic = active_emoji.and_then(|e| self.images.get(&checkpoint_emoji_key(e)).cloned());
+        let active_pic =
+            active_emoji.and_then(|e| self.images.get(&checkpoint_emoji_key(e)).cloned());
         let top_pct = top_percent(state.stats.emojis_percentile);
         let float_y = state.float_offset_y();
 
@@ -3055,60 +3074,65 @@ impl Root {
                             }),
                     )
                     .when(!emojis.is_empty(), |col| {
-                        col.child(div().mt(px(6.)).flex().items_center().gap(px(10.)).children(
-                            emojis.into_iter().enumerate().map(|(i, e)| {
-                                let sel = i == active_idx;
-                                let pic = self.images.get(&checkpoint_emoji_key(e)).cloned();
-                                div()
-                                    .id(SharedString::from(format!("cp-emoji-btn-{i}")))
-                                    .relative()
-                                    .size(px(58.))
-                                    .rounded(px(10.))
-                                    .bg(if sel {
-                                        rgba(0x34e2f133)
-                                    } else {
-                                        rgba(LAB_TILE_BG)
-                                    })
-                                    .border_2()
-                                    .border_color(if sel {
-                                        rgba(CYAN_PRIMARY)
-                                    } else {
-                                        rgba(0xffffff22)
-                                    })
-                                    .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(if let Some(p) = pic {
-                                        img(p)
-                                            .size(px(36.))
-                                            .object_fit(ObjectFit::Contain)
-                                            .into_any_element()
-                                    } else {
-                                        div()
-                                            .text_size(px(26.))
-                                            .child(e.name.clone())
-                                            .into_any_element()
-                                    })
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .bottom(px(2.))
-                                            .right(px(5.))
-                                            .text_size(px(10.))
-                                            .font_weight(FontWeight(800.))
-                                            .text_color(rgba(CYAN_PRIMARY))
-                                            .child(format!("{}", i + 1)),
-                                    )
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(cp) = this.checkpoint_2026.as_mut() {
-                                            cp.active_emoji_idx = i;
-                                            cp.play_sfx("cp26-click", SFX_CLICK_URL);
-                                        }
-                                        cx.notify();
-                                    }))
-                            }),
-                        ))
+                        col.child(
+                            div()
+                                .mt(px(6.))
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .children(emojis.into_iter().enumerate().map(|(i, e)| {
+                                    let sel = i == active_idx;
+                                    let pic = self.images.get(&checkpoint_emoji_key(e)).cloned();
+                                    div()
+                                        .id(SharedString::from(format!("cp-emoji-btn-{i}")))
+                                        .relative()
+                                        .size(px(58.))
+                                        .rounded(px(10.))
+                                        .bg(if sel {
+                                            rgba(0x34e2f133)
+                                        } else {
+                                            rgba(LAB_TILE_BG)
+                                        })
+                                        .border_2()
+                                        .border_color(if sel {
+                                            rgba(CYAN_PRIMARY)
+                                        } else {
+                                            rgba(0xffffff22)
+                                        })
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(if let Some(p) = pic {
+                                            img(p)
+                                                .size(px(36.))
+                                                .object_fit(ObjectFit::Contain)
+                                                .into_any_element()
+                                        } else {
+                                            div()
+                                                .text_size(px(26.))
+                                                .child(e.name.clone())
+                                                .into_any_element()
+                                        })
+                                        .child(
+                                            div()
+                                                .absolute()
+                                                .bottom(px(2.))
+                                                .right(px(5.))
+                                                .text_size(px(10.))
+                                                .font_weight(FontWeight(800.))
+                                                .text_color(rgba(CYAN_PRIMARY))
+                                                .child(format!("{}", i + 1)),
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if let Some(cp) = this.checkpoint_2026.as_mut() {
+                                                cp.active_emoji_idx = i;
+                                                cp.play_sfx("cp26-click", SFX_CLICK_URL);
+                                            }
+                                            cx.notify();
+                                        }))
+                                })),
+                        )
                     }),
             )
             .into_any_element()
@@ -3144,64 +3168,72 @@ impl Root {
                     .line_height(px(88.))
                     .font_weight(FontWeight(800.))
                     .text_color(rgba(CYAN_PRIMARY))
-                    .child(animated_number(state.stats.games_played, state.count_progress())),
+                    .child(animated_number(
+                        state.stats.games_played,
+                        state.count_progress(),
+                    )),
             )
             .when(!games.is_empty(), |col| {
-                col.child(div().flex().flex_wrap().justify_center().gap(px(14.)).children(
-                    games.into_iter().enumerate().map(|(rank, g)| {
-                        let pic = self.images.get(&format!("cp-game:{}", g.id)).cloned();
-                        div()
-                            .w(px(176.))
-                            .p(px(12.))
-                            .rounded(px(12.))
-                            .bg(rgba(LAB_PANEL_BG))
-                            .border_1()
-                            .border_color(if rank == 0 {
-                                rgba(CYAN_PRIMARY)
-                            } else {
-                                rgba(0x34e2f144)
-                            })
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(if let Some(p) = pic {
-                                img(p)
-                                    .size(px(116.))
-                                    .rounded(px(10.))
-                                    .object_fit(ObjectFit::Cover)
-                                    .into_any_element()
-                            } else {
-                                div()
-                                    .size(px(116.))
-                                    .rounded(px(10.))
-                                    .bg(rgba(0x1482a744))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(icon("bot_game_controller", 40., "--white"))
-                                    .into_any_element()
-                            })
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight(700.))
-                                    .text_color(rgba(CHECKPOINT_WHITE))
-                                    .text_center()
-                                    .truncate()
-                                    .w_full()
-                                    .child(format!("#{} {}", rank + 1, g.name)),
-                            )
-                            .when(g.sessions > 0, |c| {
-                                c.child(
+                col.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .justify_center()
+                        .gap(px(14.))
+                        .children(games.into_iter().enumerate().map(|(rank, g)| {
+                            let pic = self.images.get(&format!("cp-game:{}", g.id)).cloned();
+                            div()
+                                .w(px(176.))
+                                .p(px(12.))
+                                .rounded(px(12.))
+                                .bg(rgba(LAB_PANEL_BG))
+                                .border_1()
+                                .border_color(if rank == 0 {
+                                    rgba(CYAN_PRIMARY)
+                                } else {
+                                    rgba(0x34e2f144)
+                                })
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(if let Some(p) = pic {
+                                    img(p)
+                                        .size(px(116.))
+                                        .rounded(px(10.))
+                                        .object_fit(ObjectFit::Cover)
+                                        .into_any_element()
+                                } else {
                                     div()
-                                        .text_size(px(11.))
-                                        .text_color(rgba(CYAN_PRIMARY))
-                                        .child(format!("{} sessions", g.sessions)),
+                                        .size(px(116.))
+                                        .rounded(px(10.))
+                                        .bg(rgba(0x1482a744))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(icon("bot_game_controller", 40., "--white"))
+                                        .into_any_element()
+                                })
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight(700.))
+                                        .text_color(rgba(CHECKPOINT_WHITE))
+                                        .text_center()
+                                        .truncate()
+                                        .w_full()
+                                        .child(format!("#{} {}", rank + 1, g.name)),
                                 )
-                            })
-                    }),
-                ))
+                                .when(g.sessions > 0, |c| {
+                                    c.child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(rgba(CYAN_PRIMARY))
+                                            .child(format!("{} sessions", g.sessions)),
+                                    )
+                                })
+                        })),
+                )
             })
             .into_any_element()
     }
@@ -3525,11 +3557,11 @@ impl Root {
                             .when_some(opt.rarity, |tile, r| {
                                 if r == Rarity::Nitro {
                                     tile.child(
-                                        div()
-                                            .absolute()
-                                            .bottom(px(4.))
-                                            .right(px(4.))
-                                            .child(icon("nitro_wheel", 12., "--white")),
+                                        div().absolute().bottom(px(4.)).right(px(4.)).child(icon(
+                                            "nitro_wheel",
+                                            12.,
+                                            "--white",
+                                        )),
                                     )
                                 } else {
                                     tile.child(
@@ -3892,53 +3924,53 @@ impl Root {
                             .text_color(rgba(CHECKPOINT_WHITE))
                             .child(cp_str("q2nj/Z")),
                     )
-                    .child(div().flex().flex_wrap().gap(px(6.)).children(
-                        tabs.into_iter().map(|tab| {
-                            let sel = tab == active_tab;
-                            div()
-                                .id(SharedString::from(format!("cp-tab-{:?}", tab)))
-                                .h(px(30.))
-                                .px(px(10.))
-                                .rounded(px(6.))
-                                .border_1()
-                                .border_color(if sel {
-                                    rgba(CYAN_PRIMARY)
-                                } else {
-                                    rgba(0xffffff22)
-                                })
-                                .bg(if sel {
-                                    rgba(0x34e2f133)
-                                } else {
-                                    rgba(LAB_TILE_BG)
-                                })
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .text_size(px(12.))
-                                .font_weight(FontWeight(700.))
-                                .text_color(rgba(CHECKPOINT_WHITE))
-                                .child(cp_str(tab.label_key()))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(cp) = this.checkpoint_2026.as_mut() {
-                                        cp.active_finalize_tab = tab;
-                                        cp.hovered_trait_id = None;
-                                        cp.play_sfx("cp26-click", SFX_CLICK_URL);
-                                    }
-                                    this.request_checkpoint_assets(cx);
-                                    cx.notify();
-                                }))
-                        }),
-                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(6.))
+                            .children(tabs.into_iter().map(|tab| {
+                                let sel = tab == active_tab;
+                                div()
+                                    .id(SharedString::from(format!("cp-tab-{:?}", tab)))
+                                    .h(px(30.))
+                                    .px(px(10.))
+                                    .rounded(px(6.))
+                                    .border_1()
+                                    .border_color(if sel {
+                                        rgba(CYAN_PRIMARY)
+                                    } else {
+                                        rgba(0xffffff22)
+                                    })
+                                    .bg(if sel {
+                                        rgba(0x34e2f133)
+                                    } else {
+                                        rgba(LAB_TILE_BG)
+                                    })
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight(700.))
+                                    .text_color(rgba(CHECKPOINT_WHITE))
+                                    .child(cp_str(tab.label_key()))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(cp) = this.checkpoint_2026.as_mut() {
+                                            cp.active_finalize_tab = tab;
+                                            cp.hovered_trait_id = None;
+                                            cp.play_sfx("cp26-click", SFX_CLICK_URL);
+                                        }
+                                        this.request_checkpoint_assets(cx);
+                                        cx.notify();
+                                    }))
+                            })),
+                    )
                     .child(self.render_trait_grid(state, active_tab, cx)),
             )
             .into_any_element()
     }
 
-    fn render_cp_summary(
-        &self,
-        state: &CheckpointState,
-        palette: data::CardPalette,
-    ) -> AnyElement {
+    fn render_cp_summary(&self, state: &CheckpointState, palette: data::CardPalette) -> AnyElement {
         div()
             .w(px(700.))
             .p(px(28.))
@@ -3988,16 +4020,14 @@ impl Root {
                             .emojis
                             .first()
                             .and_then(|e| self.images.get(&checkpoint_emoji_key(e)).cloned());
-                        let top_game_pic = state
-                            .stats
-                            .games
-                            .first()
-                            .and_then(|g| self.images.get(&format!("cp-game:{}", g.id)).cloned());
-                        let top_guild_pic = state
-                            .stats
-                            .guilds
-                            .first()
-                            .and_then(|g| self.images.get(&format!("cp-guild:{}", g.id)).cloned());
+                        let top_game_pic =
+                            state.stats.games.first().and_then(|g| {
+                                self.images.get(&format!("cp-game:{}", g.id)).cloned()
+                            });
+                        let top_guild_pic =
+                            state.stats.guilds.first().and_then(|g| {
+                                self.images.get(&format!("cp-guild:{}", g.id)).cloned()
+                            });
                         div()
                             .flex()
                             .flex_wrap()
@@ -4128,42 +4158,45 @@ impl Root {
                     .text_color(rgba(0xdfdfdfcc))
                     .child(cp_str("KXDPot")),
             )
-            .child(div().flex().gap(px(8.)).children(card_opts.into_iter().map(
-                |(ct, lbl)| {
-                    let sel = active_card == ct;
-                    div()
-                        .id(SharedString::from(format!("cp-share-card-{}", ct.wire())))
-                        .h(px(34.))
-                        .px(px(12.))
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(if sel {
-                            rgba(palette.primary)
-                        } else {
-                            rgba(0xffffff22)
-                        })
-                        .bg(if sel {
-                            rgba(0x34e2f133)
-                        } else {
-                            rgba(LAB_TILE_BG)
-                        })
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .text_size(px(12.))
-                        .font_weight(FontWeight(700.))
-                        .text_color(rgba(CHECKPOINT_WHITE))
-                        .child(lbl)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(cp) = this.checkpoint_2026.as_mut() {
-                                cp.card_type = ct;
-                                cp.share_forwarded = false;
-                                cp.play_sfx("cp26-click", SFX_CLICK_URL);
-                            }
-                            cx.notify();
-                        }))
-                },
-            )))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .children(card_opts.into_iter().map(|(ct, lbl)| {
+                        let sel = active_card == ct;
+                        div()
+                            .id(SharedString::from(format!("cp-share-card-{}", ct.wire())))
+                            .h(px(34.))
+                            .px(px(12.))
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(if sel {
+                                rgba(palette.primary)
+                            } else {
+                                rgba(0xffffff22)
+                            })
+                            .bg(if sel {
+                                rgba(0x34e2f133)
+                            } else {
+                                rgba(LAB_TILE_BG)
+                            })
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight(700.))
+                            .text_color(rgba(CHECKPOINT_WHITE))
+                            .child(lbl)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(cp) = this.checkpoint_2026.as_mut() {
+                                    cp.card_type = ct;
+                                    cp.share_forwarded = false;
+                                    cp.play_sfx("cp26-click", SFX_CLICK_URL);
+                                }
+                                cx.notify();
+                            }))
+                    })),
+            )
             .when(!dests.is_empty(), |col| {
                 col.child(
                     div()
@@ -4245,9 +4278,7 @@ impl Root {
                         } else {
                             return;
                         };
-                        let _ = this
-                            .requests
-                            .send(share_checkpoint_request(cid, card_type));
+                        let _ = this.requests.send(share_checkpoint_request(cid, card_type));
                         cx.notify();
                     })),
             )
@@ -4355,7 +4386,10 @@ mod tests {
         ] {
             assert!(dc_intl::has_key(key), "missing 925433 key {key}");
         }
-        assert_eq!(CheckpointSlide::Home.next(), Some(CheckpointSlide::VoiceStats));
+        assert_eq!(
+            CheckpointSlide::Home.next(),
+            Some(CheckpointSlide::VoiceStats)
+        );
         assert_eq!(CheckpointSlide::Home.prev(), None);
         assert_eq!(CheckpointSlide::Share.next(), None);
         assert!(matches!(
@@ -4442,7 +4476,11 @@ mod tests {
             "sound_speaker",
         ] {
             let path = icons_dir.join(format!("{name}.svg"));
-            assert!(path.exists(), "missing checkpoint SVG icon: {}", path.display());
+            assert!(
+                path.exists(),
+                "missing checkpoint SVG icon: {}",
+                path.display()
+            );
         }
 
         let game = GameStatEntry {

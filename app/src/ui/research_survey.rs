@@ -490,17 +490,14 @@ impl Root {
                         }
                         SurveyQuestionKind::MultiChoice => {
                             let set = modal.multi_answers.get(&qid).cloned().unwrap_or_default();
-                            qblock = qblock.child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(4.))
-                                    .children(q.choices.into_iter().enumerate().map(
-                                    |(cidx, (cid, label))| {
-                                        let checked = set.contains(&cid);
-                                        let qid_c = qid.clone();
-                                        let cid_c = cid.clone();
-                                        div()
+                            qblock =
+                                qblock.child(div().flex().flex_col().gap(px(4.)).children(
+                                    q.choices.into_iter().enumerate().map(
+                                        |(cidx, (cid, label))| {
+                                            let checked = set.contains(&cid);
+                                            let qid_c = qid.clone();
+                                            let cid_c = cid.clone();
+                                            div()
                                             .id(format!("survey-q{qidx}-c{cidx}"))
                                             .cursor_pointer()
                                             .px(px(10.))
@@ -566,9 +563,9 @@ impl Root {
                                                     .text_color(color("--text-default"))
                                                     .child(label),
                                             )
-                                    },
-                                )),
-                            );
+                                        },
+                                    ),
+                                ));
                         }
                         SurveyQuestionKind::TextEntry => {
                             let val = modal.text_answers.get(&qid).cloned().unwrap_or_default();

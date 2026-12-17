@@ -5,9 +5,9 @@ use crate::bidi::{self, Bidi};
 use gpui::{
     App, Background, BorderStyle, Bounds, Corners, CursorStyle, DispatchPhase, Edges, Element,
     ElementId, Font, GlobalElementId, Hitbox, HitboxBehavior, Hsla, Image, InspectorElementId,
-    IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, ShapedLine, SharedString, Size, Style, Styled, TextAlign,
-    TextRun, TransformationMatrix, Window, fill, point, px, quad, size,
+    IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, ShapedLine, SharedString, Size, Style, Styled, TextAlign, TextRun, TransformationMatrix,
+    Window, fill, point, px, quad, size,
 };
 use std::cell::{Cell, RefCell};
 use std::cmp::{max, min};
@@ -364,7 +364,8 @@ impl Selection {
     }
 
     pub fn in_side_panel(&self) -> bool {
-        self.anchor.is_some_and(|a| block_scope(a.key.1) == 0 && self.side_messages.contains(&a.key.0))
+        self.anchor
+            .is_some_and(|a| block_scope(a.key.1) == 0 && self.side_messages.contains(&a.key.0))
     }
 
     fn shares_surface(&self, anchor: (u64, u32), key: (u64, u32)) -> bool {
@@ -411,10 +412,7 @@ impl Selection {
     fn word_range(&self, at: Position) -> (Position, Position) {
         if self.whole_blocks {
             let len = self.block_text(at.key).map_or(0, |text| text.len());
-            return (
-                Position { offset: 0, ..at },
-                Position { offset: len, ..at },
-            );
+            return (Position { offset: 0, ..at }, Position { offset: len, ..at });
         }
         let atoms = self.block_atoms(at.key);
         let (start, end) = self
@@ -432,7 +430,11 @@ impl Selection {
     }
 
     pub fn extend(&mut self, to: Position) {
-        if !self.dragging || self.anchor.is_some_and(|a| !self.shares_surface(a.key, to.key)) {
+        if !self.dragging
+            || self
+                .anchor
+                .is_some_and(|a| !self.shares_surface(a.key, to.key))
+        {
             return;
         }
         if let Some((start, end)) = self.word_anchor {
@@ -615,8 +617,10 @@ impl Selection {
     pub fn range_in(&self, key: (u64, u32), length: usize) -> Option<(usize, usize)> {
         let (start, end) = self.range()?;
         let scope = block_scope(key.1);
-        if scope != block_scope(start.key.1) || scope != block_scope(end.key.1)
-            || !self.shares_surface(start.key, key) || !self.shares_surface(end.key, key)
+        if scope != block_scope(start.key.1)
+            || scope != block_scope(end.key.1)
+            || !self.shares_surface(start.key, key)
+            || !self.shares_surface(end.key, key)
         {
             return None;
         }
@@ -653,14 +657,15 @@ impl Selection {
         let mut lines: Vec<String> = Vec::new();
         let mut header_message: Option<u64> = None;
         let mut header_parts: Vec<String> = Vec::new();
-        let flush_header =
-            |header_message: &mut Option<u64>, header_parts: &mut Vec<String>, lines: &mut Vec<String>| {
-                if !header_parts.is_empty() {
-                    lines.push(header_parts.join(" "));
-                    header_parts.clear();
-                }
-                *header_message = None;
-            };
+        let flush_header = |header_message: &mut Option<u64>,
+                            header_parts: &mut Vec<String>,
+                            lines: &mut Vec<String>| {
+            if !header_parts.is_empty() {
+                lines.push(header_parts.join(" "));
+                header_parts.clear();
+            }
+            *header_message = None;
+        };
         for ((message_id, block_id), slice) in selected {
             let is_header = matches!(
                 block_id,
@@ -1273,15 +1278,14 @@ fn lay_out_segment(
     }
     let levels = laid.bidi.clone();
     if boxed_wrap && let Some(limit) = cfg.max_width {
-        let words: Vec<(usize, &str, Option<u8>)> = split_words(levels.as_deref(), seg_text, seg_offset)
-            .into_iter()
-            .map(|(at, word)| {
-                let level = levels
-                    .as_deref()
-                    .map(|bidi| bidi.level_at(seg_offset + at));
-                (at, word, level)
-            })
-            .collect();
+        let words: Vec<(usize, &str, Option<u8>)> =
+            split_words(levels.as_deref(), seg_text, seg_offset)
+                .into_iter()
+                .map(|(at, word)| {
+                    let level = levels.as_deref().map(|bidi| bidi.level_at(seg_offset + at));
+                    (at, word, level)
+                })
+                .collect();
         let chrome = f32::from(cfg.padding.0 + cfg.padding.1 + cfg.icon);
         let planned = plan_wrapped_boxed_lines(
             seg_text,
@@ -2411,7 +2415,8 @@ impl Element for Inline {
                     ));
                     if let Some((path, icon_size, _)) = &style.icon {
                         let at = point(
-                            left + style.paddings_ordered(fragment.join_reversed).0 + style.icon_inset,
+                            left + style.paddings_ordered(fragment.join_reversed).0
+                                + style.icon_inset,
                             top + style.top + (style.height - *icon_size) / 2.,
                         );
                         let area = Bounds::new(at, size(*icon_size, *icon_size));
@@ -2868,12 +2873,12 @@ impl Laid {
                 da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
             })
             .map_or(line_start, |fragment| {
-                let inside =
-                    if (x - fragment.x).abs() <= (x - (fragment.x + fragment.width)).abs() {
-                        px(0.)
-                    } else {
-                        fragment.width
-                    };
+                let inside = if (x - fragment.x).abs() <= (x - (fragment.x + fragment.width)).abs()
+                {
+                    px(0.)
+                } else {
+                    fragment.width
+                };
                 caret_in(fragment, inside)
             })
     }
@@ -2882,8 +2887,8 @@ impl Laid {
 #[cfg(test)]
 mod tests {
     use super::{
-        Laid, Position, Selection, line_positions, one_line, rtl_caret_positions,
-        spread_ligatures, visible_width, words,
+        Laid, Position, Selection, line_positions, one_line, rtl_caret_positions, spread_ligatures,
+        visible_width, words,
     };
     use gpui::px;
 
@@ -2891,7 +2896,10 @@ mod tests {
     fn a_thread_drag_skips_interleaved_parent_messages_in_both_directions() {
         let mut selection = Selection::default();
         selection.set_side_messages([10, 30].into_iter());
-        let point = |id| Position { key: (id, 0), offset: 0 };
+        let point = |id| Position {
+            key: (id, 0),
+            offset: 0,
+        };
         selection.begin(point(10));
         selection.extend(point(20));
         assert!(selection.range().is_none());
@@ -3550,7 +3558,9 @@ mod tests {
     fn order_lines_applies_rule_l1_trailing_space_and_reverses_rtl_box_joins() {
         use super::{BoxStyle, Direction, Fragment, Piece, order_lines};
         use crate::bidi::Bidi;
-        use gpui::{FontId, GlyphId, Hsla, LineLayout, ShapedGlyph, ShapedLine, ShapedRun, font, point};
+        use gpui::{
+            FontId, GlyphId, Hsla, LineLayout, ShapedGlyph, ShapedLine, ShapedRun, font, point,
+        };
         use std::rc::Rc;
         use std::sync::Arc;
 
@@ -3702,7 +3712,10 @@ mod tests {
                 Rc::new(text.to_owned()),
             );
         }
-        let at = |row, offset| Position { key: (10, row), offset };
+        let at = |row, offset| Position {
+            key: (10, row),
+            offset,
+        };
         sel.begin_block(at(0, 3));
         assert!(sel.is_dragging());
         assert_eq!((sel.anchor, sel.head), (Some(at(0, 0)), Some(at(0, 10))));
@@ -3727,24 +3740,57 @@ mod tests {
         let pin1_line1 = (900, scoped_block_offset(PINNED_BLOCK_OFFSET, 1) + 1);
         let search_key = (500, scoped_block_offset(SEARCH_BLOCK_OFFSET, 0));
 
-        sel.register_block(chat_key, bounds(100.), px(20.), None, Rc::new("timeline text".to_owned()));
-        sel.register_block(pin0_key, bounds(20.), px(20.), None, Rc::new("Alpha İstanbul".to_owned()));
-        sel.register_block(pin1_line0, bounds(44.), px(20.), None, Rc::new("Second card".to_owned()));
-        sel.register_block(pin1_line1, bounds(64.), px(20.), None, Rc::new("Third line".to_owned()));
-        sel.register_block(search_key, bounds(140.), px(20.), None, Rc::new("search result".to_owned()));
+        sel.register_block(
+            chat_key,
+            bounds(100.),
+            px(20.),
+            None,
+            Rc::new("timeline text".to_owned()),
+        );
+        sel.register_block(
+            pin0_key,
+            bounds(20.),
+            px(20.),
+            None,
+            Rc::new("Alpha İstanbul".to_owned()),
+        );
+        sel.register_block(
+            pin1_line0,
+            bounds(44.),
+            px(20.),
+            None,
+            Rc::new("Second card".to_owned()),
+        );
+        sel.register_block(
+            pin1_line1,
+            bounds(64.),
+            px(20.),
+            None,
+            Rc::new("Third line".to_owned()),
+        );
+        sel.register_block(
+            search_key,
+            bounds(140.),
+            px(20.),
+            None,
+            Rc::new("search result".to_owned()),
+        );
 
         // Intentionally pick byte offset 7 inside 2-byte UTF-8 'İ' (at byte 6..8) in "Alpha İstanbul".
         sel.select_range(
-            Position { key: pin0_key, offset: 7 },
-            Position { key: pin1_line1, offset: 5 },
+            Position {
+                key: pin0_key,
+                offset: 7,
+            },
+            Position {
+                key: pin1_line1,
+                offset: 5,
+            },
         );
 
         assert_eq!(sel.range_in(chat_key, 13), None);
         assert_eq!(sel.range_in(search_key, 13), None);
-        assert_eq!(
-            sel.selected_blocks_text(),
-            "İstanbul\nSecond card\nThird"
-        );
+        assert_eq!(sel.selected_blocks_text(), "İstanbul\nSecond card\nThird");
     }
 
     #[test]
@@ -3874,10 +3920,7 @@ mod tests {
             .iter()
             .map(|&(nl, s, e)| (nl, &text[s..e]))
             .collect();
-        assert_eq!(
-            lines,
-            vec![(false, "alpha beta "), (true, "gamma delta")]
-        );
+        assert_eq!(lines, vec![(false, "alpha beta "), (true, "gamma delta")]);
         for &(_, s, e) in &planned {
             assert!(measure(&text[s..e]) + chrome <= limit);
         }
@@ -3895,11 +3938,7 @@ mod tests {
             .collect();
         assert_eq!(
             long_lines,
-            vec![
-                (true, "abcdefghijk"),
-                (true, "lmnopqrstuv"),
-                (true, "wxyz"),
-            ]
+            vec![(true, "abcdefghijk"), (true, "lmnopqrstuv"), (true, "wxyz"),]
         );
         for &(_, s, e) in &planned_long {
             assert!(measure(&long[s..e]) + chrome <= limit);

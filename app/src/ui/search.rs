@@ -963,10 +963,16 @@ impl Root {
             cx,
         );
         let prev_media_width = self.media_width_override.replace(Some(295.));
-        let prev_block_offset = self.block_offset_override.replace(
-            crate::inline::scoped_block_offset(crate::inline::SEARCH_BLOCK_OFFSET, card_index),
+        let prev_block_offset =
+            self.block_offset_override
+                .replace(crate::inline::scoped_block_offset(
+                    crate::inline::SEARCH_BLOCK_OFFSET,
+                    card_index,
+                ));
+        let prev_words = std::mem::replace(
+            &mut *self.search_highlight_words.borrow_mut(),
+            words.to_vec(),
         );
-        let prev_words = std::mem::replace(&mut *self.search_highlight_words.borrow_mut(), words.to_vec());
         let body = (!message.content.is_empty() && !self.hides_inline_media_content(message))
             .then(|| self.content_in(message, cx));
         let forwarded = self.forwarded_block(message, cx);
@@ -1203,18 +1209,15 @@ impl Root {
                 let category = channel
                     .parent_id
                     .and_then(|parent| {
-                        guild.and_then(|guild| guild.channels.iter().find(|known| known.id == parent))
+                        guild.and_then(|guild| {
+                            guild.channels.iter().find(|known| known.id == parent)
+                        })
                     })
                     .map(|category| category.name.clone())
                     .unwrap_or_default();
                 return (channel.name.clone(), GroupKind::GuildChannel, category);
             }
-            if let Some(dm) = self
-                .stores
-                .private_channels
-                .iter()
-                .find(|dm| dm.id == id)
-            {
+            if let Some(dm) = self.stores.private_channels.iter().find(|dm| dm.id == id) {
                 let name = self.private_channel_name(dm);
                 let kind = if dm.kind == 3 {
                     GroupKind::GroupDm
@@ -1246,7 +1249,9 @@ impl Root {
                     .mb(px(24.))
                     .child(
                         div()
-                            .id(SharedString::from(format!("search-group-{channel}-{index}")))
+                            .id(SharedString::from(format!(
+                                "search-group-{channel}-{index}"
+                            )))
                             .mb(px(8.))
                             .h(px(20.))
                             .cursor_pointer()
@@ -1261,11 +1266,11 @@ impl Root {
                             }))
                             .flex()
                             .items_center()
-                            .child(div().pr(px(4.)).child(icon(
-                                lead_icon,
-                                16.,
-                                "--text-strong",
-                            )))
+                            .child(
+                                div()
+                                    .pr(px(4.))
+                                    .child(icon(lead_icon, 16., "--text-strong")),
+                            )
                             .child(
                                 div()
                                     .flex_1()
@@ -1393,11 +1398,11 @@ impl Root {
                                         "search_filters",
                                         dc_intl::tr("Filters"),
                                     )
-                                    .on_click(
-                                        cx.listener(|this, _, window, cx| {
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| {
                                             this.open_search_filters(window, cx);
-                                        }),
-                                    ),
+                                        },
+                                    )),
                                 )
                                 .child(
                                     button("search-sort", "search_sort", dc_intl::tr("Sort"))

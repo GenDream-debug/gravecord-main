@@ -138,7 +138,10 @@ pub(super) fn step_home_stops(stops: &[HomeStop], here: HomeStop, delta: i32) ->
     if len == 0 {
         return None;
     }
-    let at = stops.iter().position(|stop| *stop == here).map(|at| at as i32);
+    let at = stops
+        .iter()
+        .position(|stop| *stop == here)
+        .map(|at| at as i32);
     let next = at.unwrap_or(-1) + delta;
     let next = if next < 0 {
         len - 1
@@ -399,8 +402,11 @@ impl Root {
     fn step_server(&mut self, delta: i32, held: bool, cx: &mut Context<Self>) {
         let now = Instant::now();
         // Distinct presses can arrive together after a busy frame. Only throttle auto-repeat.
-        if held && self.keys.last_step
-            .is_some_and(|last| now.duration_since(last) < SERVER_STEP_GAP)
+        if held
+            && self
+                .keys
+                .last_step
+                .is_some_and(|last| now.duration_since(last) < SERVER_STEP_GAP)
         {
             return;
         }
@@ -1005,7 +1011,10 @@ mod tests {
                 HomeStop::Friends,
             ]
         );
-        assert_eq!(step_home_stops(&stops, HomeStop::Friends, -1), Some(HomeStop::Dm(300)));
+        assert_eq!(
+            step_home_stops(&stops, HomeStop::Friends, -1),
+            Some(HomeStop::Dm(300))
+        );
         assert_eq!(
             step_home_stops(&stops, HomeStop::Dm(100), -1),
             Some(HomeStop::Quests)
@@ -1059,14 +1068,20 @@ mod tests {
         );
 
         let guilds = [100, 200];
-        assert_eq!(jump_digit_target(&guilds, false, 1), Some(ServerTarget::Home));
+        assert_eq!(
+            jump_digit_target(&guilds, false, 1),
+            Some(ServerTarget::Home)
+        );
         assert_eq!(
             jump_digit_target(&guilds, false, 2),
             Some(ServerTarget::Guild(100))
         );
         assert_eq!(jump_digit_target(&guilds, false, 4), None);
 
-        assert_eq!(jump_digit_target(&guilds, true, 1), Some(ServerTarget::Home));
+        assert_eq!(
+            jump_digit_target(&guilds, true, 1),
+            Some(ServerTarget::Home)
+        );
         assert_eq!(
             jump_digit_target(&guilds, true, 2),
             Some(ServerTarget::Favorites)
@@ -1155,14 +1170,18 @@ mod switch_focus_tests {
         std::thread::Builder::new()
             .stack_size(64 << 20)
             .spawn(|| {
-                every_ctrl_switch_after_a_read_only_channel_still_switches_body(&mut gpui::TestAppContext::single())
+                every_ctrl_switch_after_a_read_only_channel_still_switches_body(
+                    &mut gpui::TestAppContext::single(),
+                )
             })
             .unwrap()
             .join()
             .unwrap();
     }
 
-    fn every_ctrl_switch_after_a_read_only_channel_still_switches_body(cx: &mut gpui::TestAppContext) {
+    fn every_ctrl_switch_after_a_read_only_channel_still_switches_body(
+        cx: &mut gpui::TestAppContext,
+    ) {
         let (root, cx) = root(cx);
         let composer = cx.update(|_, cx| root.read(cx).composer.read(cx).focus_handle(cx));
         cx.update(|window, cx| window.focus(&composer, cx));
@@ -1171,14 +1190,17 @@ mod switch_focus_tests {
 
         root.update(cx, |root, cx| {
             root.notification_focused = true;
-            root.update(crate::net::Update::Dispatch {
-                name: "MESSAGE_CREATE".into(),
-                data: json!({
-                    "id": "1400000000000000000", "guild_id": "100", "channel_id": "101",
-                    "author": {"id": "2", "username": "other"}, "content": "hello",
-                    "timestamp": "2026-11-01T12:00:00Z", "type": 0
-                }),
-            }, cx);
+            root.update(
+                crate::net::Update::Dispatch {
+                    name: "MESSAGE_CREATE".into(),
+                    data: json!({
+                        "id": "1400000000000000000", "guild_id": "100", "channel_id": "101",
+                        "author": {"id": "2", "username": "other"}, "content": "hello",
+                        "timestamp": "2026-11-01T12:00:00Z", "type": 0
+                    }),
+                },
+                cx,
+            );
             assert_eq!(root.stores.read_states.acked(101, 0), 1400000000000000000);
         });
         let _gone = cx.update(|window, cx| {
@@ -1190,13 +1212,21 @@ mod switch_focus_tests {
         assert_eq!(open(&root, cx), (Some(READ_ONLY), true));
 
         press(&root, cx, "ctrl-tab");
-        assert_eq!(open(&root, cx).0, Some(OTHER), "Ctrl+Tab out of the read-only channel");
+        assert_eq!(
+            open(&root, cx).0,
+            Some(OTHER),
+            "Ctrl+Tab out of the read-only channel"
+        );
 
         press(&root, cx, "ctrl-shift-tab");
         assert_eq!(open(&root, cx).0, Some(READ_ONLY));
 
         press(&root, cx, "ctrl-2");
-        assert_eq!(open(&root, cx).0, Some(WRITABLE), "Ctrl+2 out of the read-only channel");
+        assert_eq!(
+            open(&root, cx).0,
+            Some(WRITABLE),
+            "Ctrl+2 out of the read-only channel"
+        );
 
         press(&root, cx, "ctrl-3");
         press(&root, cx, "ctrl-4");
@@ -1205,7 +1235,10 @@ mod switch_focus_tests {
             window.focus(&composer, cx);
             composer.is_focused(window)
         });
-        assert!(typed, "the composer takes focus again in a writable channel");
+        assert!(
+            typed,
+            "the composer takes focus again in a writable channel"
+        );
         cx.simulate_input("hi");
         let text = cx.update(|_, cx| root.read(cx).composer.read(cx).text().to_owned());
         assert_eq!(text, "hi");

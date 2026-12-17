@@ -46,6 +46,7 @@ pub(super) fn noise_label(mode: Mode) -> &'static str {
         Mode::KrispBalanced => "Krisp — Balanced",
         Mode::KrispAggressive => "Krisp — Aggressive",
         Mode::KrispStudio => "Krisp — Studio",
+        Mode::HybridAdaptive => "Hybrid — Adaptive",
     }
 }
 
@@ -60,6 +61,7 @@ pub(super) fn noise_description(mode: Mode) -> &'static str {
         Mode::KrispBalanced => "Isolate speech in a busy room.",
         Mode::KrispAggressive => "Cut loud noise and quiet the pauses.",
         Mode::KrispStudio => "Add vocal clarity and soften peaks.",
+        Mode::HybridAdaptive => "RNNoise 2.0 VAD + DeepFilterNet adaptive blend.",
     }
 }
 
@@ -1221,7 +1223,10 @@ impl Root {
             .flex()
             .flex_col();
         for mode in Mode::ALL {
-            if matches!(mode, Mode::RnNoise2Light | Mode::KrispLight) {
+            if matches!(
+                mode,
+                Mode::RnNoise2Light | Mode::KrispLight | Mode::HybridAdaptive
+            ) {
                 rows = rows.child(
                     div()
                         .flex_none()
@@ -1230,10 +1235,10 @@ impl Root {
                         .text_size(px(12.))
                         .text_color(color("--text-subtle"))
                         .font_weight(FontWeight(600.))
-                        .child(if mode == Mode::RnNoise2Light {
-                            "RNNoise 2.0"
-                        } else {
-                            "Krisp · DeepFilterNet"
+                        .child(match mode {
+                            Mode::RnNoise2Light => "RNNoise 2.0",
+                            Mode::KrispLight => "Krisp · DeepFilterNet",
+                            _ => "Hybrid · Adaptive",
                         }),
                 );
             }

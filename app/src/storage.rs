@@ -296,7 +296,10 @@ fn writer_loop() {
                 if now >= deadline {
                     break;
                 }
-                state = match sync.cv.wait_timeout(state, deadline.saturating_duration_since(now)) {
+                state = match sync
+                    .cv
+                    .wait_timeout(state, deadline.saturating_duration_since(now))
+                {
                     Ok((guard, _)) => guard,
                     Err(_) => return,
                 };
@@ -391,7 +394,10 @@ pub fn flush() {
         if now >= deadline {
             break;
         }
-        state = match sync.cv.wait_timeout(state, deadline.saturating_duration_since(now)) {
+        state = match sync
+            .cv
+            .wait_timeout(state, deadline.saturating_duration_since(now))
+        {
             Ok((guard, _)) => guard,
             Err(_) => break,
         };
@@ -448,7 +454,8 @@ mod tests {
         let same = Value::String("dark".to_owned());
         assert_eq!(map.get("theme"), Some(&same));
 
-        let dir = std::env::temp_dir().join(format!("gravecord-storage-test-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("gravecord-storage-test-{}", std::process::id()));
         let target = dir.join("storage.json");
         write_snapshot(&target, &map);
         let read: Value = serde_json::from_slice(&std::fs::read(&target).unwrap()).unwrap();
@@ -478,10 +485,7 @@ mod tests {
         let mut not_found_attempts = 0usize;
         let err = retry_io(&[Duration::ZERO, Duration::ZERO], || {
             not_found_attempts += 1;
-            Err::<(), _>(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                "missing",
-            ))
+            Err::<(), _>(std::io::Error::new(std::io::ErrorKind::NotFound, "missing"))
         })
         .unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
@@ -490,8 +494,10 @@ mod tests {
 
     #[test]
     fn load_snapshot_protects_existing_path_on_io_error_but_not_on_missing_file() {
-        let dir =
-            std::env::temp_dir().join(format!("gravecord-storage-load-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "gravecord-storage-load-test-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 

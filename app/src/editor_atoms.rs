@@ -265,9 +265,7 @@ fn raw_at(rest: &str) -> Option<(RawKind, usize)> {
     match first {
         '@' => {
             // `@[^@#]+(?:#0|#\d{4})`, within the line.
-            let run = body
-                .find(['@', '#', '\n'])
-                .unwrap_or(body.len());
+            let run = body.find(['@', '#', '\n']).unwrap_or(body.len());
             if run > 0 && body[run..].starts_with('#') {
                 let after = &body[run + 1..];
                 let digits = after.bytes().take_while(u8::is_ascii_digit).count();
@@ -458,10 +456,16 @@ mod tests {
             RawKind::Emoji(name) => resolve_emoji_code(name, || None),
             _ => None,
         });
-        assert_eq!(edits, vec![(3..6, "❌".to_owned()), (7..19, "❌".to_owned())]);
+        assert_eq!(
+            edits,
+            vec![(3..6, "❌".to_owned()), (7..19, "❌".to_owned())]
+        );
         let custom = || Some("custom".to_owned());
         assert_eq!(resolve_emoji_code("x", custom).as_deref(), Some("❌"));
-        assert_eq!(resolve_emoji_code("cross_mark", custom).as_deref(), Some("custom"));
+        assert_eq!(
+            resolve_emoji_code("cross_mark", custom).as_deref(),
+            Some("custom")
+        );
     }
 
     #[test]
@@ -631,15 +635,19 @@ mod tests {
     #[test]
     fn mixed_letters_and_mention_marks_never_cut_inside_a_letter() {
         const PIECES: &[&str] = &[
-            "ç", "ş", "ğ", "ı", "İ", "😀", "e\u{301}", "a", "1", " ", "\n", "@", "#", ":", "\"", "\\", "<@",
-            "<#", "<:", ">", "`", "```", "0", "1234",
+            "ç", "ş", "ğ", "ı", "İ", "😀", "e\u{301}", "a", "1", " ", "\n", "@", "#", ":", "\"",
+            "\\", "<@", "<#", "<:", ">", "`", "```", "0", "1234",
         ];
         let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
         for _ in 0..20_000 {
             let mut text = String::new();
-            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
             for _ in 0..(state >> 59) + 1 {
-                state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1);
                 text.push_str(PIECES[(state >> 33) as usize % PIECES.len()]);
             }
             let atoms = find_atoms(&text);

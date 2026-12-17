@@ -716,8 +716,8 @@ impl Root {
             }
             ["offline", secs] => {
                 if let Ok(secs) = secs.parse::<u64>() {
-                    self.vv.notices.reconnect_at = (secs > 0)
-                        .then(|| Instant::now() + Duration::from_secs(secs));
+                    self.vv.notices.reconnect_at =
+                        (secs > 0).then(|| Instant::now() + Duration::from_secs(secs));
                     self.vv.notices.retrying_now = false;
                 }
                 format!("splash offline {secs}")
@@ -782,11 +782,7 @@ impl Root {
         let frame = self.splash_frame(elapsed, window, cx);
         let tip = TIPS[self.splash.tip];
         let offline_label = self.vv.notices.reconnect_at.map(|at| {
-            super::notice_bar::offline_status_text(
-                at,
-                Instant::now(),
-                self.vv.notices.retrying_now,
-            )
+            super::notice_bar::offline_status_text(at, Instant::now(), self.vv.notices.retrying_now)
         });
         let problems_slide = if offline_label.is_some() {
             0.

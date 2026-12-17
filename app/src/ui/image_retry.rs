@@ -709,12 +709,10 @@ impl Images {
         candidates.sort_by(|a, b| {
             let a_age = at_ms.saturating_sub(a.1);
             let b_age = at_ms.saturating_sub(b.1);
-            let a_shop_expired = shop_idle_ms.is_some_and(|ttl| {
-                a.0.starts_with("shop:img:") && a_age >= ttl
-            });
-            let b_shop_expired = shop_idle_ms.is_some_and(|ttl| {
-                b.0.starts_with("shop:img:") && b_age >= ttl
-            });
+            let a_shop_expired =
+                shop_idle_ms.is_some_and(|ttl| a.0.starts_with("shop:img:") && a_age >= ttl);
+            let b_shop_expired =
+                shop_idle_ms.is_some_and(|ttl| b.0.starts_with("shop:img:") && b_age >= ttl);
             let a_chrome = is_persistent_chrome_key(&a.0);
             let b_chrome = is_persistent_chrome_key(&b.0);
             let a_stale = !a_chrome && a_age >= idle_ms;
@@ -817,7 +815,12 @@ impl Images {
     /// the autocomplete, the inventory's hotrail) is closed. Cells in `keep` (the sprite atlas still holds them) stay,
     /// so the cells last seen draw at once when a picker opens again; the rest come back from the cells' disk pack
     /// when one asks for the sheet again. Whether any went.
-    pub(super) fn drop_idle_cells(&mut self, at_ms: u64, idle_ms: u64, keep: &HashSet<u64>) -> bool {
+    pub(super) fn drop_idle_cells(
+        &mut self,
+        at_ms: u64,
+        idle_ms: u64,
+        keep: &HashSet<u64>,
+    ) -> bool {
         if !self.has_idle_cells(at_ms, idle_ms) {
             return false;
         }
@@ -1661,7 +1664,10 @@ d=\"M36 18c0 9.941-8.059 18-18 18S0 27.941 0 18 8.059 0 18 0s18 8.059 18 18\"/><
         );
         // Its bytes arriving again make it whole.
         images.insert_at("nitro-art:a".into(), art.clone(), 3_000);
-        assert_eq!(images.get_at("nitro-art:a", 3_000).map(|image| image.id), Some(art.id));
+        assert_eq!(
+            images.get_at("nitro-art:a", 3_000).map(|image| image.id),
+            Some(art.id)
+        );
     }
 
     #[test]
@@ -1691,7 +1697,9 @@ d=\"M36 18c0 9.941-8.059 18-18 18S0 27.941 0 18 8.059 0 18 0s18 8.059 18 18\"/><
         assert!(!images.has_bytes("nitro-art:solo-b"));
         assert_eq!(images.peek_thin_id("nitro-art:solo-a"), Some(solo.id));
         // Retry tracking works on the thinned key after a transient failure.
-        images.retries.sent("nitro-art:solo-a", "https://cdn/solo.png");
+        images
+            .retries
+            .sent("nitro-art:solo-a", "https://cdn/solo.png");
         assert!(
             images
                 .retries
@@ -1707,7 +1715,8 @@ d=\"M36 18c0 9.941-8.059 18-18 18S0 27.941 0 18 8.059 0 18 0s18 8.059 18 18\"/><
     #[test]
     fn stale_unpainted_ids_wait_for_idle_report_once_and_reset_on_touch() {
         let mut images = Images::default();
-        let (stale, shared, tracked_img) = (dummy_image(1, 32), dummy_image(2, 32), dummy_image(3, 32));
+        let (stale, shared, tracked_img) =
+            (dummy_image(1, 32), dummy_image(2, 32), dummy_image(3, 32));
         images.insert_at("stale".into(), stale.clone(), 1_000);
         images.insert_at("shared-old".into(), shared.clone(), 1_000);
         images.insert_at("shared-new".into(), shared.clone(), 18_000);
@@ -1742,8 +1751,12 @@ d=\"M36 18c0 9.941-8.059 18-18 18S0 27.941 0 18 8.059 0 18 0s18 8.059 18 18\"/><
     #[test]
     fn evict_matching_idle_and_shrink_sparse_reclaim_untracked_closed_surface_entries() {
         let mut images = Images::default();
-        let make =
-            |n: u64| Arc::new(Image::from_bytes(gpui::ImageFormat::Png, n.to_le_bytes().to_vec()));
+        let make = |n: u64| {
+            Arc::new(Image::from_bytes(
+                gpui::ImageFormat::Png,
+                n.to_le_bytes().to_vec(),
+            ))
+        };
         let tracked_img = make(0);
         let tracked_id = tracked_img.id;
         images.remember_url("sticker:0", "https://discord.com/stickers/0.json");
@@ -1757,14 +1770,17 @@ d=\"M36 18c0 9.941-8.059 18-18 18S0 27.941 0 18 8.059 0 18 0s18 8.059 18 18\"/><
         let cap_at_peak = images.map.capacity();
         assert!(cap_at_peak >= 400);
         let skip = HashSet::from([tracked_id]);
-        let dropped = images.evict_matching_idle(35_000, 30_000, &skip, |k, _| {
-            k.starts_with("sticker:")
-        });
+        let dropped =
+            images.evict_matching_idle(35_000, 30_000, &skip, |k, _| k.starts_with("sticker:"));
         assert_eq!(dropped.len(), 399);
         assert!(images.contains_key("sticker:0"), "tracked sticker stays");
         images.shrink_sparse();
         assert_eq!(images.peak_map_len, 1);
-        assert!(images.map.capacity() <= 16, "capacity={}", images.map.capacity());
+        assert!(
+            images.map.capacity() <= 16,
+            "capacity={}",
+            images.map.capacity()
+        );
     }
 
     #[test]
@@ -1877,7 +1893,11 @@ d=\"M36 18c0 9.941-8.059 18-18 18S0 27.941 0 18 8.059 0 18 0s18 8.059 18 18\"/><
             .existing_if_identical("guild:1", &[7u8; 32])
             .expect("matching bytes should reuse existing Arc<Image>");
         assert_eq!(same.id, original_id);
-        assert!(images.existing_if_identical("guild:1", &[8u8; 32]).is_none());
+        assert!(
+            images
+                .existing_if_identical("guild:1", &[8u8; 32])
+                .is_none()
+        );
         assert!(
             images
                 .existing_if_identical("guild:missing", &[7u8; 32])
@@ -1918,15 +1938,8 @@ d=\"M36 18c0 9.941-8.059 18-18 18S0 27.941 0 18 8.059 0 18 0s18 8.059 18 18\"/><
         images.insert_at("attachment:fresh".into(), dummy_image(3, 300), 25_000);
 
         // Total is 900 (<= hard budget 1000, > soft budget 600); stale attachment must evict down to soft_budget.
-        let dropped = images.evict_with_shop_idle(
-            30_000,
-            &HashSet::new(),
-            1_000,
-            600,
-            20_000,
-            10_000,
-            None,
-        );
+        let dropped =
+            images.evict_with_shop_idle(30_000, &HashSet::new(), 1_000, 600, 20_000, 10_000, None);
         assert_eq!(dropped, vec!["attachment:stale".to_owned()]);
         assert!(images.contains_key("avatar:old"));
         assert!(images.contains_key("attachment:fresh"));
@@ -1945,9 +1958,8 @@ d=\"M36 18c0 9.941-8.059 18-18 18S0 27.941 0 18 8.059 0 18 0s18 8.059 18 18\"/><
         images.insert_at("attachment:3".into(), dummy_image(3, 300), 3_000);
 
         let protected = HashSet::from([kept_id]);
-        let dropped = images.evict_matching_to_budget(&protected, 300, |k, _| {
-            k.starts_with("attachment:")
-        });
+        let dropped =
+            images.evict_matching_to_budget(&protected, 300, |k, _| k.starts_with("attachment:"));
         assert_eq!(dropped, vec!["attachment:2".to_owned()]);
         assert!(images.contains_key("attachment:1"));
         assert!(images.contains_key("attachment:3"));

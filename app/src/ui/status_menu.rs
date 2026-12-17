@@ -321,7 +321,9 @@ impl Root {
                         format!("custom:{eid}")
                     };
                     let url = if animate {
-                        format!("https://cdn.discordapp.com/emojis/{eid}.webp?size=96&animated=true")
+                        format!(
+                            "https://cdn.discordapp.com/emojis/{eid}.webp?size=96&animated=true"
+                        )
                     } else {
                         format!("https://cdn.discordapp.com/emojis/{eid}.webp?size=96")
                     };
@@ -553,8 +555,7 @@ impl Root {
                 .unwrap_or(false);
             let emoji_id = (custom.emoji_id != 0).then(|| custom.emoji_id.to_string());
             let emoji_name = (!custom.emoji_name.is_empty()).then_some(custom.emoji_name);
-            let animated =
-                custom.emoji_id != 0 && (live_anim || guild_animated(custom.emoji_id));
+            let animated = custom.emoji_id != 0 && (live_anim || guild_animated(custom.emoji_id));
             return Some(ResolvedCustomStatus {
                 text: custom.text,
                 emoji_id,
@@ -742,32 +743,34 @@ impl Root {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(self.with_tip(
-                                "status-popout-avatar-tip",
-                                super::tooltip::Tip::text(
-                                    dc_intl::t!("+Xp3hq"),
-                                    super::tooltip::Side::Top,
+                            .child(
+                                self.with_tip(
+                                    "status-popout-avatar-tip",
+                                    super::tooltip::Tip::text(
+                                        dc_intl::t!("+Xp3hq"),
+                                        super::tooltip::Side::Top,
+                                    ),
+                                    div()
+                                        .id("status-popout-avatar")
+                                        .group("status-popout-avatar")
+                                        .relative()
+                                        .size(px(80.))
+                                        .rounded_full()
+                                        .cursor_pointer()
+                                        .child(self.profile_avatar_hoverable(
+                                            &user,
+                                            None,
+                                            &status,
+                                            "status-popout-avatar",
+                                            cx,
+                                        ))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.status_popout = None;
+                                            this.open_full_profile(user.id, window, cx);
+                                        })),
+                                    cx,
                                 ),
-                                div()
-                                    .id("status-popout-avatar")
-                                    .group("status-popout-avatar")
-                                    .relative()
-                                    .size(px(80.))
-                                    .rounded_full()
-                                    .cursor_pointer()
-                                    .child(self.profile_avatar_hoverable(
-                                        &user,
-                                        None,
-                                        &status,
-                                        "status-popout-avatar",
-                                        cx,
-                                    ))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.status_popout = None;
-                                        this.open_full_profile(user.id, window, cx);
-                                    })),
-                                cx,
-                            )),
+                            ),
                     ),
             )
             .child(self.status_bubble(custom_status, popout.prompt, &palette, cx));
@@ -829,11 +832,7 @@ impl Root {
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap_x(px(if has_pronouns || has_tag {
-                        6.
-                    } else {
-                        9.33
-                    }))
+                    .gap_x(px(if has_pronouns || has_tag { 6. } else { 9.33 }))
                     .gap_y(px(2.))
                     .text_size(px(14.))
                     .line_height(px(18.))
@@ -872,7 +871,10 @@ impl Root {
                         )
                         .after(300);
                         let target = div()
-                            .id(SharedString::from(format!("status-popout-pronouns-{}", user.id)))
+                            .id(SharedString::from(format!(
+                                "status-popout-pronouns-{}",
+                                user.id
+                            )))
                             .mr(px(2.))
                             .child(pronouns);
                         this.child(
@@ -1060,9 +1062,7 @@ impl Root {
                     cx,
                     move |this, _, cx| {
                         this.status_popout = None;
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                            copy_id.to_string(),
-                        ));
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_id.to_string()));
                         cx.notify();
                     },
                     Submenu::None,
@@ -1243,7 +1243,11 @@ impl Root {
                 linear_color_stop(palette.bottom, 1.),
             ))
             .shadow(shadows)
-            .children((!themed).then(|| super::settings::client_theme::surface_cover(8.)).flatten())
+            .children(
+                (!themed)
+                    .then(|| super::settings::client_theme::surface_cover(8.))
+                    .flatten(),
+            )
             .child(inner)
             .children(frame_front);
 
@@ -1485,8 +1489,7 @@ impl Root {
             let key = STATUS_KEYS[index];
             let (label, detail) = status_label_and_detail(key);
             let shown_detail = detail.filter(|_| {
-                !(key == "invisible"
-                    && super::plugin_hooks::declutter::hides_invisible_warning())
+                !(key == "invisible" && super::plugin_hooks::declutter::hides_invisible_warning())
             });
             let has_detail = shown_detail.is_some();
             let lit = open == Submenu::Durations(index);
@@ -1658,31 +1661,36 @@ impl Root {
             .when(
                 super::plugin_hooks::custom_status_timeouts::choices(&DURATIONS).is_none(),
                 |this| {
-                    this.children(DURATIONS.iter().enumerate().map(
-                        |(position, (_, duration))| {
-                            let duration = *duration;
-                            div()
-                                .id(SharedString::from(format!(
-                                    "set-status-submenu-{key}--{position}"
-                                )))
-                                .h(px(34.))
-                                .px(px(8.))
-                                .rounded(px(4.))
-                                .flex()
-                                .items_center()
-                                .cursor_pointer()
-                                .text_size(px(14.))
-                                .line_height(px(18.))
-                                .font_weight(FontWeight(500.))
-                                .text_color(color("--text-strong"))
-                                .hover(|style| style.bg(color("--interactive-background-hover")))
-                                .child(duration_label(position))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.choose_status(key, duration, cx);
-                                    cx.stop_propagation();
-                                }))
-                        },
-                    ))
+                    this.children(
+                        DURATIONS
+                            .iter()
+                            .enumerate()
+                            .map(|(position, (_, duration))| {
+                                let duration = *duration;
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "set-status-submenu-{key}--{position}"
+                                    )))
+                                    .h(px(34.))
+                                    .px(px(8.))
+                                    .rounded(px(4.))
+                                    .flex()
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .text_size(px(14.))
+                                    .line_height(px(18.))
+                                    .font_weight(FontWeight(500.))
+                                    .text_color(color("--text-strong"))
+                                    .hover(|style| {
+                                        style.bg(color("--interactive-background-hover"))
+                                    })
+                                    .child(duration_label(position))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.choose_status(key, duration, cx);
+                                        cx.stop_propagation();
+                                    }))
+                            }),
+                    )
                 },
             );
         // Include a 4px transparent left bridge so sliding the pointer from `#status-menu` into
@@ -2062,8 +2070,10 @@ impl Root {
                                     )
                                 })
                                 .when(
-                                    super::plugin_hooks::custom_status_timeouts::choices(&DURATIONS)
-                                        .is_none(),
+                                    super::plugin_hooks::custom_status_timeouts::choices(
+                                        &DURATIONS,
+                                    )
+                                    .is_none(),
                                     |this| {
                                         this.children(ClearAfter::ALL.iter().map(|choice| {
                                             let choice = *choice;
@@ -2396,13 +2406,7 @@ mod tests {
                                     cx.stop_propagation();
                                 }),
                             )
-                            .child(
-                                div()
-                                    .absolute()
-                                    .size_full()
-                                    .child(list)
-                                    .child(durations),
-                            ),
+                            .child(div().absolute().size_full().child(list).child(durations)),
                     )
                     .with_priority(1),
                 )

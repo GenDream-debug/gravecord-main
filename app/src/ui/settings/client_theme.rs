@@ -441,11 +441,7 @@ pub(in crate::ui) fn frame_border_row(over: BorderOver) -> gpui::Div {
 /// The same border laid over the top row of a positioned parent (its padding box), for a page that keeps the row as
 /// 1px of top padding.
 pub(in crate::ui) fn frame_border_overlay(over: BorderOver) -> gpui::Div {
-    frame_border_row(over)
-        .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
+    frame_border_row(over).absolute().top_0().left_0().right_0()
 }
 
 /// `.custom-theme-background .panels_pog62O { border-color: var(--app-frame-border) }`: the user panel's border while
@@ -1181,12 +1177,7 @@ impl Root {
                         .opacity(bg.opacity),
                 );
             if let Some(shading) = bg.shading {
-                backdrop = backdrop.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .bg(rgba(shading)),
-                );
+                backdrop = backdrop.child(div().absolute().inset_0().bg(rgba(shading)));
             }
             return Some(backdrop.into_any_element());
         }
@@ -1646,7 +1637,16 @@ mod tests {
     fn the_backdrop_shades_track_sidebar_width_and_collapsed_bars() {
         // Widened sidebar (432 combined = 72 rail + 360 sidebar) with BetterFolders (+72 -> 144 rail) leaves no unshaded strip.
         let wide = backdrop_shades(1400., 900., 32., 144., 360., false, 1.0);
-        assert_eq!(wide[0], Shade { x: 0., y: 0., w: 1400., h: 32., opacity: wide[0].opacity });
+        assert_eq!(
+            wide[0],
+            Shade {
+                x: 0.,
+                y: 0.,
+                w: 1400.,
+                h: 32.,
+                opacity: wide[0].opacity
+            }
+        );
         assert_eq!(wide[1].w, 144.);
         assert_eq!(wide[2].x, 144.);
         assert_eq!(wide[2].w, 360.);

@@ -77,11 +77,12 @@ impl Root {
                     .max()
                     .unwrap_or(0),
             );
-        if self
-            .stores
-            .read_states
-            .non_channel_ack(guild, GUILD_EVENT, (latest > 0).then_some(latest), now)
-        {
+        if self.stores.read_states.non_channel_ack(
+            guild,
+            GUILD_EVENT,
+            (latest > 0).then_some(latest),
+            now,
+        ) {
             self.data_revision += 1;
             let entity = if latest > 0 { latest } else { now };
             let _ = self.requests.send(Request::Rest {

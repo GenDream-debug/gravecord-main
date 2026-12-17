@@ -2890,11 +2890,9 @@ mod navigation_tests {
                     })
                     .clone();
                 div().size_full().child(
-                    deferred(
-                        div().size_full().child(
-                            AnyView::from(inner).cached(StyleRefinement::default().size_full()),
-                        ),
-                    )
+                    deferred(div().size_full().child(
+                        AnyView::from(inner).cached(StyleRefinement::default().size_full()),
+                    ))
                     .with_priority(1),
                 )
             }

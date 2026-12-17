@@ -198,7 +198,10 @@ mod tests {
         // One more packet, lost, then the share holds for a minute.
         assert_eq!(watch.poll(start + TICK, 101), Verdict::Fine);
         for second in 1..=60 {
-            assert_eq!(watch.poll(start + Duration::from_secs(second), 101), Verdict::Fine);
+            assert_eq!(
+                watch.poll(start + Duration::from_secs(second), 101),
+                Verdict::Fine
+            );
         }
         // It sends again and the server answers within 100 ms.
         let back = start + Duration::from_secs(61);
@@ -209,7 +212,11 @@ mod tests {
         let resumed = back + STALL * 4;
         for tick in 0..=250u32 {
             let verdict = watch.poll(resumed + TICK * tick, 200 + u64::from(tick));
-            let expected = if TICK * tick == STALL { Verdict::Reconnect } else { Verdict::Fine };
+            let expected = if TICK * tick == STALL {
+                Verdict::Reconnect
+            } else {
+                Verdict::Fine
+            };
             assert_eq!(verdict, expected, "tick {tick}");
         }
     }

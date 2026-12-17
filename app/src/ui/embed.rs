@@ -575,7 +575,9 @@ impl Root {
                                 if depth == 0 {
                                     disc.bg(marker_color).into_any_element()
                                 } else {
-                                    disc.border_1().border_color(marker_color).into_any_element()
+                                    disc.border_1()
+                                        .border_color(marker_color)
+                                        .into_any_element()
                                 }
                             }
                         };
@@ -1651,10 +1653,8 @@ impl Root {
             super::plugin_hooks::always_animate_enabled()
                 && !super::voice_video::is_fake_unfocused(),
         );
-        let animate_icons = visible
-            && self.pref_on("animate_gifs", true)
-            && !super::motion::reduced()
-            && focused;
+        let animate_icons =
+            visible && self.pref_on("animate_gifs", true) && !super::motion::reduced() && focused;
         let max_width = embed.max_width().map(|width| width as f32);
         let fixed = embed_layout::fixed_width(embed)
             .map(|width| (width as f32).min(self.effective_content_width()));
@@ -2284,12 +2284,8 @@ mod tests {
         assert!(message_has_spoiler_link(
             "check ||https://example.com||\n```rust\nlet x = 1;\n```"
         ));
-        assert!(message_has_spoiler_link(
-            "intro\n# ||https://example.com||"
-        ));
-        assert!(message_has_spoiler_link(
-            "intro\n- ||https://example.com||"
-        ));
+        assert!(message_has_spoiler_link("intro\n# ||https://example.com||"));
+        assert!(message_has_spoiler_link("intro\n- ||https://example.com||"));
 
         set_embed_revealed(987_654, 2, false);
         assert!(!is_embed_revealed(987_654, 2));
@@ -2444,7 +2440,11 @@ mod tests {
         assert_eq!(embed_heading_metrics(16., 3), (16., 22.));
 
         let blocks = parse("# Title\n-# sub\n- item\n> quote\n```rs\nlet x = 1;\n```\nplain");
-        assert!(blocks.iter().any(|b| matches!(b, Block::Heading { level: 1, .. })));
+        assert!(
+            blocks
+                .iter()
+                .any(|b| matches!(b, Block::Heading { level: 1, .. }))
+        );
         assert!(blocks.iter().any(|b| matches!(b, Block::Subtext(_))));
         assert!(blocks.iter().any(|b| matches!(b, Block::ListItem { .. })));
         assert!(blocks.iter().any(|b| matches!(b, Block::Quote(_))));

@@ -655,7 +655,10 @@ mod tests {
     fn parse_app_test_mode_error_detects_fetch_failure_and_inner_message() {
         use serde_json::json;
 
-        assert_eq!(parse_app_test_mode_error(&json!({"authorized": true})), None);
+        assert_eq!(
+            parse_app_test_mode_error(&json!({"authorized": true})),
+            None
+        );
 
         let forbidden = crate::net::fetch_failure(
             TEST_MODE_KEY,

@@ -175,18 +175,17 @@ impl Root {
                 .child(
                     crate::inline::inline(pieces, px(line))
                         .direction(crate::inline::Direction::AutoLeft)
-                        .on_piece_click(
-                            move |piece, _, cx| {
-                                if piece == dismiss_at {
-                                    SHOWN.with(|shown| shown.borrow_mut().remove(&id));
-                                    let _ = root.update(cx, |_, cx| cx.notify());
-                                } else if let Some(Some((url, label))) =
-                                    piece.checked_sub(1).and_then(|at| links.get(at)).cloned()
-                                {
-                                    let _ = root.update(cx, |this, cx| this.follow_link(&url, &label, cx));
-                                }
-                            },
-                        ),
+                        .on_piece_click(move |piece, _, cx| {
+                            if piece == dismiss_at {
+                                SHOWN.with(|shown| shown.borrow_mut().remove(&id));
+                                let _ = root.update(cx, |_, cx| cx.notify());
+                            } else if let Some(Some((url, label))) =
+                                piece.checked_sub(1).and_then(|at| links.get(at)).cloned()
+                            {
+                                let _ =
+                                    root.update(cx, |this, cx| this.follow_link(&url, &label, cx));
+                            }
+                        }),
                 )
                 .into_any_element(),
         )

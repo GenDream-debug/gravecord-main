@@ -543,7 +543,12 @@ impl Editor {
         }
         // The waveform is computed once audio tracks finish decoding (or when the row width changes).
         let row = layout.strip.floor() as u32;
-        if self.audio_loaded && self.waveform.as_ref().is_none_or(|(width, _)| *width != row) {
+        if self.audio_loaded
+            && self
+                .waveform
+                .as_ref()
+                .is_none_or(|(width, _)| *width != row)
+        {
             let voice: Vec<&[f32]> = self
                 .player
                 .shared

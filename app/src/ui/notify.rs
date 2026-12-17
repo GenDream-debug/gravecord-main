@@ -789,7 +789,10 @@ mod tests {
     fn channel_override_target_uses_dm_settings_for_me_and_bulk_for_guilds() {
         let (is_dm, dm_body) = channel_override_target(0, 42, json!({"flags": 2048}));
         assert!(is_dm);
-        assert_eq!(dm_body, json!({"channel_overrides": {"42": {"flags": 2048}}}));
+        assert_eq!(
+            dm_body,
+            json!({"channel_overrides": {"42": {"flags": 2048}}})
+        );
 
         let (is_dm, guild_body) = channel_override_target(99, 42, json!({"flags": 2048}));
         assert!(!is_dm);

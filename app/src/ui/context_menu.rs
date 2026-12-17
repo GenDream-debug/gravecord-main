@@ -606,6 +606,7 @@ pub(super) enum Act {
     PluginViewReviews,
     /// Not in the pinned client: ChannelTabs bookmark toggle (`plugin_hooks/channel_tabs.rs`).
     PluginBookmarkChannel,
+    PluginLocalCosmeticsSyncChannel,
     /// Not in the pinned client: GifCollections context menu actions (`plugin_hooks/gif_collections.rs`).
     PluginGcAddSub,
     PluginGcCopyUrl,
@@ -652,7 +653,7 @@ impl Act {
     /// Every row kind once (`Correction` with its first index). `ordinal` is an exhaustive match, so adding a variant
     /// without listing it here fails the build or the `act_list_is_complete` test.
     #[cfg(test)]
-    pub(super) const ALL: [Act; 267] = [
+    pub(super) const ALL: [Act; 268] = [
         Act::InventoryAbout,
         Act::CopyApplicationId,
         Act::InventoryHide,
@@ -895,6 +896,7 @@ impl Act {
         Act::PluginSetTimezone,
         Act::PluginViewReviews,
         Act::PluginBookmarkChannel,
+        Act::PluginLocalCosmeticsSyncChannel,
         Act::PluginGcAddSub,
         Act::PluginGcCopyUrl,
         Act::PluginGcRenameCollection,
@@ -1166,6 +1168,7 @@ impl Act {
             Act::PluginSetTimezone => 238,
             Act::PluginViewReviews => 239,
             Act::PluginBookmarkChannel => 240,
+            Act::PluginLocalCosmeticsSyncChannel => 267,
             Act::PluginGcAddSub => 241,
             Act::PluginGcCopyUrl => 242,
             Act::PluginGcRenameCollection => 243,
@@ -1327,6 +1330,7 @@ pub(super) fn status(act: Act) -> Status {
         | Act::PluginVoiceChannelLog
         | Act::PluginViewReviews
         | Act::PluginBookmarkChannel
+        | Act::PluginLocalCosmeticsSyncChannel
         | Act::PluginGcAddSub
         | Act::PluginGcCopyUrl
         | Act::PluginGcRenameCollection
@@ -7277,6 +7281,11 @@ impl Root {
                     cx.notify();
                 }
             }
+            (Act::PluginLocalCosmeticsSyncChannel, Target::Channel(channel)) => {
+                if let Some(gid) = self.guild_of_channel(channel) {
+                    self.toggle_sync_channel(gid, channel, cx);
+                }
+            }
             // Not in the pinned client: IgnoreCalls (`plugin_hooks/ignore_calls.rs`).
             (Act::PluginIgnoreCalls, target) => self.ignore_calls_toggle(target, cx),
             // Not in the pinned client: HideServers (`plugin_hooks/hide_servers.rs`).
@@ -8977,33 +8986,13 @@ impl Root {
             (Act::LeaveGroup, Target::Dm(channel) | Target::OverlayDm(channel)) => {
                 self.open_group_leave(channel, false, cx)
             }
-            (
-                Act::RemoveFromGroup,
-                Target::User {
-                    user,
-                    guild: None,
-                },
-            ) => {
-                if let Some(channel) = self
-                    .current_dm()
-                    .filter(|dm| dm.kind == 3)
-                    .map(|dm| dm.id)
-                {
+            (Act::RemoveFromGroup, Target::User { user, guild: None }) => {
+                if let Some(channel) = self.current_dm().filter(|dm| dm.kind == 3).map(|dm| dm.id) {
                     self.remove_group_dm_recipient(channel, user, cx);
                 }
             }
-            (
-                Act::MakeGroupOwner,
-                Target::User {
-                    user,
-                    guild: None,
-                },
-            ) => {
-                if let Some(channel) = self
-                    .current_dm()
-                    .filter(|dm| dm.kind == 3)
-                    .map(|dm| dm.id)
-                {
+            (Act::MakeGroupOwner, Target::User { user, guild: None }) => {
+                if let Some(channel) = self.current_dm().filter(|dm| dm.kind == 3).map(|dm| dm.id) {
                     self.open_group_transfer_owner(channel, user, cx);
                 }
             }
@@ -9632,9 +9621,7 @@ impl Root {
                 | Target::OverlayChannel(id) = target
                     && let Some((guild, parent)) = self.forum_like_channel_info(id)
                 {
-                    let enabled = self
-                        .stores
-                        .new_forum_threads_created(guild, id, parent);
+                    let enabled = self.stores.new_forum_threads_created(guild, id, parent);
                     rows.push(SubRow {
                         label: dc_intl::t("Rkgjph").to_owned(),
                         on: enabled,
@@ -9734,7 +9721,10 @@ impl Root {
             .channels
             .iter()
             .find(|known| known.id == channel)?;
-        found.kind.is_forum_like().then_some((guild, found.parent_id))
+        found
+            .kind
+            .is_forum_like()
+            .then_some((guild, found.parent_id))
     }
 
     /// The level a channel gets from "Use Category Default": its category's own, else the server's.
@@ -10168,15 +10158,11 @@ impl Root {
                             | Target::OverlayVoiceChannel(_)
                             | Target::OverlayChannel(_)
                     );
-                    let forum_info = channel
-                        .then(|| self.forum_like_channel_info(id))
-                        .flatten();
+                    let forum_info = channel.then(|| self.forum_like_channel_info(id)).flatten();
                     if let Some((guild, parent)) = forum_info
                         && index == 0
                     {
-                        let enabled = self
-                            .stores
-                            .new_forum_threads_created(guild, id, parent);
+                        let enabled = self.stores.new_forum_threads_created(guild, id, parent);
                         let flags = dc_state::guild_settings::GuildSettingsStore::set_new_forum_threads_flags(
                             self.stores.guild_settings.channel(guild, id).flags,
                             !enabled,
@@ -10260,22 +10246,20 @@ impl Root {
             .border_1()
             .border_color(color(super::settings::client_theme::menu_border()))
             .shadow(vec![super::shadow_high()])
-            .on_mouse_down_out(cx.listener(
-                |this, event: &gpui::MouseDownEvent, _, cx| {
-                    let in_sub = ["submenu", "submenu2"].iter().any(|key| {
-                        this.tip_anchors
-                            .borrow()
-                            .get(*key)
-                            .is_some_and(|bounds| bounds.contains(&event.position))
-                    });
-                    if !in_sub
-                        && this.press_outside(super::keyboard::Layer::ContextMenu, cx)
-                        && event.button != gpui::MouseButton::Right
-                    {
-                        cx.stop_propagation();
-                    }
-                },
-            ))
+            .on_mouse_down_out(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                let in_sub = ["submenu", "submenu2"].iter().any(|key| {
+                    this.tip_anchors
+                        .borrow()
+                        .get(*key)
+                        .is_some_and(|bounds| bounds.contains(&event.position))
+                });
+                if !in_sub
+                    && this.press_outside(super::keyboard::Layer::ContextMenu, cx)
+                    && event.button != gpui::MouseButton::Right
+                {
+                    cx.stop_propagation();
+                }
+            }))
             // `flexible_M3qk4j`: the menu grows with its labels up to 320 wide.
             .max_w(px(320.))
             // A menu taller than the window stops 96px short of its height and scrolls (user-guild: 624 of 720).
@@ -11182,8 +11166,22 @@ impl super::Root {
                 let vcl = is_voice && super::plugin_hooks::voice_channel_log::on();
                 let ct = super::plugin_hooks::channel_tabs::config().is_some();
                 let sc = super::plugin_hooks::sidebar_chat::on();
-                if vcl || ct || sc {
+                let lc_sync = !is_voice && crate::plugins::local_cosmetics::sharing_enabled();
+                if vcl || ct || sc || lc_sync {
                     items.push(Entry::Separator);
+                }
+                if lc_sync {
+                    let is_sync = self
+                        .guild_of_channel(id)
+                        .is_some_and(|gid| self.local.sync.is_registered(gid, id));
+                    items.push(Entry::Row(Row::new(
+                        Act::PluginLocalCosmeticsSyncChannel,
+                        if is_sync {
+                            "Remove Decorations Sync Channel"
+                        } else {
+                            "Use as Decorations Sync Channel"
+                        },
+                    )));
                 }
                 if vcl {
                     items.push(Entry::Row(Row::new(

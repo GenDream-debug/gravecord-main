@@ -257,7 +257,10 @@ impl DiskData {
         let mut magic = [0u8; 8];
         file.read_exact(&mut magic)?;
         if &magic != DISK_MAGIC {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "bad usrbg magic"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "bad usrbg magic",
+            ));
         }
         let user_count = read_u32(&mut file)? as usize;
         let block_count = read_u32(&mut file)? as usize;

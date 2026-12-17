@@ -722,7 +722,9 @@ impl Root {
                 if self.coded_links.asked.insert(icon_key.clone()) {
                     self.request_image(
                         icon_key,
-                        format!("https://cdn.discordapp.com/app-icons/{app_id}/{hash}.png?size=128"),
+                        format!(
+                            "https://cdn.discordapp.com/app-icons/{app_id}/{hash}.png?size=128"
+                        ),
                     );
                 }
             }
@@ -1416,14 +1418,10 @@ impl Root {
             .child(header(header_label))
             .child(
                 body()
-                    .child(
-                        header_line()
-                            .child(tile)
-                            .child(info(
-                                title_text(title, false).into_any_element(),
-                                detail.map(|text| div().child(text).into_any_element()),
-                            )),
-                    )
+                    .child(header_line().child(tile).child(info(
+                        title_text(title, false).into_any_element(),
+                        detail.map(|text| div().child(text).into_any_element()),
+                    )))
                     .child(button),
             )
             .into_any_element()
@@ -1449,7 +1447,11 @@ impl Root {
             let icon_key = fetched
                 .filter(|v| v["icon"].as_str().is_some_and(|s| !s.is_empty()))
                 .map(|_| format!("{APP_ICON_KEY}{app_id}"));
-            (name.unwrap_or_else(|| "Discord App".to_owned()), summary, icon_key)
+            (
+                name.unwrap_or_else(|| "Discord App".to_owned()),
+                summary,
+                icon_key,
+            )
         };
         let url = link.url.clone();
         let code = link.code.clone();
@@ -1461,24 +1463,26 @@ impl Root {
                     .guild(guild_id)
                     .map(|g| g.name.clone())
                     .unwrap_or_else(|| "Server Shop".to_owned());
-                Some(self.coded_action_card(
-                    CodedActionSpec {
-                        id: format!("coded-server-shop-{guild_id}"),
-                        header_label: "Server Shop",
-                        glyph: "storefront_badge",
-                        image_key: self
-                            .stores
-                            .guild(guild_id)
-                            .and_then(|g| g.icon.as_ref().map(|_| format!("guild:{guild_id}"))),
-                        title: name,
-                        detail: Some("Browse server products and perks".to_owned()),
-                        button_label: "View Shop",
-                    },
-                    move |this, _, cx| {
-                        this.open_server_shop(guild_id, cx);
-                    },
-                    cx,
-                ))
+                Some(
+                    self.coded_action_card(
+                        CodedActionSpec {
+                            id: format!("coded-server-shop-{guild_id}"),
+                            header_label: "Server Shop",
+                            glyph: "storefront_badge",
+                            image_key: self
+                                .stores
+                                .guild(guild_id)
+                                .and_then(|g| g.icon.as_ref().map(|_| format!("guild:{guild_id}"))),
+                            title: name,
+                            detail: Some("Browse server products and perks".to_owned()),
+                            button_label: "View Shop",
+                        },
+                        move |this, _, cx| {
+                            this.open_server_shop(guild_id, cx);
+                        },
+                        cx,
+                    ),
+                )
             }
             Kind::GuildProduct => {
                 let (guild_id, sku_id) = parse_guild_product_code(&code)?;
@@ -1550,8 +1554,7 @@ impl Root {
                         glyph: "link_external_small",
                         image_key: icon_key,
                         title: name,
-                        detail: summary
-                            .or_else(|| Some("Add app to server or account".to_owned())),
+                        detail: summary.or_else(|| Some("Add app to server or account".to_owned())),
                         button_label: "Authorize",
                     },
                     move |this, _, cx| {
@@ -1673,14 +1676,12 @@ impl Root {
                         })
                     })
                     .unwrap_or_else(|| format!("User {uid}"));
-                let handle = known
-                    .map(|u| format!("@{}", u.username))
-                    .or_else(|| {
-                        fetched
-                            .and_then(|v| v["user"]["username"].as_str())
-                            .filter(|s| !s.is_empty())
-                            .map(|u| format!("@{u}"))
-                    });
+                let handle = known.map(|u| format!("@{}", u.username)).or_else(|| {
+                    fetched
+                        .and_then(|v| v["user"]["username"].as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(|u| format!("@{u}"))
+                });
                 let avatar_key = known
                     .filter(|u| u.avatar.is_some())
                     .map(|u| super::avatar_source(u).0)
@@ -1690,7 +1691,11 @@ impl Root {
                             .map(|_| format!("{USER_AVATAR_KEY}{uid}"))
                     });
                 let (header_label, title, btn_label) = if wishlist {
-                    ("User Wishlist", format!("{display}'s Wishlist"), "View Wishlist")
+                    (
+                        "User Wishlist",
+                        format!("{display}'s Wishlist"),
+                        "View Wishlist",
+                    )
                 } else {
                     ("User Profile", display, "View Profile")
                 };

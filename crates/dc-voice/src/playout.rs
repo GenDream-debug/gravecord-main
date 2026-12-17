@@ -130,9 +130,9 @@ impl PlayoutIngress {
             volume,
             muted,
         } = control
-            && let Some(existing) = self.controls.iter_mut().rev().find(|queued| {
-                matches!(queued, PlayoutControl::SetUserMix { user: u, .. } if *u == user)
-            })
+            && let Some(existing) = self.controls.iter_mut().rev().find(
+                |queued| matches!(queued, PlayoutControl::SetUserMix { user: u, .. } if *u == user),
+            )
         {
             *existing = PlayoutControl::SetUserMix {
                 user,
@@ -416,7 +416,8 @@ impl PlayoutCore {
                 self.last_playing = false;
             }
             out.fill(0.0);
-            self.ref_frame[self.ref_half * OUTPUT_SIZE..(self.ref_half + 1) * OUTPUT_SIZE].fill(0.0);
+            self.ref_frame[self.ref_half * OUTPUT_SIZE..(self.ref_half + 1) * OUTPUT_SIZE]
+                .fill(0.0);
             self.clips_frame[self.clips_half * OUTPUT_SIZE..(self.clips_half + 1) * OUTPUT_SIZE]
                 .fill(0.0);
             self.push_render_tap();
@@ -435,8 +436,8 @@ impl PlayoutCore {
 
         let mut voices_mono = [0.0f32; OUTPUT_SIZE];
         let clips_enabled = dc_clips::recorder().is_enabled();
-        let clip_dst =
-            &mut self.clips_frame[self.clips_half * OUTPUT_SIZE..(self.clips_half + 1) * OUTPUT_SIZE];
+        let clip_dst = &mut self.clips_frame
+            [self.clips_half * OUTPUT_SIZE..(self.clips_half + 1) * OUTPUT_SIZE];
         let (voice_active, clips_active) = if clips_enabled {
             let user_clips_tap = &mut self.user_clips_tap;
             self.voice_mixer.mix_10ms_with_user_clips(
@@ -521,10 +522,9 @@ impl PlayoutReader {
     ) -> bool {
         match self.core.try_lock() {
             Ok(mut core) => core.pull_10ms_with_loopback(out, playing, loopback),
-            Err(TryLockError::Poisoned(e)) => {
-                e.into_inner()
-                    .pull_10ms_with_loopback(out, playing, loopback)
-            }
+            Err(TryLockError::Poisoned(e)) => e
+                .into_inner()
+                .pull_10ms_with_loopback(out, playing, loopback),
             Err(TryLockError::WouldBlock) => {
                 self.contention_underruns.fetch_add(1, Ordering::Relaxed);
                 out.fill(0.0);
@@ -884,8 +884,16 @@ impl CallPlayout {
         let mut out = [0.0f32; 1920];
         let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
         let (first, second) = out.split_at_mut(OUTPUT_SIZE * 2);
-        let a = core.pull_10ms_with_loopback(first.try_into().expect("first 10 ms half"), playing, false);
-        let b = core.pull_10ms_with_loopback(second.try_into().expect("second 10 ms half"), playing, false);
+        let a = core.pull_10ms_with_loopback(
+            first.try_into().expect("first 10 ms half"),
+            playing,
+            false,
+        );
+        let b = core.pull_10ms_with_loopback(
+            second.try_into().expect("second 10 ms half"),
+            playing,
+            false,
+        );
         (a || b).then_some(out)
     }
 
@@ -1042,7 +1050,9 @@ mod tests {
         // Pulling with playing=false silences output, flushes NetEq, and emits a continuous silent reference frame.
         assert!(!reader.pull_10ms(&mut half, false));
         assert!(half.iter().all(|&s| s == 0.0));
-        let trailing = tap.pop().expect("continuous 20 ms render reference on deafen");
+        let trailing = tap
+            .pop()
+            .expect("continuous 20 ms render reference on deafen");
         assert!(!reader.pull_10ms(&mut half, false));
         assert!(!reader.pull_10ms(&mut half, false));
         let silent = tap.pop().expect("continuous silence frame while deafened");

@@ -398,12 +398,17 @@ impl Root {
             .child(row("chat_bubble", text(dc_intl::t("i7/QHN"))))
             .child(row("pm_account", text(dc_intl::t("ZmBfKJ"))))
             .child(row("settings_small", about_footer));
-        Some(modal::render(modal::Spec {
-            id: "inventory-about", title: dc_intl::t("pWLGnF").into(),
-            subtitle: Some(div().child(dc_intl::t("WKxo8n")).into_any_element()),
-            body: Some(div().pb(px(8.)).child(body).into_any_element()), buttons: Vec::new(),
-            close: Box::new(|this, _, _| this.inventory.about = false),
-        }, cx))
+        Some(modal::render(
+            modal::Spec {
+                id: "inventory-about",
+                title: dc_intl::t("pWLGnF").into(),
+                subtitle: Some(div().child(dc_intl::t("WKxo8n")).into_any_element()),
+                body: Some(div().pb(px(8.)).child(body).into_any_element()),
+                buttons: Vec::new(),
+                close: Box::new(|this, _, _| this.inventory.about = false),
+            },
+            cx,
+        ))
     }
 
     pub(super) fn inventory_fetched(&mut self, key: &str, body: &Value) -> bool {

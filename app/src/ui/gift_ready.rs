@@ -248,7 +248,10 @@ impl Root {
         format!("gift-ready: mode={}", arg.trim())
     }
 
-    fn ensure_gift_ready_search_editor(&mut self, cx: &mut Context<Self>) -> Option<Entity<Editor>> {
+    fn ensure_gift_ready_search_editor(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<Editor>> {
         if let Some(existing) = self
             .gift_ready_modal
             .as_ref()
@@ -349,7 +352,8 @@ impl Root {
                 .as_ref()
                 .map(|m| m.gift_code.clone())
                 .unwrap_or_default();
-            if ok && !gift_code.is_empty()
+            if ok
+                && !gift_code.is_empty()
                 && let Some(ch_id) = channel_id
             {
                 let gift_url = format!("https://discord.gift/{gift_code}");
@@ -1068,9 +1072,7 @@ impl Root {
                                     .px(px(16.))
                                     .rounded(px(8.))
                                     .bg(color("--control-secondary-background-default"))
-                                    .hover(|s| {
-                                        s.bg(color("--control-secondary-background-hover"))
-                                    })
+                                    .hover(|s| s.bg(color("--control-secondary-background-hover")))
                                     .cursor_pointer()
                                     .flex()
                                     .items_center()

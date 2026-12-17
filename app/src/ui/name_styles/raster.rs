@@ -505,7 +505,8 @@ fn into_frame(pixmap: Pixmap) -> Frame {
             0 => [0, 0, 0, 0],
             255 => [b, g, r, 255],
             _ => {
-                let unmul = |c: u8| ((u16::from(c) * 255 + u16::from(a) / 2) / u16::from(a)).min(255) as u8;
+                let unmul =
+                    |c: u8| ((u16::from(c) * 255 + u16::from(a) / 2) / u16::from(a)).min(255) as u8;
                 [unmul(b), unmul(g), unmul(r), a]
             }
         };

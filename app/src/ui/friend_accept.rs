@@ -69,7 +69,12 @@ fn now_ms() -> i64 {
 impl Root {
     /// `maybeConfirmFriendRequestAccept` of module 393426 for a friend request, from `location` (game friend
     /// requests take their own route and never ask).
-    pub(super) fn accept_friend_request(&mut self, user: Id, location: &'static str, cx: &mut Context<Self>) {
+    pub(super) fn accept_friend_request(
+        &mut self,
+        user: Id,
+        location: &'static str,
+        cx: &mut Context<Self>,
+    ) {
         let kept = self.chat_extra.strangers.get(&user).copied();
         match stranger_status(kept, now_ms()) {
             Some(false) => self.send_friend_accept(user, true, location),
@@ -80,7 +85,12 @@ impl Root {
     }
 
     /// Accept of module 691464.
-    pub(super) fn accept_stranger(&mut self, user: Id, location: &'static str, cx: &mut Context<Self>) {
+    pub(super) fn accept_stranger(
+        &mut self,
+        user: Id,
+        location: &'static str,
+        cx: &mut Context<Self>,
+    ) {
         self.send_friend_accept(user, true, location);
         cx.notify();
     }
@@ -93,7 +103,13 @@ impl Root {
         let tag = self.stores.users.get(&user).map(super::dm_user_tag);
         self.send_relationship_write(
             format!("{KEY_PREFIX}{user}"),
-            super::relationship_write::put_write(user, accept_body(confirm), location, optimistic.then_some(previous), tag),
+            super::relationship_write::put_write(
+                user,
+                accept_body(confirm),
+                location,
+                optimistic.then_some(previous),
+                tag,
+            ),
         );
         if optimistic {
             self.stores

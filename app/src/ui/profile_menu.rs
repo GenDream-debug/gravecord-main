@@ -260,7 +260,11 @@ impl Root {
             Which::Bot => {
                 // `bot_menu_groups` always includes Profile / Mention / Message / Copy User ID rows.
                 self.stores.users.contains_key(&user)
-                    || self.stores.current_user.as_ref().is_some_and(|me| me.id == user)
+                    || self
+                        .stores
+                        .current_user
+                        .as_ref()
+                        .is_some_and(|me| me.id == user)
             }
             Which::AddApp | Which::Overflow => true,
         };
@@ -329,7 +333,10 @@ impl Root {
                         // Module 803664's item: `addRelationship` from the profile's place, without the stranger check.
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.profile_menu = None;
-                            this.put_relationship(user, super::relationship_write::location::profile(anchor));
+                            this.put_relationship(
+                                user,
+                                super::relationship_write::location::profile(anchor),
+                            );
                             cx.notify();
                         }))
                         .into_any_element(),
@@ -731,7 +738,11 @@ impl Root {
             .when(!disabled, |this| this.cursor_pointer())
             .on_click(cx.listener(move |this, _, _, cx| match relationship {
                 Some(RELATIONSHIP_OUTGOING) if cancel => this.set_relationship(user, false, cx),
-                None | Some(0) => this.add_friend(user, super::relationship_write::location::USER_PROFILE_SIDEBAR, cx),
+                None | Some(0) => this.add_friend(
+                    user,
+                    super::relationship_write::location::USER_PROFILE_SIDEBAR,
+                    cx,
+                ),
                 Some(RELATIONSHIP_FRIEND | RELATIONSHIP_INCOMING) => {
                     this.open_profile_menu(user, Which::Friend, cx)
                 }

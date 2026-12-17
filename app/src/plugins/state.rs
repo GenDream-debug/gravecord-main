@@ -230,10 +230,7 @@ mod tests {
         }));
         assert!(!loaded.enabled("ShowHiddenChannels"));
         assert!(!loaded.is_on("ShowHiddenChannels"));
-        assert_eq!(
-            loaded.value("ShowHiddenChannels", "showMode"),
-            Value::Null
-        );
+        assert_eq!(loaded.value("ShowHiddenChannels", "showMode"), Value::Null);
     }
 
     #[test]
@@ -249,6 +246,10 @@ mod tests {
         assert!(reloaded.favorite("ClearURLs"));
         let mut plain = State::default();
         plain.set_enabled("ClearURLs", true);
-        assert!(plain.to_value()["plugins"]["ClearURLs"].get("favorite").is_none());
+        assert!(
+            plain.to_value()["plugins"]["ClearURLs"]
+                .get("favorite")
+                .is_none()
+        );
     }
 }

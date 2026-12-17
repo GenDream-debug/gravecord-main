@@ -103,7 +103,10 @@ impl Clip {
     pub fn from_file(bytes: Vec<u8>) -> Result<Self, &'static str> {
         let sound = crate::sound::decode_attachment(bytes)?;
         Ok(Self::from_samples(crate::sound::render(
-            &sound, RATE as u32, 1, 1.0,
+            &sound,
+            RATE as u32,
+            1,
+            1.0,
         )))
     }
 
@@ -111,7 +114,10 @@ impl Clip {
     pub fn from_shared_file(bytes: Arc<Vec<u8>>) -> Result<Self, &'static str> {
         let sound = crate::sound::decode_attachment_shared(bytes)?;
         Ok(Self::from_samples(crate::sound::render(
-            &sound, RATE as u32, 1, 1.0,
+            &sound,
+            RATE as u32,
+            1,
+            1.0,
         )))
     }
 

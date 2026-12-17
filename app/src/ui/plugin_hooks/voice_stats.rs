@@ -274,8 +274,7 @@ impl Root {
 
     fn voice_stats_display_target(&self) -> DisplayTarget {
         let full_user = self.full_profile.as_ref().map(|profile| profile.user);
-        let dm_user = if self.viewport.0 >= 1132. && self.show_dm_profile && !self.dm_call_shown()
-        {
+        let dm_user = if self.viewport.0 >= 1132. && self.show_dm_profile && !self.dm_call_shown() {
             self.current_dm()
                 .and_then(|channel| self.stores.dm_recipient(channel))
                 .map(|user| user.id)

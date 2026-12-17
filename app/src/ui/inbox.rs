@@ -286,7 +286,9 @@ pub(super) fn collect_unread_channels(
                 .filter(move |thread| {
                     let thread_muted = (thread.muted
                         && thread.mute_end.is_none_or(|end| end > now))
-                        || stores.guild_settings.channel_muted(guild.id, thread.id, now);
+                        || stores
+                            .guild_settings
+                            .channel_muted(guild.id, thread.id, now);
                     let parent_ok = guild
                         .channels
                         .iter()
@@ -813,14 +815,12 @@ impl Root {
                 .iter()
                 .find(|channel| channel.id == message.channel_id)
         });
-        let thread = guild
-            .filter(|_| channel.is_none())
-            .and_then(|guild| {
-                guild
-                    .threads
-                    .iter()
-                    .find(|thread| thread.id == message.channel_id)
-            });
+        let thread = guild.filter(|_| channel.is_none()).and_then(|guild| {
+            guild
+                .threads
+                .iter()
+                .find(|thread| thread.id == message.channel_id)
+        });
         let parent_place = if let Some(channel) = channel {
             guild.and_then(|guild| {
                 let parent = channel.parent_id?;
@@ -846,12 +846,15 @@ impl Root {
             (Some(guild), None) => guild.name.clone(),
             _ => String::new(),
         };
-        let dm_channel = guild.is_none().then(|| {
-            self.stores
-                .private_channels
-                .iter()
-                .find(|known| known.id == message.channel_id)
-        }).flatten();
+        let dm_channel = guild
+            .is_none()
+            .then(|| {
+                self.stores
+                    .private_channels
+                    .iter()
+                    .find(|known| known.id == message.channel_id)
+            })
+            .flatten();
         let name = channel
             .map(|channel| channel.name.clone())
             .or_else(|| thread.map(|thread| thread.name.clone()))
@@ -899,9 +902,11 @@ impl Root {
                     .when(guild.is_some_and(|guild| guild.icon.is_none()), |this| {
                         this.child(acronym)
                     })
-                    .when(guild.is_none() && dm_channel.is_some_and(|dm| self.stores.dm_recipient(dm).is_none()), |this| {
-                        this.child(icon("roles_group", 16., "--channels-default"))
-                    }),
+                    .when(
+                        guild.is_none()
+                            && dm_channel.is_some_and(|dm| self.stores.dm_recipient(dm).is_none()),
+                        |this| this.child(icon("roles_group", 16., "--channels-default")),
+                    ),
             )
             .child(icon("inbox_chevron", 12., "--interactive-text-default"))
             .child(
@@ -952,17 +957,31 @@ impl Root {
         // Inbox cards can belong to another server. Use the card's channel while resolving roles.
         let channel = self.inbox_message_channel.replace(Some(message.channel_id));
         let width = self.media_width_override.replace(Some(308.));
-        let offset = self.block_offset_override.replace(crate::inline::PINNED_BLOCK_OFFSET);
+        let offset = self
+            .block_offset_override
+            .replace(crate::inline::PINNED_BLOCK_OFFSET);
         let preview = match self.reply_reference(message) {
-            Some(super::Reference::Loaded(target)) if self.client_side_block_reply_display(
-                target.author.id, self.mention_guild().map(|guild| guild.id),
-            ).is_some() => None,
+            Some(super::Reference::Loaded(target))
+                if self
+                    .client_side_block_reply_display(
+                        target.author.id,
+                        self.mention_guild().map(|guild| guild.id),
+                    )
+                    .is_some() =>
+            {
+                None
+            }
             Some(super::Reference::Loaded(target)) => {
                 let mention = message.mention_user_ids.contains(&target.author.id);
-                Some(self.reply_preview(message.id, &target, mention, false, None).into_any_element())
+                Some(
+                    self.reply_preview(message.id, &target, mention, false, None)
+                        .into_any_element(),
+                )
             }
             Some(super::Reference::Deleted) => Some(self.reply_missing(message.id, true, false)),
-            Some(super::Reference::NotLoaded { .. }) => Some(self.reply_missing(message.id, false, false)),
+            Some(super::Reference::NotLoaded { .. }) => {
+                Some(self.reply_missing(message.id, false, false))
+            }
             None => None,
         };
         let body = (!message.content.is_empty() && !self.hides_inline_media_content(message))
@@ -986,7 +1005,10 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let jump = message.clone();
-        let guild = self.stores.guild_of_channel(message.channel_id).map(|g| g.id);
+        let guild = self
+            .stores
+            .guild_of_channel(message.channel_id)
+            .map(|g| g.id);
         let avatar = self.images.get(&avatar_source(&message.author).0).cloned();
         let time = super::settings::prefs::clock(&message.local_time());
         div()
@@ -1019,7 +1041,11 @@ impl Root {
                     .child(
                         div()
                             .font_weight(FontWeight(500.))
-                            .text_color(self.guild_author_color_for(guild, message.author.id, "--text-strong"))
+                            .text_color(self.guild_author_color_for(
+                                guild,
+                                message.author.id,
+                                "--text-strong",
+                            ))
                             .child(self.guild_display_name_in(guild, &message.author)),
                     )
                     .child(
@@ -1459,7 +1485,11 @@ impl Root {
                     .top(px(52.))
                     .child(Self::demo_menu([
                         ("inbox_bookmark", dc_intl::tr("Bookmark Message"), true),
-                        ("menu_create_reminder", dc_intl::tr("Create Reminder"), false),
+                        (
+                            "menu_create_reminder",
+                            dc_intl::tr("Create Reminder"),
+                            false,
+                        ),
                     ])),
             )
             .into_any_element();
@@ -1638,7 +1668,10 @@ impl Root {
         let channel = self
             .current_channel()
             .map(|channel| {
-                dc_intl::format("4c+CAx", &[("channel", format!("#{}", channel.name).into())])
+                dc_intl::format(
+                    "4c+CAx",
+                    &[("channel", format!("#{}", channel.name).into())],
+                )
             })
             .unwrap_or_else(|| dc_intl::tr("Message").to_owned());
         let demo = div()
@@ -1847,15 +1880,17 @@ impl Root {
                         .line_height(px(22.))
                         .text_color(color("--channels-default"))
                         .child(super::dm::spaced(&before))
-                        .child(self.system_username_in(
-                            format!("inbox-join-name-{}", message.id),
-                            self.stores
-                                .guild_of_channel(message.channel_id)
-                                .map(|guild| guild.id)
-                                .or(self.guild),
-                            &message.author,
-                            cx,
-                        ))
+                        .child(
+                            self.system_username_in(
+                                format!("inbox-join-name-{}", message.id),
+                                self.stores
+                                    .guild_of_channel(message.channel_id)
+                                    .map(|guild| guild.id)
+                                    .or(self.guild),
+                                &message.author,
+                                cx,
+                            ),
+                        )
                         .child(super::dm::spaced(&after))
                         .child(
                             div()
@@ -2286,10 +2321,7 @@ impl Root {
             (
                 InboxTab::Reminders,
                 if reminders > 0 {
-                    dc_intl::format(
-                        "5en8ya",
-                        &[("count", dc_intl::Arg::Num(reminders as f64))],
-                    )
+                    dc_intl::format("5en8ya", &[("count", dc_intl::Arg::Num(reminders as f64))])
                 } else {
                     dc_intl::tr("Reminders").to_owned()
                 },
@@ -2933,8 +2965,8 @@ mod tests {
     #[test]
     fn unread_channels_include_announcements_joined_threads_and_dm_mentions_with_history_gate() {
         let mut stores = dc_state::Stores::default();
-        let perms = dc_state::permissions::VIEW_CHANNEL
-            | dc_state::permissions::READ_MESSAGE_HISTORY;
+        let perms =
+            dc_state::permissions::VIEW_CHANNEL | dc_state::permissions::READ_MESSAGE_HISTORY;
         stores.dispatch(
             "READY",
             &json!({

@@ -290,8 +290,14 @@ impl Root {
         let channel = self
             .current_channel_name()
             .unwrap_or_else(|| "general".to_owned());
-        let (from_text, a) = field(dc_intl::format("V4WMj/", &[("username", me.clone().into())]), cx);
-        let (in_text, b) = field(dc_intl::format("K4l507", &[("channelName", channel.into())]), cx);
+        let (from_text, a) = field(
+            dc_intl::format("V4WMj/", &[("username", me.clone().into())]),
+            cx,
+        );
+        let (in_text, b) = field(
+            dc_intl::format("K4l507", &[("channelName", channel.into())]),
+            cx,
+        );
         let (mentions_text, c) = field(dc_intl::format("V4WMj/", &[("username", me.into())]), cx);
         let mut filters = SearchFilters {
             from: Vec::new(),
@@ -741,9 +747,9 @@ impl Root {
             Field::Pinned,
             Vec::new(),
             None,
-            filters
-                .pinned
-                .map_or(dc_intl::tr("ex. True"), |pinned| if pinned { "true" } else { "false" }),
+            filters.pinned.map_or(dc_intl::tr("ex. True"), |pinned| {
+                if pinned { "true" } else { "false" }
+            }),
             cx,
         );
         let date_rows: Vec<AnyElement> = filters

@@ -1065,15 +1065,12 @@ impl Root {
                                     .text_color(strong)
                                     .child(title),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(default)
-                                    .child(dc_intl::format(
-                                        "pAQJsJ",
-                                        &[("count", dc_intl::Arg::Num(member_count as f64))],
-                                    )),
-                            ),
+                            .child(div().text_size(px(12.)).text_color(default).child(
+                                dc_intl::format(
+                                    "pAQJsJ",
+                                    &[("count", dc_intl::Arg::Num(member_count as f64))],
+                                ),
+                            )),
                     )
                     .into_any_element()
             }))
@@ -3208,13 +3205,20 @@ impl Root {
                     .overflow_hidden()
                     .relative()
                     .bg(self.profile_banner_fill(&user, open_guild))
-                    .children(banner_img.clone().map(|image| {
-                        img(image)
-                            .size_full()
-                            .rounded_t(px(16.))
-                            .object_fit(gpui::ObjectFit::Cover)
-                    }))
-                    .children(self.live_banner_in(id, open_guild, geo.card_width, 140., cx)),
+                    .children({
+                        let live = self.live_banner_in(id, open_guild, geo.card_width, 140., cx);
+                        if let Some(live) = live {
+                            Some(live)
+                        } else {
+                            banner_img.clone().map(|image| {
+                                img(image)
+                                    .size_full()
+                                    .rounded_t(px(16.))
+                                    .object_fit(gpui::ObjectFit::Cover)
+                                    .into_any_element()
+                            })
+                        }
+                    }),
             )
             .child(
                 div()
@@ -3389,9 +3393,13 @@ impl Root {
                             .text_color(primary_fg)
                             .child(dc_intl::t!("w5uwoI")),
                     )
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.add_friend(id, super::relationship_write::location::USER_PROFILE_MODAL_V2, cx)),
-                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.add_friend(
+                            id,
+                            super::relationship_write::location::USER_PROFILE_MODAL_V2,
+                            cx,
+                        )
+                    }))
                     .into_any_element(),
             ),
             Some(RELATIONSHIP_FRIEND | RELATIONSHIP_INCOMING | RELATIONSHIP_OUTGOING) => Some(
@@ -3634,67 +3642,67 @@ impl Root {
                                     .flex_col()
                                     .gap(px(24.))
                                     .child(names)
-                            .when(private_profile, |this| {
-                                this.child(super::profile_board::private_notice(
-                                    &private_name,
-                                    &palette,
-                                ))
-                            })
-                            .child(buttons)
-                            .children(upsell)
-                            .when_some(bio.filter(|_| !streamer), |this, bio| {
-                                this.child(section(None).child(self.bio(&bio, default, cx)))
-                            })
-                            .child(
-                                section(Some(if user.bot {
-                                    dc_intl::t!("A//N4k")
-                                } else {
-                                    dc_intl::t!("a6XYD9")
-                                }))
-                                .child(
-                                    self.full_profile_member_since(
-                                        id, open_guild, strong, default, subtle, cx,
-                                    ),
-                                ),
-                            )
-                            // Not in the pinned client: VoiceStats' "Voice Time" (`plugin_hooks/voice_stats.rs`).
-                            .children(self.voice_time_section(id, false, strong, default))
-                            .when_some(friend_since, |d, date| {
-                                d.child(
-                                    section(Some(dc_intl::t!("wlTO8v"))).child(
-                                        div()
-                                            .text_size(px(14.))
-                                            .line_height(px(18.))
-                                            .text_color(default)
-                                            .child(date),
-                                    ),
-                                )
-                            })
-                            .when_some(
-                                open_guild.and_then(|guild| {
-                                    self.profile_role_chips_for(guild, id, default)
-                                }),
-                                |d, roles| {
-                                    d.child(
-                                        section(Some(dc_intl::t!("2SZsWX")))
-                                            .parity("full-profile-roles")
-                                            .gap(px(4.))
-                                            .child(roles),
+                                    .when(private_profile, |this| {
+                                        this.child(super::profile_board::private_notice(
+                                            &private_name,
+                                            &palette,
+                                        ))
+                                    })
+                                    .child(buttons)
+                                    .children(upsell)
+                                    .when_some(bio.filter(|_| !streamer), |this, bio| {
+                                        this.child(section(None).child(self.bio(&bio, default, cx)))
+                                    })
+                                    .child(
+                                        section(Some(if user.bot {
+                                            dc_intl::t!("A//N4k")
+                                        } else {
+                                            dc_intl::t!("a6XYD9")
+                                        }))
+                                        .child(
+                                            self.full_profile_member_since(
+                                                id, open_guild, strong, default, subtle, cx,
+                                            ),
+                                        ),
                                     )
-                                },
-                            )
-                            .when_some(connections.filter(|_| !streamer), |d, conns| {
-                                d.child(section(Some(dc_intl::t!("3fe7U5"))).child(conns))
-                            })
-                            // `ry`: the note shows on every profile, your own included.
-                            .child(section(Some(dc_intl::t!("mQKv+v"))).child(note_field))
-                            // Not in the pinned client: ReviewDB (`plugin_hooks/review_db.rs`).
-                            .children(self.review_db_profile_section(
-                                id,
-                                user.display_name(),
-                                strong.into(),
-                                cx,
-                            )),
+                                    // Not in the pinned client: VoiceStats' "Voice Time" (`plugin_hooks/voice_stats.rs`).
+                                    .children(self.voice_time_section(id, false, strong, default))
+                                    .when_some(friend_since, |d, date| {
+                                        d.child(
+                                            section(Some(dc_intl::t!("wlTO8v"))).child(
+                                                div()
+                                                    .text_size(px(14.))
+                                                    .line_height(px(18.))
+                                                    .text_color(default)
+                                                    .child(date),
+                                            ),
+                                        )
+                                    })
+                                    .when_some(
+                                        open_guild.and_then(|guild| {
+                                            self.profile_role_chips_for(guild, id, default)
+                                        }),
+                                        |d, roles| {
+                                            d.child(
+                                                section(Some(dc_intl::t!("2SZsWX")))
+                                                    .parity("full-profile-roles")
+                                                    .gap(px(4.))
+                                                    .child(roles),
+                                            )
+                                        },
+                                    )
+                                    .when_some(connections.filter(|_| !streamer), |d, conns| {
+                                        d.child(section(Some(dc_intl::t!("3fe7U5"))).child(conns))
+                                    })
+                                    // `ry`: the note shows on every profile, your own included.
+                                    .child(section(Some(dc_intl::t!("mQKv+v"))).child(note_field))
+                                    // Not in the pinned client: ReviewDB (`plugin_hooks/review_db.rs`).
+                                    .children(self.review_db_profile_section(
+                                        id,
+                                        user.display_name(),
+                                        strong.into(),
+                                        cx,
+                                    )),
                             )
                             // `profileBody_s3DB6Y` (`95362.Ip` with `fade: true`, `thin_tqapBM fade_tqapBM`).
                             .child(super::scrollbar::thin_vertical_fade(body_scroll)),
@@ -3893,7 +3901,10 @@ impl Root {
                             .map(|tag| self.profile_server_tag_pill(tag, &palette)),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.stores.users.entry(friend_id).or_insert_with(|| friend_user.clone());
+                        this.stores
+                            .users
+                            .entry(friend_id)
+                            .or_insert_with(|| friend_user.clone());
                         this.open_full_profile(friend_id, window, cx);
                     }))
                     .on_mouse_down(

@@ -176,7 +176,8 @@ pub(super) fn show_slider_tip(
 ) {
     let anchor = thumb_anchor(track, fraction, GRABBER_ACTIVE);
     let tip = Tip::body(Body::Text(text.into()), Side::Top);
-    this.tip = Some(Active::new(tip_key, tip, anchor).in_window(window.window_handle().window_id()));
+    this.tip =
+        Some(Active::new(tip_key, tip, anchor).in_window(window.window_handle().window_id()));
 }
 
 /// Shared `58px` menu slider row container with top label ONLY (no static `%` suffix in the header).
@@ -287,7 +288,10 @@ impl Root {
             .active_menu_slider_drag
             .as_ref()
             .is_some_and(|drag| drag.id == id);
-        let hovering = self.tip.as_ref().is_some_and(|tip| tip.key() == tip_key.as_ref());
+        let hovering = self
+            .tip
+            .as_ref()
+            .is_some_and(|tip| tip.key() == tip_key.as_ref());
         let active = dragging || hovering;
         let (bar, grabber) = track_layers(&format!("menu-slider-{id}"), fraction, active, palette);
 

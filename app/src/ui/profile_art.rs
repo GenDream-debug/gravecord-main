@@ -98,9 +98,10 @@ pub(super) fn local_banner_playback(
         return None;
     }
     let scale = scale.max(1.);
+    let (max_w, max_h) = super::perf::max_banner_pixels(scale);
     let pixels = (
-        ((width * scale).round() as u32).max(1),
-        ((height * scale).round() as u32).max(1),
+        ((width * scale).round() as u32).clamp(1, max_w),
+        ((height * scale).round() as u32).clamp(1, max_h),
     );
     Some((
         format!("local-banner-loop:{key}:{}x{}", pixels.0, pixels.1),

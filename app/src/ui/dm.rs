@@ -430,7 +430,9 @@ impl Root {
                     Tone::Primary,
                     true,
                 )
-                .on_click(cx.listener(move |this, _, _, cx| this.add_friend(id, super::relationship_write::location::DM_CHANNEL, cx)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.add_friend(id, super::relationship_write::location::DM_CHANNEL, cx)
+                }))
                 .into_any_element(),
             ),
         }
@@ -877,15 +879,17 @@ impl Root {
             .line_height(px(22.))
             .text_color(color("--channels-default"))
             .child(spaced(&before))
-            .child(self.system_username_in(
-                format!("join-name-{}", message.id),
-                self.stores
-                    .guild_of_channel(message.channel_id)
-                    .map(|guild| guild.id)
-                    .or(self.guild),
-                &message.author,
-                cx,
-            ))
+            .child(
+                self.system_username_in(
+                    format!("join-name-{}", message.id),
+                    self.stores
+                        .guild_of_channel(message.channel_id)
+                        .map(|guild| guild.id)
+                        .or(self.guild),
+                    &message.author,
+                    cx,
+                ),
+            )
             .child(spaced(&after))
             .child(
                 div()

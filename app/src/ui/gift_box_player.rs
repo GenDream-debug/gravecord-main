@@ -87,9 +87,7 @@ impl Track {
         if let Some((_, frame)) = self.frames.range(..=playhead).next_back() {
             return Some(frame.clone());
         }
-        if looping
-            && let Some((_, frame)) = self.frames.iter().next_back()
-        {
+        if looping && let Some((_, frame)) = self.frames.iter().next_back() {
             return Some(frame.clone());
         }
         self.frames.values().next().cloned()
@@ -254,7 +252,10 @@ impl Player {
                 track.failed = false;
                 // If `ACTION` finishes downloading shortly after `LOOP` started acting as fallback, play `ACTION`
                 // once from frame 0 as intended on modal open.
-                if kind == ClipKind::Action && !self.action_done && self.active_clip != Some(ClipKind::Action) {
+                if kind == ClipKind::Action
+                    && !self.action_done
+                    && self.active_clip != Some(ClipKind::Action)
+                {
                     self.active_clip = Some(ClipKind::Action);
                     self.held_ms = 0.;
                     if self.started.is_some() {
@@ -643,12 +644,11 @@ impl Root {
                     })
                     .await;
                 let _ = this.update(cx, |this, cx| {
-                    let retired = this.shop.gift_box.borrow_mut().accept_frames(
-                        generation,
-                        kind,
-                        px_width,
-                        rendered,
-                    );
+                    let retired = this
+                        .shop
+                        .gift_box
+                        .borrow_mut()
+                        .accept_frames(generation, kind, px_width, rendered);
                     drop_retired_images(retired, None, cx);
                     cx.notify();
                 });

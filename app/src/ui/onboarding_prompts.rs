@@ -887,12 +887,19 @@ impl Root {
                     .emoji
                     .as_ref()
                     .filter(|_| has_emoji)
-                    .and_then(|emoji| self.onboarding_option_emoji_spaced(option.id, emoji, 0., cx));
+                    .and_then(|emoji| {
+                        self.onboarding_option_emoji_spaced(option.id, emoji, 0., cx)
+                    });
                 let trailing = (has_emoji && can_be_new && option.is_unseen).then(|| {
                     div()
                         .flex()
                         .gap(px(4.))
-                        .child(div().self_start().flex().child(super::settings::new_badge()))
+                        .child(
+                            div()
+                                .self_start()
+                                .flex()
+                                .child(super::settings::new_badge()),
+                        )
                         .into_any_element()
                 });
                 super::ds::combobox::ComboOption {
@@ -1581,10 +1588,14 @@ mod tests {
                 store.select_option(7, 2, option, on);
             }
         };
-        choose(&mut store, |order, answered| picked(order, answered, 21, false));
+        choose(&mut store, |order, answered| {
+            picked(order, answered, 21, false)
+        });
         assert_eq!(store.guilds[&7].responses_for_prompt(2), vec![21]);
         // The combobox adds 22 next to 21; the single-select prompt keeps 22 alone.
-        choose(&mut store, |order, answered| picked(order, answered, 22, false));
+        choose(&mut store, |order, answered| {
+            picked(order, answered, 22, false)
+        });
         assert_eq!(store.guilds[&7].responses_for_prompt(2), vec![22]);
         let body = store.guilds[&7].responses_body(false, 1);
         assert_eq!(body["onboarding_responses"], json!(["11", "22"]));

@@ -325,15 +325,11 @@ pub fn parse_product(value: &serde_json::Value) -> Option<Product> {
                             name: v["name"].as_str().unwrap_or_default().to_owned(),
                             items: parse_items_list(v),
                             prices: parse_prices_map(v),
-                            fg_static: v["preview_assets"]["fg_static"]
-                                .as_str()
-                                .map(str::to_owned),
+                            fg_static: v["preview_assets"]["fg_static"].as_str().map(str::to_owned),
                             fg_animated: v["preview_assets"]["fg_animated"]
                                 .as_str()
                                 .map(str::to_owned),
-                            bg_static: v["preview_assets"]["bg_static"]
-                                .as_str()
-                                .map(str::to_owned),
+                            bg_static: v["preview_assets"]["bg_static"].as_str().map(str::to_owned),
                         })
                     })
                     .collect()
@@ -2005,8 +2001,8 @@ pub(crate) fn parse_otp_invoice_preview(body: &serde_json::Value) -> Option<OtpI
 fn currency_exponent(currency: &str) -> u32 {
     match currency.to_ascii_lowercase().as_str() {
         "bhd" | "jod" | "kwd" | "omr" | "tnd" => 3,
-        "bif" | "clp" | "djf" | "gnf" | "isk" | "jpy" | "kmf" | "krw" | "mga" | "pyg"
-        | "rwf" | "ugx" | "vnd" | "vuv" | "xaf" | "xof" | "xpf" => 0,
+        "bif" | "clp" | "djf" | "gnf" | "isk" | "jpy" | "kmf" | "krw" | "mga" | "pyg" | "rwf"
+        | "ugx" | "vnd" | "vuv" | "xaf" | "xof" | "xpf" => 0,
         _ => 2,
     }
 }
@@ -2084,7 +2080,8 @@ pub(crate) fn sku_purchase_body(params: &SkuPurchaseParams<'_>) -> serde_json::V
         }
         if let Some(emoji_id) = info.emoji_id {
             opt["emoji_id"] = serde_json::json!(emoji_id.to_string());
-        } else if let Some(emoji_name) = info.emoji_name.as_deref().filter(|name| !name.is_empty()) {
+        } else if let Some(emoji_name) = info.emoji_name.as_deref().filter(|name| !name.is_empty())
+        {
             opt["emoji_name"] = serde_json::json!(emoji_name);
         }
         body["gift_info_options"] = opt;
@@ -2143,7 +2140,9 @@ pub(crate) fn parse_purchase_error(status: u16, body: &serde_json::Value) -> Pur
         .or_else(|| body["confirmation_url"].as_str())
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
-    if code == 100029 || code == 100047 || (body.get("payment_id").is_some() && redirect_url.is_some())
+    if code == 100029
+        || code == 100047
+        || (body.get("payment_id").is_some() && redirect_url.is_some())
     {
         return PurchaseError::RequiresAuthentication { redirect_url };
     }
@@ -2506,17 +2505,18 @@ mod tests {
             );
         }
         assert_eq!(
-            claim_next("shop:order:poll", &signing, ORDER_SIGN_POLL_DELAYS_MS.len() - 1),
+            claim_next(
+                "shop:order:poll",
+                &signing,
+                ORDER_SIGN_POLL_DELAYS_MS.len() - 1
+            ),
             ClaimNext::Fail(GENERIC_CLAIM_ERROR)
         );
         assert_eq!(
             claim_next("shop:order:poll", &signed, 1),
             ClaimNext::Entitlements { attempt: 0 }
         );
-        assert_eq!(
-            order_get_route("900"),
-            "/billing/orders/900"
-        );
+        assert_eq!(order_get_route("900"), "/billing/orders/900");
         assert_eq!(
             order_entitlements_route("900"),
             "/billing/orders/900/entitlements"
@@ -2560,8 +2560,7 @@ mod tests {
 
     #[test]
     fn claim_chain_failures_show_the_official_notices() {
-        let poor =
-            json!({"ok":false,"status":400,"body":{"id":"9","status":1,"unsatisfied_constraints":[{"reason_code":1000}]}});
+        let poor = json!({"ok":false,"status":400,"body":{"id":"9","status":1,"unsatisfied_constraints":[{"reason_code":1000}]}});
         assert_eq!(
             claim_next("shop:order:sign", &poor, 0),
             ClaimNext::Fail("Not enough Orbs.")
@@ -3156,7 +3155,10 @@ mod tests {
             PurchaseError::EmailVerificationRequired
         );
         assert_eq!(
-            parse_purchase_error(400, &json!({ "code": 100027, "message": "Negative invoice amount" })),
+            parse_purchase_error(
+                400,
+                &json!({ "code": 100027, "message": "Negative invoice amount" })
+            ),
             PurchaseError::Message("Negative invoice amount".to_owned())
         );
         assert_eq!(
@@ -3262,7 +3264,9 @@ mod tests {
                 400,
                 &json!({ "captcha_key": ["captcha-required"], "captcha_sitekey": "sitekey-1" })
             ),
-            PurchaseError::Message("CAPTCHA verification is required. Please try again.".to_owned())
+            PurchaseError::Message(
+                "CAPTCHA verification is required. Please try again.".to_owned()
+            )
         );
         assert_eq!(
             parse_purchase_error(

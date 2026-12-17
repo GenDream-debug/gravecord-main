@@ -727,10 +727,8 @@ impl Root {
     }
 
     fn thread_browser_search_route(parent: Id, query: &str) -> String {
-        let encoded = percent_encoding::utf8_percent_encode(
-            query.trim(),
-            percent_encoding::NON_ALPHANUMERIC,
-        );
+        let encoded =
+            percent_encoding::utf8_percent_encode(query.trim(), percent_encoding::NON_ALPHANUMERIC);
         format!(
             "/channels/{parent}/threads/search?name={encoded}&archived=true&sort_by=last_message_time&sort_order=desc&limit=25"
         )
@@ -759,10 +757,12 @@ impl Root {
         let (Some(guild), Some(parent_id)) = (self.guild, parent) else {
             return false;
         };
-        let parent_channel = self
-            .stores
-            .guild(guild)
-            .and_then(|known| known.channels.iter().find(|channel| channel.id == parent_id));
+        let parent_channel = self.stores.guild(guild).and_then(|known| {
+            known
+                .channels
+                .iter()
+                .find(|channel| channel.id == parent_id)
+        });
         self.my_permission_any(
             guild,
             parent_channel,
@@ -898,7 +898,11 @@ impl Root {
 
     /// Capture only: the New Thread panel beside the open channel, as the threads popout's Create button opens it.
     #[cfg(feature = "capture")]
-    pub(crate) fn script_new_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) -> String {
+    pub(crate) fn script_new_thread(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> String {
         self.open_new_thread(window, cx);
         if self.new_thread.is_some() {
             "new-thread: open".to_owned()
@@ -1198,7 +1202,10 @@ impl Root {
             // `B`: "No recent messages  •  <time>".
             let since = ago(thread.last_message_id.unwrap_or(thread.id));
             line()
-                .child(format!("{}\u{a0} \u{2022} \u{a0}{since}", dc_intl::t("Jmh6n9")))
+                .child(format!(
+                    "{}\u{a0} \u{2022} \u{a0}{since}",
+                    dc_intl::t("Jmh6n9")
+                ))
                 .into_any_element()
         };
         // `U`: the thread's members, from `getMemberIdsPreview` and `getMemberCount` (at most 50 shown).
@@ -2190,10 +2197,10 @@ mod search_and_permission_tests {
     #[test]
     fn thread_creation_permission_accepts_either_public_or_private_thread_bit() {
         let mut stores = dc_state::Stores::default();
-        let pub_only = dc_state::permissions::VIEW_CHANNEL
-            | dc_state::permissions::CREATE_PUBLIC_THREADS;
-        let priv_only = dc_state::permissions::VIEW_CHANNEL
-            | dc_state::permissions::CREATE_PRIVATE_THREADS;
+        let pub_only =
+            dc_state::permissions::VIEW_CHANNEL | dc_state::permissions::CREATE_PUBLIC_THREADS;
+        let priv_only =
+            dc_state::permissions::VIEW_CHANNEL | dc_state::permissions::CREATE_PRIVATE_THREADS;
         let none = dc_state::permissions::VIEW_CHANNEL | dc_state::permissions::SEND_MESSAGES;
         stores.dispatch(
             "READY",

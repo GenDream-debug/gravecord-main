@@ -618,7 +618,9 @@ impl Root {
             .picker
             .as_ref()
             .map_or(super::Target::Composer, |picker| picker.target);
-        let packs = self.nitro_packs_active().then(|| self.resolved_emoji_packs());
+        let packs = self
+            .nitro_packs_active()
+            .then(|| self.resolved_emoji_packs());
         Self::picker_lock(
             target,
             super::super::plugin_hooks::fake_nitro::emoji_bypass(),

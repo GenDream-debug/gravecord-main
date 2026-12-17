@@ -871,10 +871,9 @@ impl Root {
                         .font_weight(FontWeight(700.))
                         .text_color(color("--text-strong"))
                         .child(match app_icon {
-                            Some(picture) => img(picture)
-                                .size(px(36.))
-                                .rounded_full()
-                                .into_any_element(),
+                            Some(picture) => {
+                                img(picture).size(px(36.)).rounded_full().into_any_element()
+                            }
                             None => SharedString::from(initial).into_any_element(),
                         });
                     let permissions = if app.scopes.is_empty() {
@@ -902,19 +901,15 @@ impl Root {
                                         .text_color(color("--text-strong"))
                                         .child(app.name.clone()),
                                 )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(2.))
-                                        .children(permissions.into_iter().map(|perm| {
-                                            div()
-                                                .text_size(px(13.))
-                                                .line_height(px(17.))
-                                                .text_color(color("--text-subtle"))
-                                                .child(perm)
-                                        })),
-                                ),
+                                .child(div().flex().flex_col().gap(px(2.)).children(
+                                    permissions.into_iter().map(|perm| {
+                                        div()
+                                            .text_size(px(13.))
+                                            .line_height(px(17.))
+                                            .text_color(color("--text-subtle"))
+                                            .child(perm)
+                                    }),
+                                )),
                         )
                         .child(
                             div()

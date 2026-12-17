@@ -371,10 +371,7 @@ impl Root {
 
     /// The Orbs button state of a product against the current balance.
     pub(super) fn shop_orb_state(&self, product: &Product) -> data::OrbButton {
-        data::OrbButton::check(
-            product.orb_price(self.shop_has_nitro()),
-            self.shop.balance,
-        )
+        data::OrbButton::check(product.orb_price(self.shop_has_nitro()), self.shop.balance)
     }
 
     /// "Claim with Orbs": the orders API chain of the official checkout. Create the order, sign it, read the
@@ -705,9 +702,7 @@ impl Root {
             dc_intl::t("sEAnVH").to_owned()
         } else {
             match (&price, orbs_only) {
-                (Some(_), false) if claimable => {
-                    dc_intl::tr("Add to your collection").to_owned()
-                }
+                (Some(_), false) if claimable => dc_intl::tr("Add to your collection").to_owned(),
                 (Some(price), false) => {
                     dc_intl::format("cEgfX9", &[("price", price.text().into())])
                 }
@@ -774,48 +769,53 @@ impl Root {
                 None => button.into_any_element(),
             }
         };
-        let orbs_btn = orb_price.as_ref().filter(|_| !owned && dual_orbs).map(|orb_p| {
-            let sku = action_sku.clone();
-            let blocked = orb_state != data::OrbButton::Ready;
-            let button = div()
-                .id("shop-modal-claim-orbs")
-                .h(px(36.))
-                .w(px(282.))
-                .rounded(px(8.))
-                .bg(color("--control-secondary-background-default"))
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(blocked, |button| button.opacity(0.5).cursor_not_allowed())
-                .when(!blocked, |button| {
-                    button
-                        .cursor_pointer()
-                        .hover(|button| button.bg(color("--control-secondary-background-hover")))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.shop_buy_with_orbs(&sku, cx);
-                        }))
-                })
-                .child(super::cards::orbs_redeem_row(
-                    orb_p.amount,
-                    14.,
-                    18.,
-                    600.,
-                    16.,
-                    "--text-strong",
-                ));
-            match orb_state.modal_tip() {
-                Some(tip) => self
-                    .with_tip(
-                        "shop-modal-claim-orbs-tip",
-                        crate::ui::tooltip::Tip::text(tip, crate::ui::tooltip::Side::Top),
-                        button,
-                        cx,
-                    )
-                    .into_any_element(),
-                None => button.into_any_element(),
-            }
-        });
+        let orbs_btn = orb_price
+            .as_ref()
+            .filter(|_| !owned && dual_orbs)
+            .map(|orb_p| {
+                let sku = action_sku.clone();
+                let blocked = orb_state != data::OrbButton::Ready;
+                let button = div()
+                    .id("shop-modal-claim-orbs")
+                    .h(px(36.))
+                    .w(px(282.))
+                    .rounded(px(8.))
+                    .bg(color("--control-secondary-background-default"))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(blocked, |button| button.opacity(0.5).cursor_not_allowed())
+                    .when(!blocked, |button| {
+                        button
+                            .cursor_pointer()
+                            .hover(|button| {
+                                button.bg(color("--control-secondary-background-hover"))
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.shop_buy_with_orbs(&sku, cx);
+                            }))
+                    })
+                    .child(super::cards::orbs_redeem_row(
+                        orb_p.amount,
+                        14.,
+                        18.,
+                        600.,
+                        16.,
+                        "--text-strong",
+                    ));
+                match orb_state.modal_tip() {
+                    Some(tip) => self
+                        .with_tip(
+                            "shop-modal-claim-orbs-tip",
+                            crate::ui::tooltip::Tip::text(tip, crate::ui::tooltip::Side::Top),
+                            button,
+                            cx,
+                        )
+                        .into_any_element(),
+                    None => button.into_any_element(),
+                }
+            });
         // Module 878112: "Send a gift" over the button, which is named "Send a gift, {product}".
         let gift = {
             let sku = action_sku.clone();
@@ -870,10 +870,7 @@ impl Root {
             };
             self.with_tip(
                 format!("shop-modal-disc-{action_sku}"),
-                crate::ui::tooltip::Tip::text(
-                    dc_intl::t(tip_key),
-                    crate::ui::tooltip::Side::Top,
-                ),
+                crate::ui::tooltip::Tip::text(dc_intl::t(tip_key), crate::ui::tooltip::Side::Top),
                 div()
                     .flex_none()
                     .flex()
@@ -928,19 +925,22 @@ impl Root {
                     })
                     .when(!orbs_only, |row| {
                         let original = resolved_variant.original_price(nitro);
-                        let dual_orb_side = (dual_orbs).then_some(orb_price.as_ref()).flatten().map(|orb_p| {
-                            let orb_dim = !owned && orb_state != data::OrbButton::Ready;
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(4.))
-                                .when(orb_dim, |el| el.opacity(0.5))
-                                .child(icon("shop_orb_18", 18., "--text-default"))
-                                .child(
-                                    text(15., 20., 600., "--text-default")
-                                        .child(orb_p.amount.to_string()),
-                                )
-                        });
+                        let dual_orb_side = (dual_orbs)
+                            .then_some(orb_price.as_ref())
+                            .flatten()
+                            .map(|orb_p| {
+                                let orb_dim = !owned && orb_state != data::OrbButton::Ready;
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .when(orb_dim, |el| el.opacity(0.5))
+                                    .child(icon("shop_orb_18", 18., "--text-default"))
+                                    .child(
+                                        text(15., 20., 600., "--text-default")
+                                            .child(orb_p.amount.to_string()),
+                                    )
+                            });
                         row.w_full()
                             .justify_between()
                             .child(
@@ -1318,7 +1318,13 @@ impl Root {
             .flatten()
             .and_then(|sku| {
                 let surface = crate::ui::profile_effects::Surface::shop_preview(302., true, true);
-                self.profile_effect_layer(&format!("shop-modal-card-{sku}"), sku, surface, window, cx)
+                self.profile_effect_layer(
+                    &format!("shop-modal-card-{sku}"),
+                    sku,
+                    surface,
+                    window,
+                    cx,
+                )
             });
         let palette = current_user
             .as_ref()
@@ -1375,20 +1381,16 @@ impl Root {
                 .child(div().size_full().bg(surface_overlay))
         };
         let ring = |inner: AnyElement| {
-            div()
-                .size(px(92.))
-                .rounded_full()
-                .bg(surface_top)
-                .child(
-                    div()
-                        .size_full()
-                        .rounded_full()
-                        .bg(surface_overlay)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(inner),
-                )
+            div().size(px(92.)).rounded_full().bg(surface_top).child(
+                div()
+                    .size_full()
+                    .rounded_full()
+                    .bg(surface_overlay)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(inner),
+            )
         };
         let status = div()
             .absolute()
@@ -1419,7 +1421,13 @@ impl Root {
                             .size(px(16.))
                             .rounded_full()
                             .bg(color("--status-warning"))
-                            .child(div().absolute().top(px(1.)).left(px(1.)).child(cutout(8., 8., 4.))),
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top(px(1.))
+                                    .left(px(1.))
+                                    .child(cutout(8., 8., 4.)),
+                            ),
                         "offline" | "invisible" => div()
                             .size(px(16.))
                             .rounded_full()
@@ -1431,113 +1439,115 @@ impl Root {
                             .bg(color("--status-positive")),
                     }),
             );
-        let profile = div()
-            .relative()
-            .flex_none()
-            .w(px(302.))
-            .h(px(224.))
-            .rounded(px(8.))
-            .p(px(if themed { 2. } else { 0. }))
-            .bg(linear_gradient(
-                180.,
-                linear_color_stop(surface_top, 0.),
-                linear_color_stop(surface_bottom, 1.),
-            ))
-            .shadow(vec![BoxShadow {
-                color: gpui::hsla(0., 0., 0., 0.35),
-                offset: point(px(0.), px(8.)),
-                blur_radius: px(20.),
-                spread_radius: px(0.),
-                inset: false,
-            }])
-            .child(
-                div()
-                    .relative()
-                    .size_full()
-                    .rounded(px(if themed { 6. } else { 8. }))
-                    .overflow_hidden()
-                    .when(!themed, |card| {
-                        card.border_1().border_color(color("--border-subtle"))
-                    })
-                    .bg(surface_overlay)
-                    .child(
-                        div()
-                            .h(px(105.))
-                            .w_full()
-                            .relative()
-                            .overflow_hidden()
-                            .bg(banner_fill)
-                            .children(
-                                banner_img
-                                    .map(|image| img(image).size_full().object_fit(ObjectFit::Cover)),
-                            )
-                            .children(live_banner),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(9.))
-                            .top(px(54.))
-                            .child(ring(
-                                // Module 929283: "Avatar Decoration Preview: {label}".
-                                div()
-                                    .id("shop-modal-decoration-preview")
-                                    .when_some(deco_label, |preview, label| preview.aria_label(label))
-                                    .child(avatar(80., profile_deco))
-                                    .into_any_element(),
-                            ))
-                            .child(status),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(15.))
-                            .top(px(161.))
-                            .flex()
-                            .flex_col()
-                            .child(
-                                text(20., 24., 700., "--text-strong")
-                                    .text_color(name_color)
-                                    .child(display_name.clone()),
-                            )
-                            .child(div().h(px(3.)))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .child(
-                                        text(14., 18., 500., "--text-strong")
-                                            .text_color(sub_color)
-                                            .child(handle_name),
-                                    )
-                                    .children((!badge_art.is_empty()).then(|| {
-                                        div()
-                                            .h(px(22.))
-                                            .px(px(3.))
-                                            .rounded(px(6.))
-                                            .bg(color("--background-mod-subtle"))
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(2.))
-                                            .children(badge_art.into_iter().map(|art| {
-                                                img(art)
-                                                    .size(px(20.))
-                                                    .object_fit(ObjectFit::Contain)
-                                            }))
-                                    })),
-                            ),
-                    )
-                    .children(effect)
-                    .children(frame_art.into_iter().map(|art| {
-                        img(art)
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .size_full()
-                            .object_fit(ObjectFit::Cover)
-                    })),
-            );
+        let profile =
+            div()
+                .relative()
+                .flex_none()
+                .w(px(302.))
+                .h(px(224.))
+                .rounded(px(8.))
+                .p(px(if themed { 2. } else { 0. }))
+                .bg(linear_gradient(
+                    180.,
+                    linear_color_stop(surface_top, 0.),
+                    linear_color_stop(surface_bottom, 1.),
+                ))
+                .shadow(vec![BoxShadow {
+                    color: gpui::hsla(0., 0., 0., 0.35),
+                    offset: point(px(0.), px(8.)),
+                    blur_radius: px(20.),
+                    spread_radius: px(0.),
+                    inset: false,
+                }])
+                .child(
+                    div()
+                        .relative()
+                        .size_full()
+                        .rounded(px(if themed { 6. } else { 8. }))
+                        .overflow_hidden()
+                        .when(!themed, |card| {
+                            card.border_1().border_color(color("--border-subtle"))
+                        })
+                        .bg(surface_overlay)
+                        .child(
+                            div()
+                                .h(px(105.))
+                                .w_full()
+                                .relative()
+                                .overflow_hidden()
+                                .bg(banner_fill)
+                                .children(banner_img.map(|image| {
+                                    img(image).size_full().object_fit(ObjectFit::Cover)
+                                }))
+                                .children(live_banner),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px(9.))
+                                .top(px(54.))
+                                .child(ring(
+                                    // Module 929283: "Avatar Decoration Preview: {label}".
+                                    div()
+                                        .id("shop-modal-decoration-preview")
+                                        .when_some(deco_label, |preview, label| {
+                                            preview.aria_label(label)
+                                        })
+                                        .child(avatar(80., profile_deco))
+                                        .into_any_element(),
+                                ))
+                                .child(status),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px(15.))
+                                .top(px(161.))
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    text(20., 24., 700., "--text-strong")
+                                        .text_color(name_color)
+                                        .child(display_name.clone()),
+                                )
+                                .child(div().h(px(3.)))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .child(
+                                            text(14., 18., 500., "--text-strong")
+                                                .text_color(sub_color)
+                                                .child(handle_name),
+                                        )
+                                        .children((!badge_art.is_empty()).then(|| {
+                                            div()
+                                                .h(px(22.))
+                                                .px(px(3.))
+                                                .rounded(px(6.))
+                                                .bg(color("--background-mod-subtle"))
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(2.))
+                                                .children(badge_art.into_iter().map(|art| {
+                                                    img(art)
+                                                        .size(px(20.))
+                                                        .object_fit(ObjectFit::Contain)
+                                                }))
+                                        })),
+                                ),
+                        )
+                        .children(effect)
+                        .children(frame_art.into_iter().map(|art| {
+                            img(art)
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .size_full()
+                                .object_fit(ObjectFit::Cover)
+                        })),
+                );
         let chat_shown = kind == data::KIND_AVATAR_DECORATION;
         let now = chrono::Local::now();
         let chat_time = crate::ui::timestamps::header_time(now, now);
@@ -1582,7 +1592,9 @@ impl Root {
                                             text(16., 22., 500., "--text-strong")
                                                 .child(display_name),
                                         )
-                                        .child(text(12., 16., 500., "--text-muted").child(chat_time)),
+                                        .child(
+                                            text(12., 16., 500., "--text-muted").child(chat_time),
+                                        ),
                                 )
                                 .child(
                                     text(16., 22., 400., "--text-default")
@@ -1665,12 +1677,7 @@ impl Root {
                         count - 1,
                         cx,
                     ))
-                    .child(chevron(
-                        "shop-modal-bundle-next",
-                        "shop_arrow_right",
-                        1,
-                        cx,
-                    ))
+                    .child(chevron("shop-modal-bundle-next", "shop_arrow_right", 1, cx))
             });
         let right = div()
             .parity("shop-modal-preview")
@@ -2074,8 +2081,20 @@ impl Root {
                     .h(px(50.))
                     .bg(linear_gradient(
                         180.,
-                        linear_color_stop(gpui::Rgba { a: 0., ..fade_color }, 0.),
-                        linear_color_stop(gpui::Rgba { a: 0.72, ..fade_color }, 1.),
+                        linear_color_stop(
+                            gpui::Rgba {
+                                a: 0.,
+                                ..fade_color
+                            },
+                            0.,
+                        ),
+                        linear_color_stop(
+                            gpui::Rgba {
+                                a: 0.72,
+                                ..fade_color
+                            },
+                            1.,
+                        ),
                     )),
             )
             .into_any_element()
@@ -2294,7 +2313,9 @@ impl Root {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(text(16., 20., 400., "--text-default").child(dc_intl::tr("Orbs Balance")))
+                    .child(
+                        text(16., 20., 400., "--text-default").child(dc_intl::tr("Orbs Balance")),
+                    )
                     .child(
                         div()
                             .flex()

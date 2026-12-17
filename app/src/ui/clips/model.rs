@@ -335,10 +335,11 @@ pub(super) fn active_speakers_at(
         if signal.get("type").and_then(Value::as_str) != Some("speaking") {
             continue;
         }
-        let Some(uid) = signal
-            .get("userId")
-            .and_then(|v| v.as_str().map(str::to_owned).or_else(|| v.as_u64().map(|n| n.to_string())))
-        else {
+        let Some(uid) = signal.get("userId").and_then(|v| {
+            v.as_str()
+                .map(str::to_owned)
+                .or_else(|| v.as_u64().map(|n| n.to_string()))
+        }) else {
             continue;
         };
         let speaking = signal
@@ -576,7 +577,10 @@ pub(super) fn auto_clip_badge(meta: &ClipMetadata) -> Option<&'static str> {
 }
 
 /// Clickable audio event markers `(seconds, label)` for the editor timeline, deduplicated within 3% of clip length.
-pub(super) fn audio_event_markers(meta: &ClipMetadata, duration_secs: f64) -> Vec<(f64, &'static str)> {
+pub(super) fn audio_event_markers(
+    meta: &ClipMetadata,
+    duration_secs: f64,
+) -> Vec<(f64, &'static str)> {
     if duration_secs <= 0.0 {
         return Vec::new();
     }

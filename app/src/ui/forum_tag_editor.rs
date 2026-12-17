@@ -195,29 +195,31 @@ impl Root {
             editor.set_text(&clamped_name);
             editor
         });
-        let name_sub = cx.subscribe(&name_editor, |this, editor, event: &EditorEvent, cx| {
-            match event {
-                EditorEvent::Edited => {
-                    let typed = editor.read(cx).text().chars().take(MAX_TAG_LEN).collect();
-                    if let Some(m) = this.forum_tag_editor.as_mut() {
-                        m.name = typed;
-                        m.error = None;
+        let name_sub =
+            cx.subscribe(
+                &name_editor,
+                |this, editor, event: &EditorEvent, cx| match event {
+                    EditorEvent::Edited => {
+                        let typed = editor.read(cx).text().chars().take(MAX_TAG_LEN).collect();
+                        if let Some(m) = this.forum_tag_editor.as_mut() {
+                            m.name = typed;
+                            m.error = None;
+                        }
+                        cx.notify();
                     }
-                    cx.notify();
-                }
-                EditorEvent::Submit(submitted) => {
-                    let typed: String = submitted.chars().take(MAX_TAG_LEN).collect();
-                    editor.update(cx, |e, _| e.set_text(&typed));
-                    if let Some(m) = this.forum_tag_editor.as_mut() {
-                        m.name = typed;
+                    EditorEvent::Submit(submitted) => {
+                        let typed: String = submitted.chars().take(MAX_TAG_LEN).collect();
+                        editor.update(cx, |e, _| e.set_text(&typed));
+                        if let Some(m) = this.forum_tag_editor.as_mut() {
+                            m.name = typed;
+                        }
+                        this.submit_forum_tag_editor(cx);
                     }
-                    this.submit_forum_tag_editor(cx);
-                }
-                EditorEvent::Cancel => {
-                    this.close_forum_tag_editor(cx);
-                }
-            }
-        });
+                    EditorEvent::Cancel => {
+                        this.close_forum_tag_editor(cx);
+                    }
+                },
+            );
         self.forum_tag_editor = Some(ForumTagEditorModal {
             channel_id,
             tag_id,

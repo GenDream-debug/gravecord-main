@@ -176,8 +176,14 @@ impl super::Root {
         let side = file_side(drawn, self.ui_scale.get());
         let (key, url) = self.live_avatar_source(user, side)?;
         // Not in the pinned client: AlwaysAnimate's `icons` (`plugin_hooks/always_animate.rs`).
-        let always = super::plugin_hooks::always_animate(super::plugin_hooks::AnimatePart::Icons)
-            || crate::plugin_on!("LocalCosmetics");
+        let pace_active = super::perf::min_frame_interval(
+            super::motion::window_active(),
+            super::motion::window_visible(),
+        )
+        .is_some();
+        let always = (super::plugin_hooks::always_animate(super::plugin_hooks::AnimatePart::Icons)
+            || crate::plugin_on!("LocalCosmetics"))
+            && pace_active;
         let focused = super::motion::effective_focus(
             super::motion::window_active(),
             super::motion::window_visible(),
@@ -241,8 +247,14 @@ impl super::Root {
         cx: &mut Context<Self>,
     ) -> Option<(String, std::sync::Arc<gpui::Image>)> {
         // Not in the pinned client: AlwaysAnimate's `icons` (`plugin_hooks/always_animate.rs`).
+        let pace_active = super::perf::min_frame_interval(
+            super::motion::window_active(),
+            super::motion::window_visible(),
+        )
+        .is_some();
         let always = (super::plugin_hooks::always_animate(super::plugin_hooks::AnimatePart::Icons)
             || crate::plugin_on!("LocalCosmetics"))
+            && pace_active
             && super::motion::effective_focus(
                 super::motion::window_active(),
                 super::motion::window_visible(),

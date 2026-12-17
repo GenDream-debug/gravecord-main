@@ -661,7 +661,8 @@ impl Root {
             {
                 self.request_game_profile_images(&id, game);
             }
-            self.fetched.insert(format!("{KEY_PREFIX}{id}"), single_body);
+            self.fetched
+                .insert(format!("{KEY_PREFIX}{id}"), single_body);
         }
         self.live_fetch_rev = self.live_fetch_rev.wrapping_add(1);
         cx.notify();
@@ -1121,8 +1122,8 @@ impl Root {
                             .child(div().text_color(color("--text-subtle")).child(count_text)),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                    this.follow_untrusted_link(&url, cx);
-                }))
+                        this.follow_untrusted_link(&url, cx);
+                    }))
                     .into_any_element()
             })
             .collect();
@@ -1326,8 +1327,8 @@ impl Root {
                                     .cursor_pointer()
                                     .child(icon(glyph, 16., "--text-subtle"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                    this.follow_untrusted_link(&url, cx);
-                }))
+                                        this.follow_untrusted_link(&url, cx);
+                                    }))
                                     .into_any_element()
                             })
                             .collect(),

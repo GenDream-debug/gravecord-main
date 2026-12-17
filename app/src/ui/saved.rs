@@ -382,8 +382,9 @@ fn toast_pill_variant(
         // `.success_O41c2-`: `--background-base-low` under the `baselayer_O41c2- success` wash and edge
         // (`--toast-success-background`, `--toast-success-border`).
         .when(success, |this| {
-            this.border_color(color("--toast-success-border"))
-                .bg(super::settings::client_theme::solid("--background-base-low"))
+            this.border_color(color("--toast-success-border")).bg(
+                super::settings::client_theme::solid("--background-base-low"),
+            )
         })
         .shadow(vec![super::shadow_high()])
         .flex()
@@ -403,9 +404,7 @@ fn toast_pill_variant(
             )
         })
         .relative()
-        .children(
-            icon.map(|(path, token)| svg().path(path).size(px(18.)).text_color(color(token))),
-        )
+        .children(icon.map(|(path, token)| svg().path(path).size(px(18.)).text_color(color(token))))
         .child(
             div()
                 .text_size(px(16.))
@@ -779,7 +778,11 @@ mod tests {
         ));
         // A newer replacement toast has a later deadline and must not be cleared by the old timer.
         let newer = expected + Duration::from_millis(500);
-        assert!(!should_clear_toast(newer, expected, now + Duration::from_secs(3)));
+        assert!(!should_clear_toast(
+            newer,
+            expected,
+            now + Duration::from_secs(3)
+        ));
         // Once past its deadline, even a replacement toast would clear.
         assert!(should_clear_toast(
             newer,

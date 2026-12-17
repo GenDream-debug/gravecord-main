@@ -488,20 +488,26 @@ impl Root {
                 .map(|width| width as f32)
         });
         let (width, floating) = panel_layout(page_width, stored);
-        let page = div().flex_1().min_w(px(0.)).h_full().relative().pt(px(1.)).child(
-            div()
-                .relative()
-                .size_full()
-                .flex()
-                .flex_col()
-                .bg(color("--background-base-lower"))
-                .child(self.mr_header(cx))
-                .child(div().flex_1().min_h(px(0.)).w_full().relative().child(body)),
-        )
-        // `.chat_z_gUBg.container_nMe-a6` (dda4d7): the 1px top border over the page's own background.
-        .child(super::settings::client_theme::frame_border_overlay(
-            super::settings::client_theme::BorderOver::ChatOnLower,
-        ));
+        let page = div()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .relative()
+            .pt(px(1.))
+            .child(
+                div()
+                    .relative()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .bg(color("--background-base-lower"))
+                    .child(self.mr_header(cx))
+                    .child(div().flex_1().min_h(px(0.)).w_full().relative().child(body)),
+            )
+            // `.chat_z_gUBg.container_nMe-a6` (dda4d7): the 1px top border over the page's own background.
+            .child(super::settings::client_theme::frame_border_overlay(
+                super::settings::client_theme::BorderOver::ChatOnLower,
+            ));
         let panel = sidebar.map(|id| self.mr_sidebar(id, messages, width, floating, cx));
         div()
             .relative()
@@ -897,12 +903,14 @@ impl Root {
                                 Tone::CriticalPrimary,
                                 preview.message.is_some(),
                             )
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                if let Some(message) = report_msg.as_ref() {
-                                    this.open_report_message(message, true, window, cx);
-                                }
-                            })),
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    if let Some(message) = report_msg.as_ref() {
+                                        this.open_report_message(message, true, window, cx);
+                                    }
+                                },
+                            )),
                         )
                     },
                 )

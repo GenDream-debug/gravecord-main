@@ -377,7 +377,11 @@ impl Root {
     }
 
     /// The store side of [`Root::put_relationship`]: the write kept under its key, the outcome shown.
-    fn begin_put_relationship(&mut self, user: Id, location: &'static str) -> (String, PendingWrite) {
+    fn begin_put_relationship(
+        &mut self,
+        user: Id,
+        location: &'static str,
+    ) -> (String, PendingWrite) {
         let previous = self.stores.relationships.get(&user).copied();
         let tag = self.stores.users.get(&user).map(super::dm_user_tag);
         let key = format!("{ADD_KEY}{user}");
@@ -459,7 +463,8 @@ impl Root {
         failure: &Failure,
     ) -> bool {
         if let (Some(user), Some(previous)) = (pending.user, pending.previous)
-            && let Some(previous) = put_back(previous, self.stores.relationships.get(&user).copied())
+            && let Some(previous) =
+                put_back(previous, self.stores.relationships.get(&user).copied())
         {
             match previous {
                 Some(kind) => self.stores.relationships.insert(user, kind),
@@ -535,8 +540,14 @@ impl Root {
 
     /// `friend-add <user> <answer>`: "Add Friend" from a user context menu on `<user>`, answered with `<answer>`
     /// instead of the network. Nothing is sent.
-    pub(crate) fn script_friend_add(&mut self, user: &str, answer: &str, cx: &mut Context<Self>) -> String {
-        let (Ok(user), Ok(report)) = (user.parse::<Id>(), serde_json::from_str::<Value>(answer)) else {
+    pub(crate) fn script_friend_add(
+        &mut self,
+        user: &str,
+        answer: &str,
+        cx: &mut Context<Self>,
+    ) -> String {
+        let (Ok(user), Ok(report)) = (user.parse::<Id>(), serde_json::from_str::<Value>(answer))
+        else {
             return "usage: friend-add <user id> <answer json>".into();
         };
         let (key, _) = self.begin_put_relationship(user, location::CONTEXT_MENU);
@@ -687,9 +698,15 @@ mod tests {
 
     #[test]
     fn a_profile_button_sends_its_surface() {
-        assert_eq!(location::profile("full-profile-friend"), "user profile modal v2");
+        assert_eq!(
+            location::profile("full-profile-friend"),
+            "user profile modal v2"
+        );
         assert_eq!(location::profile("popout-friend"), "user profile popout");
-        assert_eq!(location::profile("dm-profile-friend"), "user profile sidebar");
+        assert_eq!(
+            location::profile("dm-profile-friend"),
+            "user profile sidebar"
+        );
     }
 
     #[test]

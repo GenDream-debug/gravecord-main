@@ -2029,7 +2029,8 @@ impl Root {
         self.drop_combobox();
         self.onboarding_flow = Some(OnboardingFlow::new(guild, self.channel, step));
         if arg == "dropdown-open" {
-            self.onboarding_prompts.select_option(guild, 9002, 90022, true);
+            self.onboarding_prompts
+                .select_option(guild, 9002, 90022, true);
             self.combobox_focus(&"onboarding-flow-dropdown:9002".into(), window, cx);
         }
         cx.notify();

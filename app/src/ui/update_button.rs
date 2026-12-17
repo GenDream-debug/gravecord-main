@@ -22,11 +22,14 @@ use std::time::Duration;
 static CONFIRMING: AtomicBool = AtomicBool::new(false);
 /// Prevents spawning two setup processes if the user clicks "Update Ready!" repeatedly while waiting for handover.
 static INSTALLING: AtomicBool = AtomicBool::new(false);
+/// Whether the release notes section inside the floating update banner is expanded.
+static NOTES_EXPANDED: AtomicBool = AtomicBool::new(false);
 
 /// What the button reads from the updater's state: its tooltip and whether it is live.
 pub(super) fn presentation(state: &State) -> Option<(&'static str, bool)> {
     match state {
         State::NotAvailable => None,
+        State::Available { .. } => Some(("Update Available", false)),
         State::Downloading { .. } => Some((dc_intl::tr("Downloading Update"), false)),
         State::Ready { .. } => Some((dc_intl::tr("Update Ready!"), true)),
     }
@@ -124,6 +127,206 @@ impl Root {
                 self.put_app_toast("The update could not be started.".to_owned(), false, cx);
             }
         }
+    }
+
+    /// Sleek, non-intrusive floating update banner/toast (never shown in capture runs).
+    pub(super) fn update_banner_layer(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if crate::storage::is_capture_run() {
+            return None;
+        }
+        let state = updater::state();
+        let status = updater::status();
+        if status.dismissed_later {
+            return None;
+        }
+        let (version, badge_text, is_ready, is_downloading) = match &state {
+            State::NotAvailable => return None,
+            State::Available { version } => (version.clone(), "Update available", false, false),
+            State::Downloading { version } => (version.clone(), "Downloading update…", false, true),
+            State::Ready { version } => (version.clone(), "Update ready to install", true, false),
+        };
+        let notes = status.notes.clone().unwrap_or_default();
+        let expanded = NOTES_EXPANDED.load(Ordering::Relaxed);
+        let pct = status
+            .progress
+            .map(|(done, total)| (done.saturating_mul(100) / total.max(1)).min(100) as f32);
+        let ver_skip = version.clone();
+
+        let action_btn = |id: &'static str, label_txt: &'static str, primary: bool| {
+            div()
+                .id(id)
+                .cursor_pointer()
+                .rounded(px(6.))
+                .px(px(10.))
+                .py(px(5.))
+                .bg(if primary {
+                    color("--background-brand")
+                } else {
+                    color("--background-mod-normal")
+                })
+                .hover(|s| {
+                    s.bg(if primary {
+                        color("--brand-560")
+                    } else {
+                        color("--background-mod-strong")
+                    })
+                })
+                .text_size(px(12.))
+                .font_weight(gpui::FontWeight(600.))
+                .text_color(if primary {
+                    gpui::white().into()
+                } else {
+                    color("--text-strong")
+                })
+                .child(label_txt)
+        };
+
+        Some(
+            div()
+                .id("update-floating-toast")
+                .occlude()
+                .absolute()
+                .top(px(44.))
+                .right(px(16.))
+                .w(px(340.))
+                .p(px(12.))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(color("--border-subtle"))
+                .bg(color("--background-surface-higher"))
+                .shadow(vec![super::shadow_high()])
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .font_weight(gpui::FontWeight(600.))
+                                        .text_color(color("--text-strong"))
+                                        .child(format!("{badge_text} · {version}")),
+                                )
+                                .when_some(status.progress, |d, (done, total)| {
+                                    d.child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(color("--text-subtle"))
+                                            .child(format!(
+                                                "{:.1} / {:.1} MB ({}%)",
+                                                done as f64 / 1_000_000.,
+                                                total as f64 / 1_000_000.,
+                                                done.saturating_mul(100) / total.max(1)
+                                            )),
+                                    )
+                                }),
+                        )
+                        .when(!notes.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .id("update-toast-notes-toggle")
+                                    .cursor_pointer()
+                                    .px(px(6.))
+                                    .py(px(2.))
+                                    .rounded(px(4.))
+                                    .text_size(px(11.))
+                                    .text_color(color("--text-link"))
+                                    .hover(|s| s.bg(color("--background-mod-subtle")))
+                                    .child(if expanded {
+                                        "Hide notes"
+                                    } else {
+                                        "Release notes"
+                                    })
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        let next = !NOTES_EXPANDED.load(Ordering::Relaxed);
+                                        NOTES_EXPANDED.store(next, Ordering::Relaxed);
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
+                )
+                .when_some(pct.filter(|_| is_downloading), |d, pct| {
+                    d.child(
+                        div()
+                            .w_full()
+                            .h(px(5.))
+                            .rounded(px(3.))
+                            .bg(color("--background-mod-subtle"))
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(gpui::relative(pct / 100.))
+                                    .bg(color("--green-360")),
+                            ),
+                    )
+                })
+                .when(expanded && !notes.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .id("update-toast-notes-body")
+                            .max_h(px(120.))
+                            .overflow_y_scroll()
+                            .p(px(8.))
+                            .rounded(px(6.))
+                            .bg(color("--background-mod-subtle"))
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(color("--text-default"))
+                            .child(notes),
+                    )
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap(px(6.))
+                        .when(!is_downloading, |row| {
+                            row.child(
+                                action_btn("update-toast-skip", "Skip this version", false)
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        updater::skip_version(&ver_skip);
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .child(action_btn("update-toast-later", "Later", false).on_click(
+                            cx.listener(|_, _, _, cx| {
+                                updater::dismiss_later();
+                                cx.notify();
+                            }),
+                        ))
+                        .when(!is_downloading, |row| {
+                            if is_ready {
+                                row.child(
+                                    action_btn("update-toast-restart", "Update & Restart", true)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.update_clicked(cx);
+                                        })),
+                                )
+                            } else {
+                                row.child(
+                                    action_btn("update-toast-download", "Download & Update", true)
+                                        .on_click(cx.listener(|_, _, _, cx| {
+                                            updater::start_download();
+                                            cx.notify();
+                                        })),
+                                )
+                            }
+                        }),
+                )
+                .into_any_element(),
+        )
     }
 
     /// The question asked while connected to voice.

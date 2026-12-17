@@ -131,8 +131,8 @@ impl Root {
         self.view_new_channel(channel);
         // `shouldAutomaticallyAck` (module 218461 `eM`): a forum post this account never opened is acked when shown,
         // read or not, so it stops counting as new.
-        let unopened_post = self.stores.is_forum_post(channel)
-            && !self.stores.read_states.has_opened(channel);
+        let unopened_post =
+            self.stores.is_forum_post(channel) && !self.stores.read_states.has_opened(channel);
         // A window that stops short of the newest message is not the end of the channel: nothing is read there.
         if self.window_detached() || !(self.has_unread_or_mentions(channel) || unopened_post) {
             return;

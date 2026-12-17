@@ -932,13 +932,15 @@ impl Root {
                                         "clips_pencil",
                                         "--interactive-text-default",
                                     )
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.open_remix_from_path(
-                                            path_clone.clone(),
-                                            Some(index),
-                                            cx,
-                                        );
-                                    })),
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.open_remix_from_path(
+                                                path_clone.clone(),
+                                                Some(index),
+                                                cx,
+                                            );
+                                        },
+                                    )),
                                     cx,
                                 )
                             },

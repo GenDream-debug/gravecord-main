@@ -30,7 +30,20 @@ use crate::Frame;
 const BLOCK: usize = 480;
 
 pub use crate::NoiseSuppressionMode as Suppression;
-use crate::{rnnoise2::RnNoise, suppression::Finish};
+use crate::{
+    rnnoise2::RnNoise,
+    suppression::{Finish, PreConditioner},
+};
+
+/// Real-time noise suppression telemetry for Mic Test & diagnostics.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct NoiseTelemetry {
+    pub raw_db: f32,
+    pub denoised_db: f32,
+    pub reduction_db: f32,
+    pub vad_active: bool,
+    pub vad_prob: f32,
+}
 
 /// The two Voice & Video choices the worker reads before every frame.
 pub struct ProcessingPrefs {
@@ -54,6 +67,11 @@ pub struct ProcessingPrefs {
     /// What the gate last measured, for the meters: the level in dB as f32 bits, and whether it is open.
     level: AtomicU32,
     voice: AtomicBool,
+    raw_level_db: AtomicU32,
+    denoised_level_db: AtomicU32,
+    noise_reduction_db: AtomicU32,
+    vad_prob: AtomicU32,
+    vad_active: AtomicBool,
 }
 
 impl ProcessingPrefs {
@@ -74,6 +92,11 @@ impl ProcessingPrefs {
             // -100.0f32: the meters' floor.
             level: AtomicU32::new(0xC2C8_0000),
             voice: AtomicBool::new(false),
+            raw_level_db: AtomicU32::new(0xC2C8_0000),
+            denoised_level_db: AtomicU32::new(0xC2C8_0000),
+            noise_reduction_db: AtomicU32::new(0),
+            vad_prob: AtomicU32::new(0),
+            vad_active: AtomicBool::new(false),
         }
     }
     pub fn suppression(&self) -> Suppression {
@@ -151,6 +174,35 @@ impl ProcessingPrefs {
     pub(crate) fn set_meter(&self, level: f32, voice: bool) {
         self.level.store(level.to_bits(), Ordering::Release);
         self.voice.store(voice, Ordering::Release);
+    }
+
+    pub(crate) fn set_noise_telemetry(
+        &self,
+        raw_db: f32,
+        denoised_db: f32,
+        vad_prob: f32,
+        vad_active: bool,
+    ) {
+        let reduction = (raw_db - denoised_db).clamp(0.0, 45.0);
+        let prev_nr = f32::from_bits(self.noise_reduction_db.load(Ordering::Acquire));
+        let smoothed_nr = prev_nr * 0.75 + reduction * 0.25;
+        self.raw_level_db.store(raw_db.to_bits(), Ordering::Release);
+        self.denoised_level_db
+            .store(denoised_db.to_bits(), Ordering::Release);
+        self.noise_reduction_db
+            .store(smoothed_nr.to_bits(), Ordering::Release);
+        self.vad_prob.store(vad_prob.to_bits(), Ordering::Release);
+        self.vad_active.store(vad_active, Ordering::Release);
+    }
+
+    pub fn telemetry(&self) -> NoiseTelemetry {
+        NoiseTelemetry {
+            raw_db: f32::from_bits(self.raw_level_db.load(Ordering::Acquire)),
+            denoised_db: f32::from_bits(self.denoised_level_db.load(Ordering::Acquire)),
+            reduction_db: f32::from_bits(self.noise_reduction_db.load(Ordering::Acquire)),
+            vad_active: self.vad_active.load(Ordering::Acquire),
+            vad_prob: f32::from_bits(self.vad_prob.load(Ordering::Acquire)),
+        }
     }
 }
 
@@ -865,6 +917,7 @@ pub(crate) struct Processor {
     standard: Option<AudioProcessing>,
     active: Option<Suppression>,
     last_sample: f32,
+    pre: PreConditioner,
     finish: Finish,
     // Post-AEC microphone history only. Never includes send-side soundboard samples.
     history: [Frame; 2],
@@ -874,6 +927,7 @@ pub(crate) struct Processor {
     /// Energy after echo cancellation and noise suppression, before gain control, since the last
     /// [`Processor::take_suppressed_energy`].
     suppressed: f64,
+    last_vad: f32,
 }
 
 pub(crate) fn webrtc(config: Config) -> AudioProcessing {
@@ -977,12 +1031,18 @@ impl Processor {
             standard: None,
             active: None,
             last_sample: 0.0,
+            pre: PreConditioner::new(),
             finish: Finish::new(Suppression::Off),
             history: [[0.0; 960]; 2],
             gain: None,
             settings: None,
             suppressed: 0.0,
+            last_vad: 0.0,
         }
+    }
+
+    pub(crate) fn last_vad(&self) -> f32 {
+        self.last_vad
     }
 
     /// The energy between noise suppression and gain control since the last call, for the call's debug log.
@@ -1037,10 +1097,12 @@ impl Processor {
         let config = StreamConfig::new(48_000, 1);
         self.webrtc.initialize(config, config, config, config);
         self.history.fill([0.0; 960]);
+        self.pre.reset();
         self.active = None;
         self.rn = None;
         self.standard = None;
         self.settings = None;
+        self.last_vad = 0.0;
         if self.room.is_some() {
             self.room = Some(crate::dereverb::Dereverb::new());
         }
@@ -1123,6 +1185,24 @@ impl Processor {
     }
 
     fn engine(&mut self, mode: Suppression, frame: &mut Frame) -> [f32; 2] {
+        if mode.uses_pre_hpf() {
+            self.pre.process(frame);
+        }
+        if mode == Suppression::HybridAdaptive {
+            let mut rn_probe = *frame;
+            let vad = if let Some(rn) = &mut self.rn {
+                rn.process(&mut rn_probe)
+            } else {
+                [0.0; 2]
+            };
+            if let Some(deep) = &mut self.deep {
+                deep.mode = mode;
+                deep.process(frame);
+            } else {
+                *frame = rn_probe;
+            }
+            return vad;
+        }
         if mode.is_deep() {
             if let Some(deep) = &mut self.deep {
                 deep.mode = mode;
@@ -1197,6 +1277,7 @@ impl Processor {
             self.active = Some(mode);
         }
         let vad = self.engine(mode, frame);
+        self.last_vad = vad[0].max(vad[1]);
         if let (Some(m), Some(mut finish)) = (old, previous) {
             outgoing = *frame;
             finish.apply(m, &mut outgoing, &self.history[1], vad);
@@ -1688,5 +1769,17 @@ mod tests {
         prefs.set_suppression(Suppression::Standard);
         processor.capture(&mut frame, &prefs);
         assert!(processor.deep.is_none());
+    }
+
+    #[test]
+    fn telemetry_records_noise_reduction_and_vad() {
+        let prefs = ProcessingPrefs::new();
+        prefs.set_noise_telemetry(-32.0, -52.0, 0.85, true);
+        let t = prefs.telemetry();
+        assert_eq!(t.raw_db, -32.0);
+        assert_eq!(t.denoised_db, -52.0);
+        assert!(t.reduction_db > 0.0);
+        assert!(t.vad_active);
+        assert!((t.vad_prob - 0.85).abs() < 1e-5);
     }
 }

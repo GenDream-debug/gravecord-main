@@ -364,9 +364,7 @@ impl Root {
                 match event {
                     EditorEvent::Edited => {
                         invite.role_query = editor.read(cx).text().to_owned();
-                        invite
-                            .select_scroll
-                            .set_offset(gpui::point(px(0.), px(0.)));
+                        invite.select_scroll.set_offset(gpui::point(px(0.), px(0.)));
                     }
                     EditorEvent::Submit(text) => {
                         editor.update(cx, |editor, _| editor.set_text(text))
@@ -499,7 +497,10 @@ impl Root {
 
     /// Module 137811 `getInviteKey`: returns `vanityURLCode` when showing vanity, else generated `code` (or vanity).
     fn invite_active_code(&self) -> Option<String> {
-        let code = self.invite.as_ref().and_then(|invite| invite.code.as_deref());
+        let code = self
+            .invite
+            .as_ref()
+            .and_then(|invite| invite.code.as_deref());
         let vanity = self
             .invite_guild()
             .and_then(|guild| guild.vanity_url_code.as_deref());
@@ -821,9 +822,7 @@ impl Root {
                     invite.open_select = if invite.open_select == Some(which) {
                         None
                     } else {
-                        invite
-                            .select_scroll
-                            .set_offset(gpui::point(px(0.), px(0.)));
+                        invite.select_scroll.set_offset(gpui::point(px(0.), px(0.)));
                         Some(which)
                     };
                 }
@@ -1352,7 +1351,8 @@ impl Root {
         let query = invite.query.trim().to_lowercase();
         let guild = self.invite_guild().map(|guild| guild.id);
         let member = |user: &User| {
-            query.is_empty() && guild.is_some_and(|guild| self.stores.members.get(guild, user.id).is_some())
+            query.is_empty()
+                && guild.is_some_and(|guild| self.stores.members.get(guild, user.id).is_some())
         };
         let mut people: Vec<User> = self
             .stores

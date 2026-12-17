@@ -191,14 +191,16 @@ impl Render for PiPWindow {
             .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
                 window.start_window_move();
             })
-            .children(tick.frame.map(|frame| match frame {
-                crate::video_vod::VodFrame::Image(image) => img(image)
-                    .size_full()
-                    .object_fit(ObjectFit::Contain)
-                    .into_any_element(),
-                #[cfg(windows)]
-                crate::video_vod::VodFrame::Nv12(nv12) => {
-                    Root::video_nv12_view(nv12).size_full().into_any_element()
+            .children(tick.frame.map(|frame| {
+                match frame {
+                    crate::video_vod::VodFrame::Image(image) => img(image)
+                        .size_full()
+                        .object_fit(ObjectFit::Contain)
+                        .into_any_element(),
+                    #[cfg(windows)]
+                    crate::video_vod::VodFrame::Nv12(nv12) => {
+                        Root::video_nv12_view(nv12).size_full().into_any_element()
+                    }
                 }
             }))
             .when(matches!(tick.status, LoadStatus::Loading), |this| {

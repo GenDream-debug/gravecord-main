@@ -236,7 +236,12 @@ impl Root {
                 .and_then(|guild| guild.parse::<Id>().ok())
             {
                 let body = &report["body"];
-                if let Some(known) = self.stores.guilds.iter_mut().find(|known| known.id == guild) {
+                if let Some(known) = self
+                    .stores
+                    .guilds
+                    .iter_mut()
+                    .find(|known| known.id == guild)
+                {
                     apply_guild_community_patch(known, body, true);
                 }
                 if let Some(open) = self.server_settings.as_mut()
@@ -1714,8 +1719,11 @@ impl Root {
                     .and_then(|guild| guild.parse::<Id>().ok())
                 {
                     let body = &report["body"];
-                    if let Some(known) =
-                        self.stores.guilds.iter_mut().find(|known| known.id == guild)
+                    if let Some(known) = self
+                        .stores
+                        .guilds
+                        .iter_mut()
+                        .find(|known| known.id == guild)
                     {
                         apply_guild_community_patch(known, body, false);
                     }
@@ -2541,7 +2549,9 @@ mod tests {
             "description": "Community hub",
         });
         assert!(has_overview_fields(&full));
-        assert!(!has_overview_fields(&json!({"id": "42", "features": ["COMMUNITY"]})));
+        assert!(!has_overview_fields(
+            &json!({"id": "42", "features": ["COMMUNITY"]})
+        ));
 
         let values = overview_values_from_body(&full);
         assert_eq!(values.rules.as_deref(), Some("101"));

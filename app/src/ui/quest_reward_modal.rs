@@ -548,69 +548,67 @@ impl Root {
             QuestRewardModalState::Error { detail, .. } => {
                 let detail = detail.clone();
                 div()
-                .id("quest-reward-error")
-                .w(px(440.))
-                .rounded(px(12.))
-                .border_1()
-                .border_color(color("--border-subtle"))
-                .bg(color("--background-surface-high"))
-                .overflow_hidden()
-                .flex()
-                .flex_col()
-                .on_click(|_, _, cx| cx.stop_propagation())
-                .child(
-                    div()
-                        .px(px(24.))
-                        .pt(px(20.))
-                        .pb(px(12.))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(12.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(px(20.))
-                                .line_height(px(24.))
-                                .font_weight(FontWeight(700.))
-                                .text_color(color("--text-strong"))
-                                .child(dc_intl::t("Hd3D8W")),
-                        )
-                        .child(
-                            div()
-                                .id("quest-reward-err-close")
-                                .flex_none()
-                                .size(px(32.))
-                                .rounded(px(6.))
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(icon("modal_close", 18., "--icon-subtle"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.quest_reward_modal = None;
-                                    cx.notify();
-                                })),
-                        ),
-                )
-                .child(
-                    div()
-                        .px(px(24.))
-                        .pb(px(20.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .text_size(px(14.))
-                                .line_height(px(20.))
-                                .text_color(color("--text-default"))
-                                .child(dc_intl::t("Ij97SL")),
-                        )
-                        .when_some(
-                            detail.filter(|s| !s.trim().is_empty()),
-                            |d, msg| {
+                    .id("quest-reward-error")
+                    .w(px(440.))
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(color("--border-subtle"))
+                    .bg(color("--background-surface-high"))
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .px(px(24.))
+                            .pt(px(20.))
+                            .pb(px(12.))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(20.))
+                                    .line_height(px(24.))
+                                    .font_weight(FontWeight(700.))
+                                    .text_color(color("--text-strong"))
+                                    .child(dc_intl::t("Hd3D8W")),
+                            )
+                            .child(
+                                div()
+                                    .id("quest-reward-err-close")
+                                    .flex_none()
+                                    .size(px(32.))
+                                    .rounded(px(6.))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(icon("modal_close", 18., "--icon-subtle"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.quest_reward_modal = None;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .px(px(24.))
+                            .pb(px(20.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .text_size(px(14.))
+                                    .line_height(px(20.))
+                                    .text_color(color("--text-default"))
+                                    .child(dc_intl::t("Ij97SL")),
+                            )
+                            .when_some(detail.filter(|s| !s.trim().is_empty()), |d, msg| {
                                 d.child(
                                     div()
                                         .text_size(px(13.))
@@ -618,38 +616,37 @@ impl Root {
                                         .text_color(color("--text-subtle"))
                                         .child(msg),
                                 )
-                            },
-                        ),
-                )
-                .child(
-                    div()
-                        .px(px(24.))
-                        .py(px(14.))
-                        .bg(color("--background-base-lower"))
-                        .border_t_1()
-                        .border_color(color("--border-subtle"))
-                        .flex()
-                        .justify_end()
-                        .child(
-                            div()
-                                .id("quest-reward-err-btn")
-                                .cursor_pointer()
-                                .px(px(18.))
-                                .h(px(36.))
-                                .rounded(px(6.))
-                                .bg(color("--control-primary-background-default"))
-                                .flex()
-                                .items_center()
-                                .text_size(px(14.))
-                                .font_weight(FontWeight(600.))
-                                .text_color(color("--white"))
-                                .child(dc_intl::t("cpT0Cq"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.quest_reward_modal = None;
-                                    cx.notify();
-                                })),
-                        ),
-                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .px(px(24.))
+                            .py(px(14.))
+                            .bg(color("--background-base-lower"))
+                            .border_t_1()
+                            .border_color(color("--border-subtle"))
+                            .flex()
+                            .justify_end()
+                            .child(
+                                div()
+                                    .id("quest-reward-err-btn")
+                                    .cursor_pointer()
+                                    .px(px(18.))
+                                    .h(px(36.))
+                                    .rounded(px(6.))
+                                    .bg(color("--control-primary-background-default"))
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(14.))
+                                    .font_weight(FontWeight(600.))
+                                    .text_color(color("--white"))
+                                    .child(dc_intl::t("cpT0Cq"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.quest_reward_modal = None;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
             }
             QuestRewardModalState::Claimed {
                 quest_id,

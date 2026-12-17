@@ -227,7 +227,8 @@ fn apply_dispatch(
             ) else {
                 return;
             };
-            let burst = data["burst"].as_bool().unwrap_or(false) || data["type"].as_u64() == Some(1);
+            let burst =
+                data["burst"].as_bool().unwrap_or(false) || data["type"].as_u64() == Some(1);
             let embedded = data["member"]["user"]
                 .is_object()
                 .then_some(&data["member"]["user"]);
@@ -245,7 +246,8 @@ fn apply_dispatch(
             ) else {
                 return;
             };
-            let burst = data["burst"].as_bool().unwrap_or(false) || data["type"].as_u64() == Some(1);
+            let burst =
+                data["burst"].as_bool().unwrap_or(false) || data["type"].as_u64() == Some(1);
             let key = key(message_id, &emoji_route, burst);
             if let Some(Value::Array(arr)) = fetched.get_mut(&key) {
                 remove_cached_user(arr, user_id);
@@ -289,7 +291,8 @@ fn apply_dispatch(
             let prefix = format!("{KEY}{message_id}:");
             fetched.retain(|k, _| !k.starts_with(&prefix));
             requested.retain(|k| !k.starts_with(&prefix));
-            meta.last_fetched_count.retain(|k, _| !k.starts_with(&prefix));
+            meta.last_fetched_count
+                .retain(|k, _| !k.starts_with(&prefix));
             meta.pending_count.retain(|k, _| !k.starts_with(&prefix));
         }
         _ => {}
@@ -389,7 +392,14 @@ impl Root {
         let key = key(message.id, emoji_route, burst);
         let now = Instant::now();
         if let Some(force_refetch) = META.with(|meta| {
-            should_fetch(&self.fetched, &self.requested, &meta.borrow(), &key, count, now)
+            should_fetch(
+                &self.fetched,
+                &self.requested,
+                &meta.borrow(),
+                &key,
+                count,
+                now,
+            )
         }) {
             let route = format!(
                 "/channels/{}/messages/{}/reactions/{}?limit=100&type={}",
@@ -710,7 +720,14 @@ mod tests {
         // Cooldown suppresses immediate retry, then allows retry once elapsed.
         assert_eq!(should_fetch(&fetched, &requested, &meta, &k, 2, t0), None);
         assert_eq!(
-            should_fetch(&fetched, &requested, &meta, &k, 2, t0 + Duration::from_secs(3)),
+            should_fetch(
+                &fetched,
+                &requested,
+                &meta,
+                &k,
+                2,
+                t0 + Duration::from_secs(3)
+            ),
             Some(false)
         );
 
@@ -726,7 +743,14 @@ mod tests {
             t0 + Duration::from_secs(3),
         ));
         assert_eq!(
-            should_fetch(&fetched, &requested, &meta, &k, 2, t0 + Duration::from_secs(4)),
+            should_fetch(
+                &fetched,
+                &requested,
+                &meta,
+                &k,
+                2,
+                t0 + Duration::from_secs(4)
+            ),
             Some(true)
         );
         // Once force-refetch completes for count=2 (even if API returned 1 due to deleted account), it does not spin.
@@ -741,7 +765,14 @@ mod tests {
             t0 + Duration::from_secs(4),
         ));
         assert_eq!(
-            should_fetch(&fetched, &requested, &meta, &k, 2, t0 + Duration::from_secs(5)),
+            should_fetch(
+                &fetched,
+                &requested,
+                &meta,
+                &k,
+                2,
+                t0 + Duration::from_secs(5)
+            ),
             None
         );
     }

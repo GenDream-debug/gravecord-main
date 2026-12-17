@@ -1154,7 +1154,11 @@ impl Decoders {
         if !self.hub.has_sink() {
             return Offer::Dropped;
         }
-        if self.slots.get(&user).is_some_and(|slot| slot.codec != codec) {
+        if self
+            .slots
+            .get(&user)
+            .is_some_and(|slot| slot.codec != codec)
+        {
             self.slots.remove(&user);
             self.failed.remove(&user);
         }
@@ -1344,16 +1348,18 @@ impl Decoders {
                             if let Some(sps) = dc_media::h264::nals(&job.data)
                                 .find(|nal| nal[0] & 31 == dc_media::h264::NAL_SPS)
                             {
-                                colour =
-                                    dc_media::Colour::from_signal(dc_media::h264::video_signal(sps));
+                                colour = dc_media::Colour::from_signal(
+                                    dc_media::h264::video_signal(sps),
+                                );
                             }
                         }
                         VideoCodec::H265 => {
-                            if let Some(sps) = dc_media::h264::nals(&job.data)
-                                .find(|nal| dc_media::hevc::nal_type(nal) == Some(dc_media::hevc::NAL_SPS))
-                            {
-                                colour =
-                                    dc_media::Colour::from_signal(dc_media::hevc::video_signal(sps));
+                            if let Some(sps) = dc_media::h264::nals(&job.data).find(|nal| {
+                                dc_media::hevc::nal_type(nal) == Some(dc_media::hevc::NAL_SPS)
+                            }) {
+                                colour = dc_media::Colour::from_signal(
+                                    dc_media::hevc::video_signal(sps),
+                                );
                             }
                         }
                         VideoCodec::Av1 => {
@@ -2163,7 +2169,10 @@ mod tests {
         assert_eq!(out[0].codec, VideoCodec::H265);
         assert_eq!(out[0].data, [0, 0, 0, 1, 0x26, 0x01, 0xaa, 0xbb]);
         assert!(receivers.accept(5, true));
-        assert_eq!(receivers.video_sources_snapshot()[0].codec, VideoCodec::H265);
+        assert_eq!(
+            receivers.video_sources_snapshot()[0].codec,
+            VideoCodec::H265
+        );
         assert_eq!(
             receivers.video_sources_snapshot()[0].payload_type,
             h265.payload_type

@@ -610,29 +610,31 @@ fn render_sized_at(
                         .child(subtitle)
                 })),
         )
-        .children(spec.body.map(|body| match layout {
-            BodyLayout::Pinned { .. } => {
-                div().flex_1().min_h(px(0.)).child(body).into_any_element()
+        .children(spec.body.map(|body| {
+            match layout {
+                BodyLayout::Pinned { .. } => {
+                    div().flex_1().min_h(px(0.)).child(body).into_any_element()
+                }
+                BodyLayout::Tall { .. } => div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .child(body)
+                    .into_any_element(),
+                BodyLayout::Padded => div()
+                    .id(SharedString::from(format!("{}-body", spec.id)))
+                    .flex_shrink_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .pt(px(16.))
+                    .pl(px(24.))
+                    .pr(px(24.))
+                    .child(body)
+                    .into_any_element(),
             }
-            BodyLayout::Tall { .. } => div()
-                .flex_1()
-                .min_h(px(0.))
-                .w_full()
-                .flex()
-                .flex_col()
-                .overflow_hidden()
-                .child(body)
-                .into_any_element(),
-            BodyLayout::Padded => div()
-                .id(SharedString::from(format!("{}-body", spec.id)))
-                .flex_shrink_1()
-                .min_h(px(0.))
-                .overflow_y_scroll()
-                .pt(px(16.))
-                .pl(px(24.))
-                .pr(px(24.))
-                .child(body)
-                .into_any_element(),
         }))
         // A dialog without buttons (Invite) ends with its body.
         .when(!buttons.is_empty(), |this| {
@@ -685,9 +687,7 @@ fn render_sized_at(
             .bg(pose.dim(color("--background-scrim")))
             .px(px(24.))
             .flex()
-            .when(pinned_top.is_none(), |this| {
-                this.py(px(56.)).items_center()
-            })
+            .when(pinned_top.is_none(), |this| this.py(px(56.)).items_center())
             .when_some(pinned_top, |this, top| {
                 this.pt(px(top)).pb(px(24.)).items_start()
             })
@@ -803,7 +803,9 @@ impl Root {
             .py(px(10.))
             .rounded(px(3.))
             // A plain `background-color`: opaque under a colour theme, not the level's translucent layer.
-            .bg(super::settings::client_theme::solid("--background-base-low"))
+            .bg(super::settings::client_theme::solid(
+                "--background-base-low",
+            ))
             .shadow(vec![
                 gpui::BoxShadow {
                     color: gpui::Rgba {
@@ -862,7 +864,9 @@ impl Root {
                                     .line_height(px(22.))
                                     .font_weight(FontWeight(500.))
                                     // The name keeps its role colour, as in the chat.
-                                    .text_color(self.guild_author_color(message.author.id, "--text-strong"))
+                                    .text_color(
+                                        self.guild_author_color(message.author.id, "--text-strong"),
+                                    )
                                     .child(message.author.display_name().to_owned()),
                             )
                             .child(

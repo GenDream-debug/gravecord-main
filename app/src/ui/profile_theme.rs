@@ -742,10 +742,7 @@ mod tests {
             profile_colours_for(&omitted_unset, Some([3, 4]), None, true),
             Some((3, 4))
         );
-        assert_eq!(
-            profile_colours_for(&plain, Some([3, 4]), None, true),
-            None
-        );
+        assert_eq!(profile_colours_for(&plain, Some([3, 4]), None, true), None);
     }
 
     #[test]

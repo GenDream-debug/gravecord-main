@@ -216,8 +216,8 @@ impl OutboundLossTracker {
                 lost += 1;
             }
         }
-        let twcc_pct =
-            (acked + lost > 0).then(|| (lost as f32 * 100.0 / (acked + lost) as f32).clamp(0.0, 100.0));
+        let twcc_pct = (acked + lost > 0)
+            .then(|| (lost as f32 * 100.0 / (acked + lost) as f32).clamp(0.0, 100.0));
 
         let rr_pct = self
             .rr_by_ssrc
@@ -487,7 +487,14 @@ mod tests {
         };
         let packets = history.feedback(&lossy);
         tracker.observe_transport(&packets, start + Duration::from_millis(100));
-        assert!((tracker.current_percent(start + Duration::from_millis(400)).unwrap() - 25.0).abs() < 0.01);
+        assert!(
+            (tracker
+                .current_percent(start + Duration::from_millis(400))
+                .unwrap()
+                - 25.0)
+                .abs()
+                < 0.01
+        );
 
         // Advance past TWCC_WINDOW: all old entries expire, reporting 0.0% without discarding cumulative counter.
         let expired = start + Duration::from_millis(3200);

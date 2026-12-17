@@ -964,11 +964,12 @@ impl Root {
                                         .child("*"),
                                 ),
                         )
-                        .child(
-                            div()
-                                .mt(px(8.))
-                                .child(self.field(name, error.is_some(), window, cx)),
-                        )
+                        .child(div().mt(px(8.)).child(self.field(
+                            name,
+                            error.is_some(),
+                            window,
+                            cx,
+                        )))
                         .children(error.clone().map(|message| {
                             div()
                                 .mt(px(8.))
@@ -1064,23 +1065,29 @@ impl Root {
                             .child(self.field(invite, error.is_some(), window, cx)),
                     )
                     .children(error.clone().map(|message| {
-                        div().mt(px(4.)).child(super::motion::messages::status_message(
-                            "add-server-join-error",
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(4.))
-                                .child(icon("shop_circle_error", 12., "--text-feedback-critical"))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(0.))
-                                        .text_size(px(12.))
-                                        .line_height(px(16.))
-                                        .text_color(color("--text-feedback-critical"))
-                                        .child(message),
-                                ),
-                        ))
+                        div()
+                            .mt(px(4.))
+                            .child(super::motion::messages::status_message(
+                                "add-server-join-error",
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .child(icon(
+                                        "shop_circle_error",
+                                        12.,
+                                        "--text-feedback-critical",
+                                    ))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .text_size(px(12.))
+                                            .line_height(px(16.))
+                                            .text_color(color("--text-feedback-critical"))
+                                            .child(message),
+                                    ),
+                            ))
                     }))
                     .child(
                         div()

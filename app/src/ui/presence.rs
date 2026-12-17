@@ -199,9 +199,7 @@ impl Root {
         if matches!(presence.status.as_str(), "offline" | "invisible") {
             return false;
         }
-        presence.custom().is_some()
-            || !presence.visible_activities().is_empty()
-            || voice.is_some()
+        presence.custom().is_some() || !presence.visible_activities().is_empty() || voice.is_some()
     }
 
     /// Whether this person goes live in a voice channel or DM call (`applicationStream` of module 342312, which
@@ -222,14 +220,9 @@ impl Root {
     /// - outside a guild (`None`, DM list and Friends list): "In a call" (`9FaEzi`) when in an active DM/group call.
     pub(super) fn voice_activity(&self, user: Id, guild: Option<Id>) -> Option<VoiceStatus> {
         let Some(guild) = guild else {
-            let state = self
-                .stores
-                .voice_states
-                .get(&0)?
-                .iter()
-                .find(|state| {
-                    state.user_id == user && !self.stores.calls.is_call_unavailable(state.channel_id)
-                })?;
+            let state = self.stores.voice_states.get(&0)?.iter().find(|state| {
+                state.user_id == user && !self.stores.calls.is_call_unavailable(state.channel_id)
+            })?;
             return (state.channel_id != 0).then_some(VoiceStatus::Call);
         };
         let state = self

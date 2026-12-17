@@ -297,7 +297,10 @@ pub(super) fn resolve_header_layout(
     let clearance = row_width - PAD_RIGHT - (header_right + HEADER_GAP);
     let natural_bar = track_width + BAR_CHROME;
     if natural_bar <= clearance {
-        (default_top, overflow_layout_with_limit(track_width, row_limit))
+        (
+            default_top,
+            overflow_layout_with_limit(track_width, row_limit),
+        )
     } else if clearance >= STOCK_BAR_WIDTH {
         (
             default_top,
@@ -737,12 +740,19 @@ impl Root {
         // Module 707985 `disableReactionCreates` with the "Show emoji reactions" setting.
         let can_react = self.pref_on("chat_emoji_render_reactions", true)
             && !system_dm
-            && (private || can(ADD_REACTIONS)
-                || (channel.is_none() && self.current_guild().is_some_and(|guild| {
-                    guild.threads.iter().find(|thread| thread.id == message.channel_id)
-                        .and_then(|thread| guild.channels.iter().find(|c| c.id == thread.parent_id))
-                        .is_some_and(|parent| self.can_in_channel(parent, ADD_REACTIONS))
-                })));
+            && (private
+                || can(ADD_REACTIONS)
+                || (channel.is_none()
+                    && self.current_guild().is_some_and(|guild| {
+                        guild
+                            .threads
+                            .iter()
+                            .find(|thread| thread.id == message.channel_id)
+                            .and_then(|thread| {
+                                guild.channels.iter().find(|c| c.id == thread.parent_id)
+                            })
+                            .is_some_and(|parent| self.can_in_channel(parent, ADD_REACTIONS))
+                    })));
         let can_edit = own && user_message;
         Caps {
             developer: self.pref_on("developer_mode", false),

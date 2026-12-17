@@ -5,11 +5,12 @@ pub(super) mod catalog;
 use super::{Root, color, profile_editor::Kind, profile_frames, settings::Page};
 use crate::{
     editor::Editor,
-    net::Request,
+    net::{Request, Upload},
     plugins::local_cosmetics::{
-        SHARE_PREFIX, ShareItem, SharePayload, SharedCosmeticsStore, SharedEntry, UserCosmetics,
-        allow_others_to_edit, auto_import_from_chat, encode_share, is_safe_http_url, now_unix_secs,
-        parse_message_share, sharing_enabled, should_auto_import,
+        CosmeticPreset, PersonalQolStore, SHARE_PREFIX, ShareItem, SharePayload,
+        SharedCosmeticsStore, SharedEntry, SyncRegistry, UserCosmetics, allow_others_to_edit,
+        auto_import_from_chat, encode_share, is_safe_http_url, now_unix_secs, parse_message_share,
+        resolve_message_banner_attachment, sharing_enabled, should_auto_import,
     },
 };
 
@@ -18,6 +19,34 @@ pub(super) fn local_media_key(uid: Id, slot: &str, source: &str) -> String {
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     source.hash(&mut hash);
     format!("local-art:{uid}:{slot}:{}", hash.finish())
+}
+
+pub(super) fn now_unix_ms() -> u64 {
+    chrono::Utc::now().timestamp_millis().max(0) as u64
+}
+
+pub(super) fn downscale_static_if_needed(bytes: Vec<u8>, slot: &str) -> Vec<u8> {
+    let (max_w, max_h) = if slot == "banner" {
+        (1200u32, 500u32)
+    } else if slot == "avatar" {
+        (512u32, 512u32)
+    } else {
+        return bytes;
+    };
+    let Ok(img) = image::load_from_memory(&bytes) else {
+        return bytes;
+    };
+    if img.width() <= max_w && img.height() <= max_h {
+        return bytes;
+    }
+    let resized = img.resize(max_w, max_h, image::imageops::FilterType::Triangle);
+    let mut out = Vec::new();
+    let mut cur = std::io::Cursor::new(&mut out);
+    if resized.write_to(&mut cur, image::ImageFormat::WebP).is_ok() && !out.is_empty() {
+        out
+    } else {
+        bytes
+    }
 }
 
 pub(super) fn image_from_hydrated_bytes(key: &str, bytes: Vec<u8>) -> Arc<gpui::Image> {
@@ -39,14 +68,31 @@ use std::{
     sync::Arc,
 };
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum MediaHydration {
+    Loading,
+    Ready {
+        animated: bool,
+        bytes_len: usize,
+    },
+    Failed {
+        reason: String,
+        attempts: u32,
+        next_retry_ms: u64,
+    },
+}
+
 #[derive(Default)]
 pub(super) struct State {
     pub owner: Option<Id>,
     pub data: UserCosmetics,
     pub shared: SharedCosmeticsStore,
+    pub sync: SyncRegistry,
+    pub qol: PersonalQolStore,
     pub target: Option<Id>,
     sharing_on: bool,
     last_scanned_channel: Option<Id>,
+    last_synced_guild: Option<Id>,
     pub catalog: Catalog,
     pub open: bool,
     pub tab: Option<Kind>,
@@ -58,6 +104,14 @@ pub(super) struct State {
     pub returning: Option<super::profile_editor::Open>,
     pub media: HashMap<(Id, &'static str), String>,
     pub media_by_source: HashMap<String, String>,
+    pub media_sources: HashMap<(Id, &'static str), String>,
+    pub media_status: HashMap<(Id, &'static str), MediaHydration>,
+    pub sync_in_flight: HashSet<Id>,
+    pub sync_cooldowns_ms: HashMap<Id, u64>,
+    pub hover_preview: Option<(Kind, Id)>,
+    pub filter_favorites: bool,
+    pub show_synced_drawer: bool,
+    pub update_in_place: bool,
     plates: HashMap<Id, Nameplate>,
     requested: HashSet<String>,
     next_collection: u32,
@@ -83,7 +137,12 @@ impl Root {
         if !sharing_enabled() {
             return None;
         }
-        self.local.shared.entries.get(&id).map(|e| &e.cosmetics)
+        self.local
+            .shared
+            .entries
+            .get(&id)
+            .filter(|e| !e.muted)
+            .map(|e| &e.cosmetics)
     }
 
     pub(super) fn local_main(&self) -> bool {
@@ -195,10 +254,14 @@ impl Root {
             if let Some(id) = owner {
                 self.local.data = UserCosmetics::load(id);
                 self.local.shared = SharedCosmeticsStore::load(id);
+                self.local.sync = SyncRegistry::load(id);
+                self.local.qol = PersonalQolStore::load(id);
+                self.local.update_in_place = true;
                 self.hydrate_all_local(cx);
                 if sharing && auto_import_from_chat() {
                     self.local.last_scanned_channel = self.channel;
                     self.scan_channel_shared_cosmetics(cx);
+                    self.sync_all_decoration_channels(cx);
                 }
             }
             super::regions::invalidate_all(cx);
@@ -215,9 +278,17 @@ impl Root {
             }
             super::regions::invalidate_all(cx);
             cx.notify();
-        } else if sharing && auto_import_from_chat() && self.channel != self.local.last_scanned_channel {
-            self.local.last_scanned_channel = self.channel;
-            self.scan_channel_shared_cosmetics(cx);
+        } else if sharing && auto_import_from_chat() {
+            if self.channel != self.local.last_scanned_channel {
+                self.local.last_scanned_channel = self.channel;
+                self.scan_channel_shared_cosmetics(cx);
+            }
+            if self.guild != self.local.last_synced_guild {
+                self.local.last_synced_guild = self.guild;
+                if let Some(gid) = self.guild {
+                    self.sync_guild_decoration_channels(gid, false, cx);
+                }
+            }
         }
         let open = owner.is_some()
             && self
@@ -416,7 +487,7 @@ impl Root {
         let mut out = vec![(owner, self.local.data.clone())];
         if self.local.sharing_on || sharing_enabled() {
             for (&uid, entry) in &self.local.shared.entries {
-                if uid != owner {
+                if uid != owner && !entry.muted {
                     out.push((uid, entry.cosmetics.clone()));
                 }
             }
@@ -522,40 +593,180 @@ impl Root {
         }
 
         self.local.media.retain(|k, _| active_slots.contains(k));
+        self.local
+            .media_sources
+            .retain(|k, _| active_slots.contains(k));
+        self.local
+            .media_status
+            .retain(|k, _| active_slots.contains(k));
         self.local.media_by_source.clear();
 
         for ((uid, slot), source) in desired_sources {
             let key = local_media_key(uid, slot, &source);
-            self.local.media_by_source.insert(source.clone(), key.clone());
+            self.local
+                .media_by_source
+                .insert(source.clone(), key.clone());
             self.local.media.insert((uid, slot), key.clone());
-            if self.images.has_bytes(&key) {
+            self.local.media_sources.insert((uid, slot), source.clone());
+            if let Some(img) = self.images.get(&key) {
+                let anim = assets::animated(img.bytes());
+                let bytes_len = img.bytes().len();
+                self.local.media_status.insert(
+                    (uid, slot),
+                    MediaHydration::Ready {
+                        animated: anim,
+                        bytes_len,
+                    },
+                );
                 continue;
             }
-            let owner = self.local.owner;
-            let task = cx
-                .background_executor()
-                .spawn(async move { assets::read(&source) });
-            cx.spawn(async move |this, cx| {
-                let data = task.await;
-                let _ = this.update(cx, |this, cx| {
-                    if this.local.owner != owner
-                        || this.local.media.get(&(uid, slot)) != Some(&key)
-                    {
-                        return;
-                    }
-                    if let Some(bytes) = data {
-                        this.images
-                            .insert(key.clone(), image_from_hydrated_bytes(&key, bytes));
-                    } else if Some(uid) == owner {
-                        this.local.status =
-                            format!("Cannot load {slot}. Choose a valid image up to 8 MiB.");
-                    }
-                    super::regions::invalidate_all(cx);
-                    cx.notify();
-                });
-            })
-            .detach();
+            // Instant disk cache check (or owner/slot alias fallback for attachment banners).
+            if let Some(cached) = assets::disk_cache_read(&source).or_else(|| {
+                (Some(uid) != self.local.owner)
+                    .then(|| assets::disk_cache_read_alias(uid, slot))
+                    .flatten()
+            }) {
+                let anim = assets::animated(&cached);
+                let final_bytes = if anim {
+                    cached
+                } else {
+                    downscale_static_if_needed(cached, slot)
+                };
+                let bytes_len = final_bytes.len();
+                self.images
+                    .insert(key.clone(), image_from_hydrated_bytes(&key, final_bytes));
+                self.local.media_status.insert(
+                    (uid, slot),
+                    MediaHydration::Ready {
+                        animated: anim,
+                        bytes_len,
+                    },
+                );
+                continue;
+            }
+            self.spawn_media_hydration(uid, slot, source, key, 0, cx);
         }
+    }
+
+    fn spawn_media_hydration(
+        &mut self,
+        uid: Id,
+        slot: &'static str,
+        source: String,
+        key: String,
+        attempt: u32,
+        cx: &mut Context<Self>,
+    ) {
+        self.local
+            .media_status
+            .insert((uid, slot), MediaHydration::Loading);
+        let owner = self.local.owner;
+        let source_for_task = source.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { assets::read_detailed(&source_for_task) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.local.owner != owner || this.local.media.get(&(uid, slot)) != Some(&key) {
+                    return;
+                }
+                match result {
+                    Ok(bytes) => {
+                        assets::disk_cache_write(&source, uid, slot, &bytes);
+                        let anim = assets::animated(&bytes);
+                        let final_bytes = if anim {
+                            bytes
+                        } else {
+                            downscale_static_if_needed(bytes, slot)
+                        };
+                        let bytes_len = final_bytes.len();
+                        this.images
+                            .insert(key.clone(), image_from_hydrated_bytes(&key, final_bytes));
+                        this.local.media_status.insert(
+                            (uid, slot),
+                            MediaHydration::Ready {
+                                animated: anim,
+                                bytes_len,
+                            },
+                        );
+                    }
+                    Err(err) => {
+                        let reason = err.short_message();
+                        let next_attempt = attempt + 1;
+                        let backoff_secs: u64 = match next_attempt {
+                            1 => 3,
+                            2 => 10,
+                            3 => 30,
+                            _ => 90,
+                        };
+                        let now_ms = now_unix_ms();
+                        this.local.media_status.insert(
+                            (uid, slot),
+                            MediaHydration::Failed {
+                                reason: reason.clone(),
+                                attempts: next_attempt,
+                                next_retry_ms: now_ms + backoff_secs * 1000,
+                            },
+                        );
+                        if Some(uid) == owner {
+                            this.local.status = format!("Cannot load {slot}: {reason}");
+                        } else if slot == "banner"
+                            && matches!(err, assets::AssetError::HttpStatus(403 | 404))
+                            && let Some(entry) = this.local.shared.entries.get(&uid)
+                            && let (Some(gid), Some(cid)) =
+                                (entry.source_guild_id, entry.banner_source_channel_id)
+                        {
+                            // Refresh expired Discord attachment URL from sync channel.
+                            this.fetch_sync_channel_page(gid, cid, None, 0, true, cx);
+                        }
+                        if next_attempt <= 4 {
+                            let retry_key = key.clone();
+                            let retry_src = source.clone();
+                            cx.spawn(async move |this, cx| {
+                                cx.background_executor()
+                                    .timer(std::time::Duration::from_secs(backoff_secs))
+                                    .await;
+                                let _ = this.update(cx, |this, cx| {
+                                    if this.local.owner == owner
+                                        && this.local.media.get(&(uid, slot)) == Some(&retry_key)
+                                        && !this.images.has_bytes(&retry_key)
+                                    {
+                                        this.spawn_media_hydration(
+                                            uid,
+                                            slot,
+                                            retry_src,
+                                            retry_key,
+                                            next_attempt,
+                                            cx,
+                                        );
+                                    }
+                                });
+                            })
+                            .detach();
+                        }
+                    }
+                }
+                super::regions::invalidate_all(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn retry_local_media(
+        &mut self,
+        uid: Id,
+        slot: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(source) = self.local.media_sources.get(&(uid, slot)).cloned() else {
+            return;
+        };
+        let key = local_media_key(uid, slot, &source);
+        self.images.invalidate(&key);
+        self.spawn_media_hydration(uid, slot, source, key, 0, cx);
+        cx.notify();
     }
 
     pub(super) fn local_image_pins(&self, protected: &mut HashSet<u64>) {
@@ -601,6 +812,12 @@ impl Root {
             return;
         }
         let card = self.local.catalog.get(kind, id);
+        if let Some(owner) = self.local.owner
+            && target == owner
+        {
+            self.local.qol.push_recent(kind.item_kind(), id);
+            self.local.qol.save(owner);
+        }
         match kind {
             Kind::Decoration => {
                 c.avatar_decoration = Some(AvatarDecoration {
@@ -640,6 +857,7 @@ impl Root {
             editable,
             updated_at: now_unix_secs(),
             cosmetics: clean,
+            banner_from_attachment: false,
         };
         let code = encode_share(&[item])?;
         Ok((code, stripped_local))
@@ -658,6 +876,7 @@ impl Root {
                 editable: allow_others_to_edit(),
                 updated_at: now_unix_secs(),
                 cosmetics: own_clean,
+                banner_from_attachment: false,
             });
         }
         for (&uid, entry) in &self.local.shared.entries {
@@ -672,6 +891,7 @@ impl Root {
                 editable: entry.editable,
                 updated_at: entry.updated_at.max(now_unix_secs()),
                 cosmetics: clean,
+                banner_from_attachment: false,
             });
         }
         let code = encode_share(&items)?;
@@ -697,9 +917,14 @@ impl Root {
                 self_changed = true;
                 count += 1;
             } else {
-                let label = item
-                    .label
-                    .or_else(|| self.stores.users.get(&item.user_id).map(|u| u.display_name().to_owned()));
+                let label = item.label.or_else(|| {
+                    self.stores
+                        .users
+                        .get(&item.user_id)
+                        .map(|u| u.display_name().to_owned())
+                });
+                let prev = self.local.shared.entries.get(&item.user_id);
+                let prev_muted = prev.is_some_and(|e| e.muted);
                 self.local.shared.entries.insert(
                     item.user_id,
                     SharedEntry {
@@ -709,6 +934,11 @@ impl Root {
                         cosmetics: item.cosmetics,
                         updated_at: item.updated_at,
                         source_message_id,
+                        source_guild_id: None,
+                        source_channel_id: None,
+                        banner_source_channel_id: None,
+                        banner_source_message_id: None,
+                        muted: prev_muted,
                     },
                 );
                 shared_changed = true;
@@ -775,7 +1005,7 @@ impl Root {
         message: &Message,
         cx: &mut Context<Self>,
     ) {
-        if !auto_import_from_chat() || !message.content.contains(SHARE_PREFIX) {
+        if !sharing_enabled() || !message.content.contains(SHARE_PREFIX) {
             return;
         }
         let Some(owner) = self.local.owner else {
@@ -784,13 +1014,57 @@ impl Root {
         let Some(payload) = parse_message_share(&message.content) else {
             return;
         };
+        let guild_id = self.guild_of_channel(message.channel_id);
+        let mut sync_changed = false;
+        let mut newly_discovered = false;
+        if let Some(gid) = guild_id {
+            if self.local.sync.register(gid, message.channel_id, false) {
+                sync_changed = true;
+                newly_discovered = true;
+            }
+            if message.author.id == owner {
+                self.local
+                    .sync
+                    .record_my_post(gid, message.channel_id, message.id, now_unix_ms());
+                sync_changed = true;
+            }
+            self.local.sync.record_watermark(
+                gid,
+                message.channel_id,
+                Some(message.id),
+                now_unix_ms(),
+            );
+        }
+        if sync_changed {
+            self.local.sync.save(owner);
+        }
+        if !auto_import_from_chat() {
+            return;
+        }
+        let att_banner = resolve_message_banner_attachment(message);
+        let single_entry = payload.entries.len() == 1;
         let mut changed = false;
-        for item in payload.entries {
+        for mut item in payload.entries {
+            let has_att_banner = item.banner_from_attachment
+                || (single_entry && item.cosmetics.banner.is_none() && att_banner.is_some());
+            if has_att_banner && let Some(ref url) = att_banner {
+                item.cosmetics.banner = Some(url.clone());
+            }
             let existing = self.local.shared.entries.get(&item.user_id);
-            if should_auto_import(owner, message.author.id, message.id, &item, existing) {
+            let same_msg_url_refresh = existing.is_some_and(|prev| {
+                prev.source_message_id == Some(message.id)
+                    && item.cosmetics.banner.is_some()
+                    && prev.cosmetics.banner != item.cosmetics.banner
+            });
+            if should_auto_import(owner, message.author.id, message.id, &item, existing)
+                || (item.user_id == message.author.id
+                    && item.user_id != owner
+                    && same_msg_url_refresh)
+            {
                 let label = item
                     .label
                     .or_else(|| Some(message.author.display_name().to_owned()));
+                let prev_muted = existing.is_some_and(|e| e.muted);
                 self.local.shared.entries.insert(
                     item.user_id,
                     SharedEntry {
@@ -800,12 +1074,464 @@ impl Root {
                         cosmetics: item.cosmetics,
                         updated_at: item.updated_at,
                         source_message_id: Some(message.id),
+                        source_guild_id: guild_id,
+                        source_channel_id: Some(message.channel_id),
+                        banner_source_channel_id: has_att_banner.then_some(message.channel_id),
+                        banner_source_message_id: has_att_banner.then_some(message.id),
+                        muted: prev_muted,
                     },
                 );
                 changed = true;
             }
         }
         if changed {
+            self.local.shared.save(owner);
+            self.hydrate_all_local(cx);
+            super::regions::invalidate_all(cx);
+            cx.notify();
+        }
+        if newly_discovered && let Some(gid) = guild_id {
+            self.fetch_sync_channel_page(gid, message.channel_id, None, 0, true, cx);
+        }
+    }
+
+    pub(super) fn handle_deleted_sync_message(
+        &mut self,
+        channel_id: Id,
+        message_id: Id,
+        cx: &mut Context<Self>,
+    ) {
+        if !sharing_enabled() {
+            return;
+        }
+        let Some(owner) = self.local.owner else {
+            return;
+        };
+        if self.local.sync.clear_deleted_post(channel_id, message_id) {
+            self.local.sync.save(owner);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn toggle_sync_channel(
+        &mut self,
+        guild_id: Id,
+        channel_id: Id,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(owner) = self.local.owner else {
+            return;
+        };
+        if self.local.sync.is_registered(guild_id, channel_id) {
+            self.local.sync.unregister(guild_id, channel_id);
+            self.local.sync.save(owner);
+            self.show_success_toast("Removed Decorations Sync Channel.".to_owned(), cx);
+        } else {
+            self.local.sync.register(guild_id, channel_id, true);
+            self.local.sync.save(owner);
+            self.show_success_toast(
+                "Registered as Decorations Sync Channel — syncing…".to_owned(),
+                cx,
+            );
+            self.fetch_sync_channel_page(guild_id, channel_id, None, 0, true, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn sync_all_decoration_channels(&mut self, cx: &mut Context<Self>) {
+        if !auto_import_from_chat() {
+            return;
+        }
+        let channels = self.local.sync.all_channels();
+        for (gid, cfg) in channels {
+            self.sync_single_channel_with_cooldown(gid, &cfg, false, cx);
+        }
+    }
+
+    pub(super) fn sync_guild_decoration_channels(
+        &mut self,
+        guild_id: Id,
+        force: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !auto_import_from_chat() && !force {
+            return;
+        }
+        let channels = self.local.sync.channels_for_guild(guild_id).to_vec();
+        for cfg in channels {
+            self.sync_single_channel_with_cooldown(guild_id, &cfg, force, cx);
+        }
+    }
+
+    fn sync_single_channel_with_cooldown(
+        &mut self,
+        guild_id: Id,
+        cfg: &crate::plugins::local_cosmetics::SyncChannelConfig,
+        force: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let now_ms = now_unix_ms();
+        let cooldown_ms = if force { 5_000 } else { 60_000 };
+        let last = self
+            .local
+            .sync_cooldowns_ms
+            .get(&cfg.channel_id)
+            .copied()
+            .unwrap_or(cfg.last_synced_ms);
+        if now_ms.saturating_sub(last) < cooldown_ms {
+            return;
+        }
+        let after = (!force).then_some(cfg.last_seen_message_id).flatten();
+        self.fetch_sync_channel_page(guild_id, cfg.channel_id, after, 0, !force, cx);
+    }
+
+    fn fetch_sync_channel_page(
+        &mut self,
+        guild_id: Id,
+        channel_id: Id,
+        cursor: Option<Id>,
+        page: u8,
+        incremental: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if page == 0 && !self.local.sync_in_flight.insert(channel_id) {
+            return;
+        }
+        self.local
+            .sync_cooldowns_ms
+            .insert(channel_id, now_unix_ms());
+        let route = match cursor {
+            Some(id) if incremental => {
+                format!("/channels/{channel_id}/messages?limit=100&after={id}")
+            }
+            Some(id) => format!("/channels/{channel_id}/messages?limit=100&before={id}"),
+            None => format!("/channels/{channel_id}/messages?limit=100"),
+        };
+        let mode = if incremental { "after" } else { "before" };
+        let _ = self.requests.send(Request::Fetch {
+            key: format!("local-sync:{guild_id}:{channel_id}:{page}:{mode}"),
+            route,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn handle_local_sync_fetched(
+        &mut self,
+        key: &str,
+        body: &Value,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(rest) = key.strip_prefix("local-sync:") else {
+            return;
+        };
+        let mut parts = rest.split(':');
+        let (Some(gid), Some(cid), Some(page), Some(mode)) = (
+            parts.next().and_then(|s| s.parse::<Id>().ok()),
+            parts.next().and_then(|s| s.parse::<Id>().ok()),
+            parts.next().and_then(|s| s.parse::<u8>().ok()),
+            parts.next(),
+        ) else {
+            return;
+        };
+        let Some(owner) = self.local.owner else {
+            self.local.sync_in_flight.remove(&cid);
+            return;
+        };
+        if body["fetch_failed"] == true {
+            self.local.sync_in_flight.remove(&cid);
+            return;
+        }
+        let Some(arr) = body.as_array() else {
+            self.local.sync_in_flight.remove(&cid);
+            return;
+        };
+
+        let mut newest_id: Option<Id> = None;
+        let mut oldest_id: Option<Id> = None;
+        let mut changed = false;
+        let mut sync_changed = false;
+
+        for raw in arr {
+            let Some(msg) = Message::from_value(raw) else {
+                continue;
+            };
+            newest_id = Some(newest_id.map_or(msg.id, |p| p.max(msg.id)));
+            oldest_id = Some(oldest_id.map_or(msg.id, |p| p.min(msg.id)));
+            if !msg.content.contains(SHARE_PREFIX) {
+                continue;
+            }
+            if msg.author.id == owner {
+                self.local
+                    .sync
+                    .record_my_post(gid, cid, msg.id, now_unix_ms());
+                sync_changed = true;
+            }
+            let Some(payload) = parse_message_share(&msg.content) else {
+                continue;
+            };
+            let att_banner = resolve_message_banner_attachment(&msg);
+            let single_entry = payload.entries.len() == 1;
+            for mut item in payload.entries {
+                let has_att_banner = item.banner_from_attachment
+                    || (single_entry && item.cosmetics.banner.is_none() && att_banner.is_some());
+                if has_att_banner && let Some(ref url) = att_banner {
+                    item.cosmetics.banner = Some(url.clone());
+                }
+                let existing = self.local.shared.entries.get(&item.user_id);
+                let same_msg_url_refresh = existing.is_some_and(|prev| {
+                    prev.source_message_id == Some(msg.id)
+                        && item.cosmetics.banner.is_some()
+                        && prev.cosmetics.banner != item.cosmetics.banner
+                });
+                if should_auto_import(owner, msg.author.id, msg.id, &item, existing)
+                    || (item.user_id == msg.author.id
+                        && item.user_id != owner
+                        && same_msg_url_refresh)
+                {
+                    let label = item
+                        .label
+                        .or_else(|| Some(msg.author.display_name().to_owned()));
+                    let prev_muted = existing.is_some_and(|e| e.muted);
+                    self.local.shared.entries.insert(
+                        item.user_id,
+                        SharedEntry {
+                            user_id: item.user_id,
+                            label,
+                            editable: item.editable,
+                            cosmetics: item.cosmetics,
+                            updated_at: item.updated_at,
+                            source_message_id: Some(msg.id),
+                            source_guild_id: Some(gid),
+                            source_channel_id: Some(cid),
+                            banner_source_channel_id: has_att_banner.then_some(cid),
+                            banner_source_message_id: has_att_banner.then_some(msg.id),
+                            muted: prev_muted,
+                        },
+                    );
+                    changed = true;
+                }
+            }
+        }
+
+        self.local
+            .sync
+            .record_watermark(gid, cid, newest_id, now_unix_ms());
+        sync_changed = true;
+        if sync_changed {
+            self.local.sync.save(owner);
+        }
+        if changed {
+            self.local.shared.save(owner);
+            self.hydrate_all_local(cx);
+            super::regions::invalidate_all(cx);
+        }
+
+        // Paginate responsibly up to 3 pages (300 recent messages) on initial catch-up.
+        const MAX_INITIAL_SYNC_PAGES: u8 = 3;
+        if mode == "before"
+            && arr.len() >= 100
+            && page + 1 < MAX_INITIAL_SYNC_PAGES
+            && let Some(cursor) = oldest_id
+        {
+            self.fetch_sync_channel_page(gid, cid, Some(cursor), page + 1, false, cx);
+        } else {
+            self.local.sync_in_flight.remove(&cid);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn publish_to_sync_channel(
+        &mut self,
+        guild_id: Id,
+        channel_id: Id,
+        update_existing: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(owner) = self.local.owner else {
+            return;
+        };
+        let (mut clean, stripped_local) = self.local.data.sanitized_for_share();
+        let mut files: Vec<Upload> = Vec::new();
+        let mut banner_from_attachment = false;
+
+        if stripped_local
+            && let Some(raw_banner) = self.local.data.banner.as_deref()
+            && raw_banner.starts_with("file://")
+            && let Ok(url) = reqwest::Url::parse(raw_banner)
+            && let Ok(path) = url.to_file_path()
+            && path.is_file()
+        {
+            match std::fs::metadata(&path) {
+                Ok(meta) if meta.len() <= 8 * 1024 * 1024 => {
+                    let filename = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("banner.png")
+                        .to_owned();
+                    files.push(Upload {
+                        path,
+                        name: filename,
+                        description: Some("Gravecord shared banner".to_owned()),
+                        is_clip: false,
+                        clip: None,
+                    });
+                    clean.banner = None;
+                    banner_from_attachment = true;
+                }
+                Ok(_) => {
+                    self.local.status =
+                        "Local banner exceeds 8 MiB Discord upload limit; publishing without banner."
+                            .to_owned();
+                }
+                Err(_) => {}
+            }
+        }
+
+        let item = ShareItem {
+            user_id: owner,
+            label: Some(self.local_user_label(owner)),
+            editable: allow_others_to_edit(),
+            updated_at: now_unix_secs(),
+            cosmetics: clean,
+            banner_from_attachment,
+        };
+        let code = match encode_share(&[item]) {
+            Ok(c) => c,
+            Err(e) => {
+                self.local.status = e.to_owned();
+                cx.notify();
+                return;
+            }
+        };
+
+        self.local.sync.register(guild_id, channel_id, true);
+        self.local.sync.save(owner);
+
+        let prev_post = self
+            .local
+            .sync
+            .channels_for_guild(guild_id)
+            .iter()
+            .find(|c| c.channel_id == channel_id)
+            .and_then(|c| c.my_last_post_id);
+
+        if update_existing && let Some(prev_id) = prev_post {
+            if files.is_empty() {
+                let _ = self.requests.send(Request::Edit {
+                    channel: channel_id,
+                    message: prev_id,
+                    content: code,
+                });
+                self.show_success_toast("Updated your previous decoration post!".to_owned(), cx);
+                cx.notify();
+                return;
+            } else {
+                let _ = self.requests.send(Request::Delete {
+                    channel: channel_id,
+                    message: prev_id,
+                });
+            }
+        }
+
+        let had_attachment = !files.is_empty();
+        let _ = self.requests.send(Request::Send {
+            channel: channel_id,
+            content: code,
+            files,
+            reply: None,
+            context: None,
+        });
+        self.show_success_toast(
+            if had_attachment {
+                "Published decorations with banner attachment!".to_owned()
+            } else {
+                "Published decorations to sync channel!".to_owned()
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub(super) fn save_preset(&mut self, name: String, cx: &mut Context<Self>) {
+        let Some(owner) = self.local.owner else {
+            return;
+        };
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let id = format!("preset-{}", now_unix_ms());
+        self.local.qol.presets.push(CosmeticPreset {
+            id,
+            name: trimmed.to_owned(),
+            cosmetics: self.local.data.clone(),
+            updated_at: now_unix_secs(),
+        });
+        self.local.qol.save(owner);
+        self.show_success_toast(format!("Saved outfit \"{trimmed}\"!"), cx);
+        cx.notify();
+    }
+
+    pub(super) fn apply_preset(&mut self, preset_id: &str, cx: &mut Context<Self>) {
+        let Some(cosmetics) = self
+            .local
+            .qol
+            .presets
+            .iter()
+            .find(|p| p.id == preset_id)
+            .map(|p| p.cosmetics.clone())
+        else {
+            return;
+        };
+        self.save_local(cosmetics, cx);
+        if self.local.qol.auto_publish_presets
+            && let Some(gid) = self.guild
+            && let Some(cfg) = self.local.sync.channels_for_guild(gid).first().cloned()
+        {
+            self.publish_to_sync_channel(gid, cfg.channel_id, true, cx);
+        }
+    }
+
+    pub(super) fn delete_preset(&mut self, preset_id: &str, cx: &mut Context<Self>) {
+        let Some(owner) = self.local.owner else {
+            return;
+        };
+        self.local.qol.presets.retain(|p| p.id != preset_id);
+        self.local.qol.save(owner);
+        cx.notify();
+    }
+
+    pub(super) fn toggle_favorite_item(&mut self, kind: Kind, sku: Id, cx: &mut Context<Self>) {
+        let Some(owner) = self.local.owner else {
+            return;
+        };
+        self.local.qol.toggle_favorite(kind.item_kind(), sku);
+        self.local.qol.save(owner);
+        cx.notify();
+    }
+
+    pub(super) fn shuffle_local_tab(&mut self, kind: Kind, cx: &mut Context<Self>) {
+        let matching: Vec<Id> = self
+            .local
+            .catalog
+            .cards
+            .iter()
+            .filter(|c| c.kind == kind)
+            .map(|c| c.sku)
+            .collect();
+        if matching.is_empty() {
+            return;
+        }
+        let idx = (now_unix_ms() as usize) % matching.len();
+        self.local_equip(kind, matching[idx], cx);
+    }
+
+    pub(super) fn toggle_mute_shared_user(&mut self, uid: Id, cx: &mut Context<Self>) {
+        let Some(owner) = self.local.owner else {
+            return;
+        };
+        if let Some(entry) = self.local.shared.entries.get_mut(&uid) {
+            entry.muted = !entry.muted;
             self.local.shared.save(owner);
             self.hydrate_all_local(cx);
             super::regions::invalidate_all(cx);
@@ -819,11 +1545,7 @@ impl Root {
         }
     }
 
-    pub(super) fn scan_channel_shared_cosmetics_in(
-        &mut self,
-        channel: Id,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn scan_channel_shared_cosmetics_in(&mut self, channel: Id, cx: &mut Context<Self>) {
         if !auto_import_from_chat() {
             return;
         }
@@ -833,27 +1555,31 @@ impl Root {
         let Some(messages) = self.stores.messages.get(&channel) else {
             return;
         };
-        let candidates: Vec<(Id, Id, String, String)> = messages
+        let candidates: Vec<Message> = messages
             .iter()
             .filter(|m| m.content.contains(SHARE_PREFIX))
-            .map(|m| {
-                (
-                    m.id,
-                    m.author.id,
-                    m.author.display_name().to_owned(),
-                    m.content.clone(),
-                )
-            })
+            .cloned()
             .collect();
         let mut changed = false;
-        for (msg_id, author_id, author_name, content) in candidates {
-            let Some(payload) = parse_message_share(&content) else {
+        let guild_id = self.guild_of_channel(channel);
+        for message in candidates {
+            let Some(payload) = parse_message_share(&message.content) else {
                 continue;
             };
-            for item in payload.entries {
+            let att_banner = resolve_message_banner_attachment(&message);
+            let single_entry = payload.entries.len() == 1;
+            for mut item in payload.entries {
+                let has_att_banner = item.banner_from_attachment
+                    || (single_entry && item.cosmetics.banner.is_none() && att_banner.is_some());
+                if has_att_banner && let Some(ref url) = att_banner {
+                    item.cosmetics.banner = Some(url.clone());
+                }
                 let existing = self.local.shared.entries.get(&item.user_id);
-                if should_auto_import(owner, author_id, msg_id, &item, existing) {
-                    let label = item.label.or(Some(author_name.clone()));
+                if should_auto_import(owner, message.author.id, message.id, &item, existing) {
+                    let label = item
+                        .label
+                        .or_else(|| Some(message.author.display_name().to_owned()));
+                    let prev_muted = existing.is_some_and(|e| e.muted);
                     self.local.shared.entries.insert(
                         item.user_id,
                         SharedEntry {
@@ -862,7 +1588,12 @@ impl Root {
                             editable: item.editable,
                             cosmetics: item.cosmetics,
                             updated_at: item.updated_at,
-                            source_message_id: Some(msg_id),
+                            source_message_id: Some(message.id),
+                            source_guild_id: guild_id,
+                            source_channel_id: Some(channel),
+                            banner_source_channel_id: has_att_banner.then_some(channel),
+                            banner_source_message_id: has_att_banner.then_some(message.id),
+                            muted: prev_muted,
                         },
                     );
                     changed = true;
@@ -885,7 +1616,17 @@ impl Root {
         if !message.content.contains(SHARE_PREFIX) || !sharing_enabled() {
             return None;
         }
-        let payload = parse_message_share(&message.content)?;
+        let Some(mut payload) = parse_message_share(&message.content) else {
+            return None;
+        };
+        let att_banner = resolve_message_banner_attachment(message);
+        if payload.entries.len() == 1
+            && (payload.entries[0].banner_from_attachment
+                || payload.entries[0].cosmetics.banner.is_none())
+            && let Some(ref url) = att_banner
+        {
+            payload.entries[0].cosmetics.banner = Some(url.clone());
+        }
         let owner = self.local.owner?;
         let count = payload.entries.len();
         let single = (count == 1).then(|| &payload.entries[0]);
@@ -933,39 +1674,70 @@ impl Root {
         let msg_id = message.id;
         let payload_apply = payload.clone();
         let payload_edit = payload.clone();
-        let single_target = single.map(|item| (item.user_id, item.editable || item.user_id == owner));
+        let single_target =
+            single.map(|item| (item.user_id, item.editable || item.user_id == owner));
         let raw_token = crate::plugins::local_cosmetics::extract_share_token(&message.content)
             .unwrap_or_default()
             .to_owned();
 
-        let btn = |id: SharedString,
-                   label: &'static str,
-                   primary: bool,
-                   on_click: Box<dyn Fn(&mut Root, &mut Context<Root>) + 'static>| {
-            div()
-                .id(id)
-                .cursor_pointer()
-                .rounded(px(6.))
-                .px(px(10.))
-                .py(px(5.))
-                .bg(if primary {
-                    rgba(0x5865f2ff).into()
-                } else {
-                    color("--background-mod-normal")
-                })
-                .hover(|s| s.bg(rgba(0x5865f2cc)))
-                .text_size(px(12.))
-                .font_weight(FontWeight(600.))
-                .text_color(if primary {
-                    rgba(0xffffffff).into()
-                } else {
-                    color("--text-strong")
-                })
-                .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| on_click(this, cx)))
+        let btn =
+            |id: SharedString,
+             label: &'static str,
+             primary: bool,
+             on_click: Box<dyn Fn(&mut Root, &mut Context<Root>) + 'static>| {
+                div()
+                    .id(id)
+                    .cursor_pointer()
+                    .rounded(px(6.))
+                    .px(px(10.))
+                    .py(px(5.))
+                    .bg(if primary {
+                        rgba(0x5865f2ff).into()
+                    } else {
+                        color("--background-mod-normal")
+                    })
+                    .hover(|s| s.bg(rgba(0x5865f2cc)))
+                    .text_size(px(12.))
+                    .font_weight(FontWeight(600.))
+                    .text_color(if primary {
+                        rgba(0xffffffff).into()
+                    } else {
+                        color("--text-strong")
+                    })
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| on_click(this, cx)))
+            };
+
+        let is_auto_synced = self
+            .guild_of_channel(message.channel_id)
+            .is_some_and(|gid| self.local.sync.is_registered(gid, message.channel_id));
+        let single_uid = single.map(|item| item.user_id);
+        let banner_status =
+            single_uid.and_then(|uid| self.local.media_status.get(&(uid, "banner")));
+        let banner_thumb =
+            single_uid.and_then(|uid| self.local_media(uid, "banner").map(|(_, img)| img));
+        let status_pill: Option<(&'static str, u32)> = match banner_status {
+            Some(MediaHydration::Loading) => Some(("Downloading Banner…", 0x5865f244)),
+            Some(MediaHydration::Failed { .. }) => Some(("Banner Error", 0xda373c44)),
+            _ if already_applied && is_auto_synced => Some(("Auto-Synced", 0x24804644)),
+            _ if already_applied => Some(("Applied", 0x24804644)),
+            _ => None,
         };
+        let retry_uid = matches!(banner_status, Some(MediaHydration::Failed { .. }))
+            .then_some(single_uid)
+            .flatten();
 
         let mut actions = div().flex().flex_wrap().items_center().gap(px(6.));
+        if let Some(uid) = retry_uid {
+            actions = actions.child(btn(
+                SharedString::from(format!("lc-retry-{msg_id}")),
+                "Retry Banner",
+                false,
+                Box::new(move |this, cx| {
+                    this.retry_local_media(uid, "banner", cx);
+                }),
+            ));
+        }
         actions = actions.child(btn(
             SharedString::from(format!("lc-apply-{msg_id}")),
             if already_applied { "Applied" } else { "Apply" },
@@ -1025,11 +1797,41 @@ impl Root {
                         .gap(px(8.))
                         .child(
                             div()
-                                .text_size(px(13.))
-                                .font_weight(FontWeight(600.))
-                                .text_color(color("--text-strong"))
-                                .child(title),
-                        ),
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .min_w(px(0.))
+                                .when_some(banner_thumb, |d, img| {
+                                    d.child(
+                                        gpui::img(img)
+                                            .w(px(36.))
+                                            .h(px(16.))
+                                            .rounded(px(4.))
+                                            .object_fit(gpui::ObjectFit::Cover),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight(600.))
+                                        .text_color(color("--text-strong"))
+                                        .child(title),
+                                ),
+                        )
+                        .when_some(status_pill, |d, (label_txt, bg_hex)| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .px(px(6.))
+                                    .py(px(2.))
+                                    .rounded(px(4.))
+                                    .bg(rgba(bg_hex))
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight(600.))
+                                    .text_color(color("--text-strong"))
+                                    .child(label_txt),
+                            )
+                        }),
                 )
                 .child(
                     div()
@@ -1082,9 +1884,8 @@ mod tests {
         let mut at = 12usize;
         while at + 8 <= webp.len() {
             let tag = &webp[at..at + 4];
-            let len =
-                u32::from_le_bytes([webp[at + 4], webp[at + 5], webp[at + 6], webp[at + 7]])
-                    as usize;
+            let len = u32::from_le_bytes([webp[at + 4], webp[at + 5], webp[at + 6], webp[at + 7]])
+                as usize;
             let padded = len + (len & 1);
             let total = 8 + padded;
             if (tag == b"VP8L" || tag == b"VP8 ") && at + total <= webp.len() {
@@ -1166,6 +1967,7 @@ mod tests {
             label: Some("Sender".into()),
             editable: false,
             updated_at: 1_750_000_000,
+            banner_from_attachment: false,
             cosmetics: UserCosmetics {
                 banner: Some(banner_url.clone()),
                 ..UserCosmetics::default()
@@ -1189,9 +1991,15 @@ mod tests {
             crate::ui::gif_tiles::decoded_frame_count_for_test(&gif_image),
             Some(2)
         );
-        let gif_playback =
-            crate::ui::profile_art::local_banner_playback(&key, gif_image.bytes(), 300., 105., 1., false)
-                .expect("shared animated GIF banner must resolve to loop playback");
+        let gif_playback = crate::ui::profile_art::local_banner_playback(
+            &key,
+            gif_image.bytes(),
+            300.,
+            105.,
+            1.,
+            false,
+        )
+        .expect("shared animated GIF banner must resolve to loop playback");
         assert_eq!(gif_playback.1, (300, 105));
         assert!(gif_playback.0.starts_with("local-banner-loop:"));
         assert!(
@@ -1229,14 +2037,13 @@ mod tests {
             );
         }
 
-        let apng_bytes = include_bytes!("../../../tests/fixtures/profile_effect_layer.png").to_vec();
+        let apng_bytes =
+            include_bytes!("../../../tests/fixtures/profile_effect_layer.png").to_vec();
         assert!(assets::validate(&apng_bytes));
         assert!(assets::animated(&apng_bytes));
         let apng_image = image_from_hydrated_bytes(&key, apng_bytes);
         assert!(crate::ui::gif_tiles::animated(apng_image.bytes()));
-        assert!(
-            crate::ui::gif_tiles::decoded_frame_count_for_test(&apng_image).unwrap_or(0) > 1
-        );
+        assert!(crate::ui::gif_tiles::decoded_frame_count_for_test(&apng_image).unwrap_or(0) > 1);
         assert!(
             crate::ui::profile_art::local_banner_playback(
                 &key,
@@ -1249,7 +2056,11 @@ mod tests {
             .is_some()
         );
 
-        for static_bytes in [static_png_bytes(), static_jpeg_bytes(), static_webp_bytes(44)] {
+        for static_bytes in [
+            static_png_bytes(),
+            static_jpeg_bytes(),
+            static_webp_bytes(44),
+        ] {
             assert!(assets::validate(&static_bytes));
             assert!(!assets::animated(&static_bytes));
             let static_image = image_from_hydrated_bytes(&key, static_bytes);

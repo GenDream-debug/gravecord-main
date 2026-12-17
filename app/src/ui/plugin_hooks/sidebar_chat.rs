@@ -484,7 +484,9 @@ impl Root {
                         .h_full()
                         .cursor(gpui::CursorStyle::ResizeLeftRight)
                         .when(dragging, |s| s.bg(color("--background-mod-strong")))
-                        .when(!dragging, |s| s.hover(|s| s.bg(color("--background-mod-strong"))))
+                        .when(!dragging, |s| {
+                            s.hover(|s| s.bg(color("--background-mod-strong")))
+                        })
                         .on_mouse_down(
                             gpui::MouseButton::Left,
                             cx.listener(move |_, event: &gpui::MouseDownEvent, _, cx| {

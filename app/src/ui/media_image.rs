@@ -1761,7 +1761,10 @@ mod tests {
         let external = "https://gif.fxtwitter.com/tweet_video/HVwdgUnXQAA-ACH.webp";
         assert_eq!(image_url(external, false, 400, 342), external);
         assert_eq!(image_url(external, true, 400, 342), external);
-        assert_eq!(scaled_image_url_at(external, false, 400, 342, 2.0), external);
+        assert_eq!(
+            scaled_image_url_at(external, false, 400, 342, 2.0),
+            external
+        );
 
         let external_with_query = "https://example.com/pic.webp?token=123";
         assert_eq!(

@@ -92,10 +92,9 @@ impl Destination {
             Self::GroupDm(id) | Self::TextChannel { id, .. } | Self::VoiceChannel { id, .. } => {
                 Some(id)
             }
-            Self::User(_)
-            | Self::Guild(_)
-            | Self::GameProfile(_)
-            | Self::InAppNavigation(_) => None,
+            Self::User(_) | Self::Guild(_) | Self::GameProfile(_) | Self::InAppNavigation(_) => {
+                None
+            }
         }
     }
 }
@@ -586,7 +585,9 @@ fn destination_for_channel_id(stores: &Stores, channel_id: Id) -> Option<(Destin
             }
         }
         if let Some(thread) = guild.threads.iter().find(|thread| {
-            thread.id == channel_id && !thread.archived && can_view_guild_thread(stores, guild, thread)
+            thread.id == channel_id
+                && !thread.archived
+                && can_view_guild_thread(stores, guild, thread)
         }) {
             return Some((
                 Destination::TextChannel {

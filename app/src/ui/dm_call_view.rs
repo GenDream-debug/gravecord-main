@@ -304,7 +304,8 @@ impl Root {
         // A height the bottom edge was dragged to replaces the first two, between 230px and the column less 200px
         // (module 540462: `minHeight: 230`, `maxHeight: height - 200`).
         let column = self.call_column_height(window, cx);
-        let column_changed = self.dmc.last_column > 0. && (column - self.dmc.last_column).abs() > 0.5;
+        let column_changed =
+            self.dmc.last_column > 0. && (column - self.dmc.last_column).abs() > 0.5;
         self.dmc.last_column = column;
         if !self.dmc.resized_read {
             self.dmc.resized_read = true;

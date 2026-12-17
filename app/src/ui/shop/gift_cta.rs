@@ -179,10 +179,8 @@ impl Root {
                                 .child(dc_intl::t("ajHoOr"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.close_shop_gift_cta();
-                                    let resolved = app_id
-                                        .clone()
-                                        .filter(|id| !id.is_empty())
-                                        .or_else(|| {
+                                    let resolved =
+                                        app_id.clone().filter(|id| !id.is_empty()).or_else(|| {
                                             crate::ui::profile_editor::widgets::known_game_entries()
                                                 .into_iter()
                                                 .find_map(|(id, name)| {

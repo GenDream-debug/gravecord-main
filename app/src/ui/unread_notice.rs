@@ -192,14 +192,9 @@ impl Root {
             .filter(|(_, tag)| tag.is_some())
             .map(|(text, _)| text.as_str())
             .collect();
-        let text = self.text_with_link(
-            "unread-notice-text",
-            &before,
-            &link,
-            "",
-            cx,
-            |this, cx| this.follow_link(LEARN_MORE, "Learn More", cx),
-        );
+        let text = self.text_with_link("unread-notice-text", &before, &link, "", cx, |this, cx| {
+            this.follow_link(LEARN_MORE, "Learn More", cx)
+        });
         // `sm` Button: 30px inside a 1px border, 3px by 11px, the 16px icon 4px before the label.
         let undo = div()
             .id("unread-notice-undo")

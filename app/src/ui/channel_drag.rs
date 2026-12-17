@@ -598,10 +598,15 @@ impl Root {
                     label: channel.name.clone().into(),
                 };
                 return div()
-                    .id(SharedString::from(format!("channel-dragify-{}", channel.id)))
+                    .id(SharedString::from(format!(
+                        "channel-dragify-{}",
+                        channel.id
+                    )))
                     .relative()
                     .flex_none()
-                    .on_drag(drag, |drag, _, _, cx| cx.new(|_| Ghost { drag: drag.clone() }))
+                    .on_drag(drag, |drag, _, _, cx| {
+                        cx.new(|_| Ghost { drag: drag.clone() })
+                    })
                     .child(row)
                     .into_any_element();
             }

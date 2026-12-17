@@ -91,7 +91,11 @@ fn write_hashes_file(path: &Path, hashes: &Hashes, seq: u64) -> std::io::Result<
     Ok(hashes.len())
 }
 
-fn file_contains(file: &mut std::fs::File, count: usize, needle: &[u8; 16]) -> std::io::Result<bool> {
+fn file_contains(
+    file: &mut std::fs::File,
+    count: usize,
+    needle: &[u8; 16],
+) -> std::io::Result<bool> {
     let mut lo = 0usize;
     let mut hi = count;
     let mut slot = [0u8; 16];
@@ -705,10 +709,8 @@ mod tests {
             "zeta-scam.test",
         ];
         let hashes = list(&domains);
-        let dir = std::env::temp_dir().join(format!(
-            "gravecord-bad-domains-test-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("gravecord-bad-domains-test-{}", std::process::id()));
         let path = dir.join("bad-domains.bin");
         let count = write_hashes_file(&path, &hashes, 1).expect("writes disk table");
         assert_eq!(count, domains.len());

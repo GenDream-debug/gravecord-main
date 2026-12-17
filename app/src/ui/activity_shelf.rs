@@ -608,9 +608,9 @@ impl Root {
                         .into_any_element(),
                 );
             }
-            Shelf::Failed => sections.push(Self::shelf_empty(dc_intl::tr(
-                "Failed to fetch activities",
-            ))),
+            Shelf::Failed => {
+                sections.push(Self::shelf_empty(dc_intl::tr("Failed to fetch activities")))
+            }
             Shelf::Cards(cards) => {
                 if searching {
                     let found = search_cards(cards, &recents, &shelf.query);
@@ -658,9 +658,7 @@ impl Root {
                         );
                     }
                     if cards.is_empty() {
-                        sections.push(Self::shelf_empty(dc_intl::tr(
-                            "Failed to fetch activities",
-                        )));
+                        sections.push(Self::shelf_empty(dc_intl::tr("Failed to fetch activities")));
                     } else {
                         sections.push(Self::shelf_header(dc_intl::tr("Activities")));
                         sections.push(self.shelf_grid(cards, "shelf-card", cx));
@@ -898,11 +896,10 @@ impl Root {
                     let app_id = card.app_id.clone();
                     let is_running = running_app.as_deref() == Some(app_id.as_str());
                     let group = SharedString::from(format!("mini-act-card-{app_id}"));
-                    let cover = card.banner.as_ref().and_then(|_| {
-                        self.images
-                            .get(&format!("shelf-banner:{app_id}"))
-                            .cloned()
-                    });
+                    let cover = card
+                        .banner
+                        .as_ref()
+                        .and_then(|_| self.images.get(&format!("shelf-banner:{app_id}")).cloned());
                     div()
                         .id(SharedString::from(format!("mini-shelf-card-{app_id}")))
                         .group(group.clone())

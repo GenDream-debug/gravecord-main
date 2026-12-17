@@ -165,11 +165,17 @@ impl Root {
                 let _ = root.update(cx, |root, _| root.request_channel_info(guild_id));
             });
         }
-        let status = self.stores.channel_status.get_channel_status(guild_id, target);
+        let status = self
+            .stores
+            .channel_status
+            .get_channel_status(guild_id, target);
         let joined = self.in_voice_channel(target);
-        let can_set = joined && self.my_permission(
-            guild_id, Some(channel), dc_state::permissions::SET_VOICE_CHANNEL_STATUS,
-        );
+        let can_set = joined
+            && self.my_permission(
+                guild_id,
+                Some(channel),
+                dc_state::permissions::SET_VOICE_CHANNEL_STATUS,
+            );
         let stage = channel.kind == ChannelKind::Other(13);
         let names = div()
             .flex_1()

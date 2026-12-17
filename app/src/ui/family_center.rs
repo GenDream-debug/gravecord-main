@@ -475,7 +475,9 @@ pub(crate) fn encode_spending_cap_settings_proto(cap: Option<(u64, &str)>) -> St
 }
 
 /// Unwraps a `Request::Rest` wrapper (`{"ok", "status", "body"}`) or raw API JSON into `(ok, code, message)`.
-pub(crate) fn unwrap_fc_rest_response(body: &serde_json::Value) -> (bool, Option<u64>, Option<&str>) {
+pub(crate) fn unwrap_fc_rest_response(
+    body: &serde_json::Value,
+) -> (bool, Option<u64>, Option<&str>) {
     if let Some(ok_val) = body.get("ok").and_then(serde_json::Value::as_bool) {
         let inner = &body["body"];
         (ok_val, inner["code"].as_u64(), inner["message"].as_str())
@@ -3859,8 +3861,8 @@ mod tests {
         assert_eq!(
             decoded,
             vec![
-                0xAA, 0x01, 0x0C, 0x1A, 0x0A, 0x0A, 0x08, 0x08, 0xF6, 0x13, 0x12, 0x03, b'u',
-                b's', b'd',
+                0xAA, 0x01, 0x0C, 0x1A, 0x0A, 0x0A, 0x08, 0x08, 0xF6, 0x13, 0x12, 0x03, b'u', b's',
+                b'd',
             ]
         );
 

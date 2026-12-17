@@ -466,9 +466,8 @@ impl Root {
                 .find(|entry| entry.kind == 1 && entry.id == uid)
                 .cloned()
         });
-        let is_admin = guild_id_resolved.is_some_and(|gid| {
-            self.my_permission(gid, None, permissions::ADMINISTRATOR)
-        });
+        let is_admin = guild_id_resolved
+            .is_some_and(|gid| self.my_permission(gid, None, permissions::ADMINISTRATOR));
         let card = |child: AnyElement| {
             div()
                 .p(px(16.))
@@ -511,7 +510,12 @@ impl Root {
                             .text_color(color("--text-default"))
                             .child(icon("permissions_unsynced", 20., "--status-warning"))
                             .child("Permissions not synced with category:")
-                            .child(div().flex_1().font_weight(FontWeight(600.)).child(parent.name.clone()))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .font_weight(FontWeight(600.))
+                                    .child(parent.name.clone()),
+                            )
                             .child(
                                 div()
                                     .id("channel-permissions-sync")
@@ -553,7 +557,11 @@ impl Root {
                             .text_color(color("--text-default"))
                             .child(icon("permissions_synced", 20., "--status-warning"))
                             .child("Permissions synced with category:")
-                            .child(div().font_weight(FontWeight(600.)).child(parent.name.clone()))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight(600.))
+                                    .child(parent.name.clone()),
+                            )
                             .into_any_element(),
                     )
                     .mb(px(16.)),
@@ -671,23 +679,23 @@ impl Root {
                             .child(
                                 div()
                                     .id("channel-settings-add-members-roles")
-                                .mt(px(4.))
-                                .self_start()
-                                .cursor_pointer()
-                                .px(px(14.))
-                                .h(px(32.))
-                                .rounded(px(6.))
-                                .bg(color("--control-primary-background-default"))
-                                .flex()
-                                .items_center()
-                                .text_size(px(13.))
-                                .font_weight(FontWeight(600.))
-                                .text_color(color("--white"))
-                                .child(dc_intl::t("dMJ3Y6"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.open_grant_channel_access(guild_id, id, false, cx);
-                                })),
-                        )
+                                    .mt(px(4.))
+                                    .self_start()
+                                    .cursor_pointer()
+                                    .px(px(14.))
+                                    .h(px(32.))
+                                    .rounded(px(6.))
+                                    .bg(color("--control-primary-background-default"))
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight(600.))
+                                    .text_color(color("--white"))
+                                    .child(dc_intl::t("dMJ3Y6"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_grant_channel_access(guild_id, id, false, cx);
+                                    })),
+                            )
                     })
                     .into_any_element(),
             ))
@@ -1909,21 +1917,24 @@ impl Root {
             editor.set_placeholder("Role/Member".to_owned());
             editor
         });
-        let events = cx.subscribe(&field, |this, editor, event: &crate::editor::EditorEvent, cx| {
-            match event {
-                crate::editor::EditorEvent::Edited => {
-                    add_target_scroll(editor.entity_id())
-                        .set_offset(gpui::point(px(0.), px(0.)));
-                }
-                crate::editor::EditorEvent::Cancel => {
-                    if let Some(settings) = this.channel_settings.as_mut() {
-                        settings.add_target = None;
+        let events = cx.subscribe(
+            &field,
+            |this, editor, event: &crate::editor::EditorEvent, cx| {
+                match event {
+                    crate::editor::EditorEvent::Edited => {
+                        add_target_scroll(editor.entity_id())
+                            .set_offset(gpui::point(px(0.), px(0.)));
                     }
+                    crate::editor::EditorEvent::Cancel => {
+                        if let Some(settings) = this.channel_settings.as_mut() {
+                            settings.add_target = None;
+                        }
+                    }
+                    crate::editor::EditorEvent::Submit(_) => {}
                 }
-                crate::editor::EditorEvent::Submit(_) => {}
-            }
-            cx.notify();
-        });
+                cx.notify();
+            },
+        );
         let handle = gpui::Focusable::focus_handle(field.read(cx), cx);
         window.focus(&handle, cx);
         if let Some(settings) = self.channel_settings.as_mut() {
@@ -2010,52 +2021,47 @@ impl Root {
             row_count,
         );
         let scroll = add_target_scroll(field.entity_id());
-        let rows = candidates.into_iter().map(|(id, kind, name, user)| {
-            let picture = user
-                .as_ref()
-                .and_then(|user| self.images.get(&avatar_source(user).0).cloned());
-            div()
-                .id(SharedString::from(format!("permissions-add-{id}")))
-                .flex_none()
-                .h(px(ADD_TARGET_ROW_H))
-                .rounded(px(4.))
-                .pl(px(8.))
-                .pr(px(8.))
-                .cursor_pointer()
-                .hover(|style| style.bg(color("--interactive-background-hover")))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .when(user.is_some(), |this| {
-                    this.child(
+        let rows =
+            candidates.into_iter().map(|(id, kind, name, user)| {
+                let picture = user
+                    .as_ref()
+                    .and_then(|user| self.images.get(&avatar_source(user).0).cloned());
+                div()
+                    .id(SharedString::from(format!("permissions-add-{id}")))
+                    .flex_none()
+                    .h(px(ADD_TARGET_ROW_H))
+                    .rounded(px(4.))
+                    .pl(px(8.))
+                    .pr(px(8.))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(color("--interactive-background-hover")))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .when(user.is_some(), |this| {
+                        this.child(div().size(px(32.)).flex_none().rounded_full().children(
+                            picture.map(|picture| img(picture).size(px(32.)).rounded_full()),
+                        ))
+                        .child(div().w(px(16.)).flex_none())
+                    })
+                    .child(
                         div()
-                            .size(px(32.))
-                            .flex_none()
-                            .rounded_full()
-                            .children(
-                                picture.map(|picture| img(picture).size(px(32.)).rounded_full()),
-                            ),
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(16.))
+                            .line_height(px(20.))
+                            .text_color(color("--text-default"))
+                            .child(name),
                     )
-                    .child(div().w(px(16.)).flex_none())
-                })
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(16.))
-                        .line_height(px(20.))
-                        .text_color(color("--text-default"))
-                        .child(name),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(settings) = this.channel_settings.as_mut() {
-                        settings.perm_edits.insert(id, (0, 0, kind));
-                        settings.perm_target = Some(id);
-                        settings.add_target = None;
-                    }
-                    cx.notify();
-                }))
-        });
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(settings) = this.channel_settings.as_mut() {
+                            settings.perm_edits.insert(id, (0, 0, kind));
+                            settings.perm_target = Some(id);
+                            settings.add_target = None;
+                        }
+                        cx.notify();
+                    }))
+            });
         let card = div()
             .parity("permissions-add")
             .id("permissions-add-popout")
@@ -2234,12 +2240,8 @@ mod tests {
             (1, VIEW_CHANNEL)
         );
         // Vocal channels include CONNECT alongside VIEW_CHANNEL.
-        let (allow, deny) = private_channel_overwrites(
-            VIEW_CHANNEL | permissions::CONNECT,
-            0,
-            true,
-            true,
-        );
+        let (allow, deny) =
+            private_channel_overwrites(VIEW_CHANNEL | permissions::CONNECT, 0, true, true);
         assert_eq!(allow, 0);
         assert_eq!(deny, VIEW_CHANNEL | permissions::CONNECT);
         // Turning private OFF clears both from deny.
@@ -2254,7 +2256,10 @@ mod tests {
         // 1-row golden capture position (`add-permission-target-darker-cozy`): stays below at anchor.bottom + 14.
         let (left, top, popout_h, list_h, scrollable) =
             add_target_layout([596., 424., 16., 16.], [1280., 720.], 1);
-        assert_eq!((left, top, popout_h, list_h, scrollable), (413., 454., 136., 40., false));
+        assert_eq!(
+            (left, top, popout_h, list_h, scrollable),
+            (413., 454., 136., 40., false)
+        );
 
         // 10 rows at 1280x720: flips above `+`, caps at 7 visible rows (280px), and enables auto scrollbar.
         let (left, top, popout_h, list_h, scrollable) =
@@ -2269,7 +2274,10 @@ mod tests {
         // Near top with 10 rows: fits below at 7 visible rows with scroll.
         let (_, top, popout_h, list_h, scrollable) =
             add_target_layout([596., 100., 16., 16.], [1280., 720.], 10);
-        assert_eq!((top, popout_h, list_h, scrollable), (130., 376., 280., true));
+        assert_eq!(
+            (top, popout_h, list_h, scrollable),
+            (130., 376., 280., true)
+        );
 
         // Tight viewport where even 6 rows don't fit unclipped: clamps list height and turns scroll on.
         let (_, top, popout_h, list_h, scrollable) =

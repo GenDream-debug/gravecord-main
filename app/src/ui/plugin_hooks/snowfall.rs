@@ -6,8 +6,8 @@ use crate::plugins::snowfall::{SnowField, SnowType};
 use crate::plugins::{self, State};
 use gpui::{
     AnyElement, AppContext as _, Background, BorderStyle, Bounds, Context, Corners, Edges, Entity,
-    Hsla, IntoElement, ParentElement, Render, SharedString, Styled, TextAlign, Window, canvas,
-    div, point, px, quad, rgba, size,
+    Hsla, IntoElement, ParentElement, Render, SharedString, Styled, TextAlign, Window, canvas, div,
+    point, px, quad, rgba, size,
 };
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
@@ -79,7 +79,8 @@ fn read_cached() -> Option<Cfg> {
         {
             return cfg;
         }
-        let next = plugins::with(|state| (state.master && state.enabled(ID)).then(|| read_values(state)));
+        let next =
+            plugins::with(|state| (state.master && state.enabled(ID)).then(|| read_values(state)));
         *guard = Some((rev, next));
         next
     });

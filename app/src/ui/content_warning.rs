@@ -468,7 +468,7 @@ mod tests {
     fn detects_discord_auth_token_shape() {
         let fake = format!("{}.{}.{}", "a".repeat(24), "b".repeat(6), "c".repeat(27));
         assert_eq!(
-            detect_content_warning(fake, 5, false, false),
+            detect_content_warning(&fake, 5, false, false),
             Some(ContentWarningKind::AuthToken)
         );
         assert_eq!(

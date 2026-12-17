@@ -1002,7 +1002,11 @@ mod tests {
         let mut fresh = crate::plugins::State::default();
         let mut fresh_errors = HashMap::new();
         let untouched = vec![("appName", Check::Required(128), String::new())];
-        assert!(!sync_dirty_fields(&untouched, &mut fresh, &mut fresh_errors));
+        assert!(!sync_dirty_fields(
+            &untouched,
+            &mut fresh,
+            &mut fresh_errors
+        ));
         assert!(fresh_errors.is_empty());
 
         // Invalid edited appID records an error without overwriting stored value.

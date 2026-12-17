@@ -1150,8 +1150,7 @@ impl Root {
                 })
             })
             .flatten();
-        let thumbnail_obscured =
-            first_att.is_some_and(|a| attachment_obscured(a, channel.nsfw));
+        let thumbnail_obscured = first_att.is_some_and(|a| attachment_obscured(a, channel.nsfw));
         let thumbnail_video = first_att.is_some_and(|a| {
             a.content_type
                 .as_deref()
@@ -1692,8 +1691,7 @@ impl Root {
                 })
             })
             .flatten();
-        let thumbnail_obscured =
-            first_att.is_some_and(|a| attachment_obscured(a, channel.nsfw));
+        let thumbnail_obscured = first_att.is_some_and(|a| attachment_obscured(a, channel.nsfw));
         let thumbnail_video = first_att.is_some_and(|a| {
             a.content_type
                 .as_deref()
@@ -2109,15 +2107,17 @@ impl Root {
                     .child(self.anchor_probe("forum-post-notifications")),
                     cx,
                 )
-                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                    this.tip = None;
-                    this.toggle_thread_notify_menu(
-                        id,
-                        "forum-post-notifications",
-                        event.modifiers().shift,
-                        cx,
-                    );
-                }))
+                .on_click(cx.listener(
+                    move |this, event: &gpui::ClickEvent, _, cx| {
+                        this.tip = None;
+                        this.toggle_thread_notify_menu(
+                            id,
+                            "forum-post-notifications",
+                            event.modifiers().shift,
+                            cx,
+                        );
+                    },
+                ))
             }))
             .child(
                 button("forum-post-more", "more_horizontal").on_click(cx.listener(
@@ -2375,8 +2375,7 @@ impl Root {
             locked: false,
             ..self.channel_icon_facts(channel, false)
         };
-        let bell_active =
-            self.notify_open && self.notify_anchor == Some("forum-col-notifications");
+        let bell_active = self.notify_open && self.notify_anchor == Some("forum-col-notifications");
         div()
             .flex_none()
             .h(px(49.))
@@ -2426,23 +2425,25 @@ impl Root {
                             cx,
                         )
                         .cursor_pointer()
-                        .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
-                            this.tip = None;
-                            if event.modifiers().shift {
-                                this.toggle_channel_mute_now();
-                            } else if this.notify_open
-                                && this.notify_anchor != Some("forum-col-notifications")
-                            {
-                                this.notify_anchor = Some("forum-col-notifications");
-                                this.notify_submenu = None;
-                            } else {
-                                this.notify_open = !this.notify_open;
-                                this.notify_anchor =
-                                    this.notify_open.then_some("forum-col-notifications");
-                                this.notify_submenu = None;
-                            }
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(
+                            |this, event: &gpui::ClickEvent, _, cx| {
+                                this.tip = None;
+                                if event.modifiers().shift {
+                                    this.toggle_channel_mute_now();
+                                } else if this.notify_open
+                                    && this.notify_anchor != Some("forum-col-notifications")
+                                {
+                                    this.notify_anchor = Some("forum-col-notifications");
+                                    this.notify_submenu = None;
+                                } else {
+                                    this.notify_open = !this.notify_open;
+                                    this.notify_anchor =
+                                        this.notify_open.then_some("forum-col-notifications");
+                                    this.notify_submenu = None;
+                                }
+                                cx.notify();
+                            },
+                        )),
                     )
                     .child(
                         self.with_tip(

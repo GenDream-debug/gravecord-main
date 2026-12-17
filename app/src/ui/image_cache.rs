@@ -366,6 +366,7 @@ pub(super) fn sweep(cx: &mut App) -> bool {
         let more = cache.has_unprotected()
             || (background && cache.partial_merges > 0)
             || (releases_pixels() && cache.values().any(|(_, render)| holds_pixels(render)));
+        super::perf::set_image_cache_bytes(cache.used() as u64);
         (dropped, more, reconcile, released)
     });
     drop_pictures(dropped, cx);
@@ -1183,8 +1184,10 @@ mod tests {
 
     #[test]
     fn stale_painted_entry_never_overwrites_full_bytes_or_refilled_pixels() {
-        let full_image =
-            std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![1, 2, 3]));
+        let full_image = std::sync::Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            vec![1, 2, 3],
+        ));
         let thin_image = std::sync::Arc::new(gpui::Image {
             format: gpui::ImageFormat::Png,
             bytes: Vec::new(),
@@ -1209,7 +1212,12 @@ mod tests {
             now + Duration::from_secs(1),
             merge_painted_image,
         );
-        let (kept_image, kept_render) = cache.entries.get(&full_image.id).expect("kept").value.clone();
+        let (kept_image, kept_render) = cache
+            .entries
+            .get(&full_image.id)
+            .expect("kept")
+            .value
+            .clone();
         assert_eq!(kept_image.bytes(), &[1, 2, 3]);
         assert!(kept_render.has_pixels());
         assert_eq!(kept_render.id, full_render.id);

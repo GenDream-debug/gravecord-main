@@ -435,7 +435,10 @@ impl GameCapture {
         let video_keyframe = last_keyframe.clone();
         let on_video = move |frame: dc_media::EncodedFrame| {
             if frame.keyframe && video_tap.recording() {
-                video_keyframe.store(encode_keyframe_ms(origin, Instant::now()), Ordering::Release);
+                video_keyframe.store(
+                    encode_keyframe_ms(origin, Instant::now()),
+                    Ordering::Release,
+                );
             }
             video_tap.push_video(&frame);
         };
@@ -812,7 +815,10 @@ mod tests {
         assert_eq!(since_keyframe(origin, 0, origin + s(5)), None);
         let raw_at_origin = encode_keyframe_ms(origin, origin);
         assert_eq!(raw_at_origin, 1);
-        assert_eq!(since_keyframe(origin, raw_at_origin, origin + s(2)), Some(s(2)));
+        assert_eq!(
+            since_keyframe(origin, raw_at_origin, origin + s(2)),
+            Some(s(2))
+        );
         let raw_later = encode_keyframe_ms(origin, origin + ms(1250));
         assert_eq!(
             since_keyframe(origin, raw_later, origin + ms(3250)),
@@ -902,7 +908,10 @@ mod tests {
         let mut debounce = GameChangeDebounce::default();
 
         // Start a pending switch at t0.
-        assert_eq!(debounce.resolve(Some(&g), false, Some(&other), t0), Some(&g));
+        assert_eq!(
+            debounce.resolve(Some(&g), false, Some(&other), t0),
+            Some(&g)
+        );
 
         // Capture ended (`ended.is_some()`): passes `other` through immediately and stops with ended reason.
         let eff = debounce.resolve(Some(&g), true, Some(&other), t0 + ms(100));
@@ -912,7 +921,10 @@ mod tests {
         assert_eq!(plan(&s).stop.as_deref(), Some("window closed"));
 
         // Visible game becomes `None`: stops immediately.
-        assert_eq!(debounce.resolve(Some(&g), false, Some(&other), t0), Some(&g));
+        assert_eq!(
+            debounce.resolve(Some(&g), false, Some(&other), t0),
+            Some(&g)
+        );
         let none_eff = debounce.resolve(Some(&g), false, None, t0 + ms(100));
         assert_eq!(none_eff, None);
         let mut s = base(&g);

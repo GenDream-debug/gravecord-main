@@ -279,7 +279,10 @@ mod tests {
         assert_eq!(connect_start_sound(true, ROOM), None);
         assert_eq!(connected_sound(true, ROOM), Some("user_join"));
         assert_eq!(disconnect_sound(ROOM), Some("disconnect"));
-        let afk = Room { is_afk: true, ..ROOM };
+        let afk = Room {
+            is_afk: true,
+            ..ROOM
+        };
         assert_eq!(connect_start_sound(false, afk), Some("user_join"));
         assert_eq!(connected_sound(true, afk), Some("user_join"));
         assert_eq!(disconnect_sound(afk), Some("disconnect"));

@@ -1026,7 +1026,10 @@ mod token_tests {
         let tokens = [span(0..3, true)];
         let filter = TokenBox::of(&tokens, 0);
         assert_eq!((filter.border_left, filter.border_right), (px(1.), px(1.)));
-        assert_eq!((filter.padding_left, filter.padding_right), (px(4.), px(4.)));
+        assert_eq!(
+            (filter.padding_left, filter.padding_right),
+            (px(4.), px(4.))
+        );
         assert_eq!(filter.radii.bottom_right, px(0.));
     }
 

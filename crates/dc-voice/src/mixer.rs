@@ -808,7 +808,10 @@ mod tests {
         for _ in 0..8 {
             let (play_active, clips_active) = mixer.mix_10ms_with_clips(&mut out, Some(&mut clips));
             saw_playback |= play_active;
-            assert!(!clips_active, "unconsented voices must stay out of clip mix");
+            assert!(
+                !clips_active,
+                "unconsented voices must stay out of clip mix"
+            );
             assert!(clips.iter().all(|&s| s == 0.0));
         }
         assert!(saw_playback);

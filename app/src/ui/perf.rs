@@ -1,241 +1,572 @@
-//! Capture-only: the perf harness steps that need the main view's private state. `perf caches` prints how much each
-//! cache of the app holds, and `go <place>` opens the places the rail and the sidebars open.
+//! Centralized GPU, animation frame-pacing, and texture budget settings + lightweight Perf HUD telemetry.
+use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
-use super::{Root, discover, name_styles};
-use gpui::Context;
+const STORAGE_KEY: &str = "ui.performance";
 
-impl Root {
-    /// One line of `name=items/bytes` fields, one per cache the app keeps. The bytes are what the cache holds in
-    /// memory (decoded pixels where it keeps them, encoded files where it keeps those).
-    pub(crate) fn perf_caches(&self) -> String {
-        let mut fields: Vec<(&str, crate::perf::Size)> = Vec::new();
-        let mut images = crate::perf::Size::default();
-        for image in self.images.values() {
-            images.add(1, image.bytes.len());
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AnimationFpsCap {
+    Fps30 = 0,
+    #[default]
+    Fps60 = 1,
+    Native = 2,
+}
+
+impl AnimationFpsCap {
+    fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::Fps30,
+            2 => Self::Native,
+            _ => Self::Fps60,
         }
-        fields.push(("images_encoded", images));
-        // What gpui keeps once the pictures were drawn: width x height x 4 per picture, from the file headers.
-        let mut decoded = crate::perf::Size::default();
-        let mut shop = crate::perf::Size::default();
-        let mut large = crate::perf::Size::default();
-        let mut widest = 0;
-        let mut largest: Vec<(usize, String)> = Vec::new();
-        for (key, image) in &self.images {
-            let dimensions = image::ImageReader::new(std::io::Cursor::new(&image.bytes))
-                .with_guessed_format()
-                .ok()
-                .and_then(|reader| reader.into_dimensions().ok());
-            if let Some((width, height)) = dimensions {
-                let bytes = width as usize * height as usize * 4;
-                decoded.add(1, bytes);
-                if key.starts_with("shop:") {
-                    shop.add(1, bytes);
-                }
-                if bytes >= 1024 * 1024 {
-                    large.add(1, bytes);
-                    widest = widest.max(width.max(height));
-                    largest.push((bytes, format!("{key}@{width}x{height}")));
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UnfocusedPolicy {
+    #[default]
+    ReduceFps15 = 0,
+    Pause = 1,
+    Full = 2,
+}
+
+impl UnfocusedPolicy {
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Pause,
+            2 => Self::Full,
+            _ => Self::ReduceFps15,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TextureBudget {
+    #[default]
+    Balanced = 0,
+    LowVram = 1,
+}
+
+impl TextureBudget {
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::LowVram,
+            _ => Self::Balanced,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PerfSettings {
+    pub fps_cap: AnimationFpsCap,
+    pub unfocused: UnfocusedPolicy,
+    pub budget: TextureBudget,
+    pub perf_hud: bool,
+}
+
+static FPS_CAP: AtomicU8 = AtomicU8::new(AnimationFpsCap::Fps60 as u8);
+static UNFOCUSED: AtomicU8 = AtomicU8::new(UnfocusedPolicy::ReduceFps15 as u8);
+static BUDGET: AtomicU8 = AtomicU8::new(TextureBudget::Balanced as u8);
+static PERF_HUD: AtomicBool = AtomicBool::new(false);
+
+static PAINT_FPS: AtomicU32 = AtomicU32::new(0);
+static PAINT_COUNT: AtomicU32 = AtomicU32::new(0);
+static GIF_TILES_ACTIVE: AtomicU32 = AtomicU32::new(0);
+static GIF_TILES_BYTES: AtomicU64 = AtomicU64::new(0);
+static NAMEPLATES_ACTIVE: AtomicU32 = AtomicU32::new(0);
+static NAMEPLATES_BYTES: AtomicU64 = AtomicU64::new(0);
+static IMAGE_CACHE_BYTES: AtomicU64 = AtomicU64::new(0);
+
+static PAINT_WINDOW: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+
+pub(super) fn load_from_storage() {
+    let settings: PerfSettings = crate::storage::get(STORAGE_KEY)
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    apply_atomics(settings);
+}
+
+fn apply_atomics(s: PerfSettings) {
+    FPS_CAP.store(s.fps_cap as u8, Ordering::Relaxed);
+    UNFOCUSED.store(s.unfocused as u8, Ordering::Relaxed);
+    BUDGET.store(s.budget as u8, Ordering::Relaxed);
+    PERF_HUD.store(s.perf_hud, Ordering::Relaxed);
+}
+
+pub(super) fn current() -> PerfSettings {
+    PerfSettings {
+        fps_cap: AnimationFpsCap::from_u8(FPS_CAP.load(Ordering::Relaxed)),
+        unfocused: UnfocusedPolicy::from_u8(UNFOCUSED.load(Ordering::Relaxed)),
+        budget: TextureBudget::from_u8(BUDGET.load(Ordering::Relaxed)),
+        perf_hud: PERF_HUD.load(Ordering::Relaxed),
+    }
+}
+
+pub(super) fn set(settings: PerfSettings) {
+    apply_atomics(settings);
+    if let Ok(val) = serde_json::to_value(settings) {
+        crate::storage::set(STORAGE_KEY, val);
+    }
+}
+
+pub(super) fn low_vram() -> bool {
+    TextureBudget::from_u8(BUDGET.load(Ordering::Relaxed)) == TextureBudget::LowVram
+}
+
+pub(super) fn hud_enabled() -> bool {
+    PERF_HUD.load(Ordering::Relaxed)
+}
+
+/// Minimum frame interval for animation schedulers.
+/// Returns `None` when animations should pause completely (window minimized/hidden/occluded, or unfocused + Pause).
+pub(super) fn min_frame_interval(window_focused: bool, window_visible: bool) -> Option<Duration> {
+    if !window_visible {
+        return None;
+    }
+    if !window_focused {
+        match UnfocusedPolicy::from_u8(UNFOCUSED.load(Ordering::Relaxed)) {
+            UnfocusedPolicy::Pause => return None,
+            UnfocusedPolicy::ReduceFps15 => return Some(Duration::from_millis(67)),
+            UnfocusedPolicy::Full => {}
+        }
+    }
+    Some(
+        match AnimationFpsCap::from_u8(FPS_CAP.load(Ordering::Relaxed)) {
+            AnimationFpsCap::Fps30 => Duration::from_millis(33),
+            AnimationFpsCap::Fps60 => Duration::from_millis(16),
+            AnimationFpsCap::Native => Duration::ZERO,
+        },
+    )
+}
+
+/// DPI-aware maximum pixel dimensions for animated/static banners before GPU texture upload.
+pub(super) fn max_banner_pixels(scale: f32) -> (u32, u32) {
+    let s = scale.clamp(1.0, 2.5);
+    if low_vram() {
+        (
+            ((480.0 * s).round() as u32).clamp(300, 640),
+            ((190.0 * s).round() as u32).clamp(105, 260),
+        )
+    } else {
+        (
+            ((640.0 * s).round() as u32).clamp(360, 960),
+            ((260.0 * s).round() as u32).clamp(120, 400),
+        )
+    }
+}
+
+/// DPI-aware maximum pixel side for avatars before GPU texture upload.
+#[allow(dead_code)]
+pub(super) fn max_avatar_pixels(scale: f32) -> u32 {
+    let s = scale.clamp(1.0, 2.5);
+    if low_vram() {
+        ((96.0 * s).round() as u32).clamp(64, 128)
+    } else {
+        ((128.0 * s).round() as u32).clamp(80, 256)
+    }
+}
+
+pub(super) fn record_paint_frame() {
+    if !hud_enabled() {
+        return;
+    }
+    let count = PAINT_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+    let now = Instant::now();
+    if let Ok(mut guard) = PAINT_WINDOW.try_lock() {
+        match *guard {
+            None => {
+                *guard = Some(now);
+            }
+            Some(start) => {
+                let elapsed = now.saturating_duration_since(start);
+                if elapsed >= Duration::from_secs(1) {
+                    let fps = ((count as f64) / elapsed.as_secs_f64()).round() as u32;
+                    PAINT_FPS.store(fps, Ordering::Relaxed);
+                    PAINT_COUNT.store(0, Ordering::Relaxed);
+                    *guard = Some(now);
                 }
             }
         }
-        largest.sort_by_key(|large| std::cmp::Reverse(large.0));
-        fields.push(("images_decoded_est", decoded));
-        fields.push(("decoded_shop", shop));
-        fields.push(("decoded_1mb_plus", large));
-        fields.push((
-            "longest_side",
-            crate::perf::Size {
-                items: widest as usize,
-                bytes: 0,
-            },
-        ));
-        let mut generated = crate::perf::Size::default();
-        for image in self.generated_images.borrow().values() {
-            generated.add(1, image.bytes.len());
-        }
-        fields.push(("generated", generated));
-        // The decoded pictures the image cache tracks, and how many it dropped so far.
-        let (tracked, evicted) = super::image_cache::perf_size();
-        fields.push(("decoded_tracked", tracked));
-        fields.push((
-            "decoded_evicted",
-            crate::perf::Size {
-                items: evicted,
-                bytes: 0,
-            },
-        ));
-        let mut fetched = crate::perf::Size::default();
-        for body in self.fetched.values() {
-            fetched.add(1, body.to_string().len());
-        }
-        fields.push(("fetched_json", fetched));
-        let mut messages = crate::perf::Size::default();
-        for list in self.stores.messages.values() {
-            messages.add(list.len(), 0);
-        }
-        fields.push(("messages", messages));
-        let mut members = crate::perf::Size::default();
-        for list in self.stores.member_lists.values() {
-            members.add(list.rows.len(), 0);
-        }
-        fields.push(("member_rows", members));
-        fields.push((
-            "users",
-            crate::perf::Size {
-                items: self.stores.users.len(),
-                bytes: 0,
-            },
-        ));
-        fields.push((
-            "requested",
-            crate::perf::Size {
-                items: self.requested.len(),
-                bytes: 0,
-            },
-        ));
-        fields.push(("member_avatars", self.member_avatars.borrow().perf_size()));
-        fields.push(("nameplates", self.nameplates.borrow().perf_size()));
-        fields.push(("profile_effects", self.profile_effects.borrow().perf_size()));
-        fields.push(("inline_video", self.inline_videos.borrow().perf_size()));
-        fields.push(("stickers", self.sticker_ui.player.borrow().perf_size()));
-        fields.push(("name_styles", name_styles::perf_size()));
-        let total: usize = fields.iter().map(|(_, size)| size.bytes).sum();
-        let mut line = String::new();
-        for (name, size) in &fields {
-            line.push_str(&format!("{name}={size} "));
-        }
-        line.push_str(&format!("cache_bytes_total={total}"));
-        // The largest decoded pictures by key, to tell which views hold them.
-        for (_, name) in largest.iter().take(6) {
-            line.push_str(&format!(" large={name}"));
-        }
-        // The largest fetched bodies by the kind of their key (ids left out).
-        let mut bodies: Vec<(usize, String)> = self
-            .fetched
-            .iter()
-            .map(|(key, body)| {
-                let kind: String = key.chars().filter(|c| !c.is_ascii_digit()).take(48).collect();
-                (body.to_string().len(), kind)
-            })
-            .collect();
-        bodies.sort_unstable_by(|a, b| b.cmp(a));
-        for (bytes, kind) in bodies.iter().take(10) {
-            line.push_str(&format!(" fetched={kind}@{bytes}"));
-        }
-        line
     }
+}
 
-    /// Capture harness step `perf badge`: what one refresh of the unread badge costs on the account's servers, which
-    /// every update of the client runs once.
-    pub(crate) fn perf_badge(&mut self) -> String {
-        let rounds = 200;
-        let started = std::time::Instant::now();
-        for _ in 0..rounds {
-            self.refresh_notification_badge();
+pub(super) fn set_gif_tiles_stats(active: u32, bytes: u64) {
+    GIF_TILES_ACTIVE.store(active, Ordering::Relaxed);
+    GIF_TILES_BYTES.store(bytes, Ordering::Relaxed);
+}
+
+pub(super) fn set_nameplates_stats(active: u32, bytes: u64) {
+    NAMEPLATES_ACTIVE.store(active, Ordering::Relaxed);
+    NAMEPLATES_BYTES.store(bytes, Ordering::Relaxed);
+}
+
+pub(super) fn set_image_cache_bytes(bytes: u64) {
+    IMAGE_CACHE_BYTES.store(bytes, Ordering::Relaxed);
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct HudSnapshot {
+    pub fps: u32,
+    pub active_animations: u32,
+    pub texture_mb: f64,
+}
+
+pub(super) fn hud_snapshot() -> HudSnapshot {
+    let total_bytes = GIF_TILES_BYTES.load(Ordering::Relaxed)
+        + NAMEPLATES_BYTES.load(Ordering::Relaxed)
+        + IMAGE_CACHE_BYTES.load(Ordering::Relaxed);
+    HudSnapshot {
+        fps: PAINT_FPS.load(Ordering::Relaxed),
+        active_animations: GIF_TILES_ACTIVE.load(Ordering::Relaxed)
+            + NAMEPLATES_ACTIVE.load(Ordering::Relaxed),
+        texture_mb: total_bytes as f64 / (1024.0 * 1024.0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn min_frame_interval_respects_visibility_focus_and_caps() {
+        apply_atomics(PerfSettings {
+            fps_cap: AnimationFpsCap::Fps60,
+            unfocused: UnfocusedPolicy::ReduceFps15,
+            budget: TextureBudget::Balanced,
+            perf_hud: false,
+        });
+        assert_eq!(min_frame_interval(true, false), None);
+        assert_eq!(min_frame_interval(false, false), None);
+        assert_eq!(
+            min_frame_interval(true, true),
+            Some(Duration::from_millis(16))
+        );
+        assert_eq!(
+            min_frame_interval(false, true),
+            Some(Duration::from_millis(67))
+        );
+
+        apply_atomics(PerfSettings {
+            fps_cap: AnimationFpsCap::Fps30,
+            unfocused: UnfocusedPolicy::Pause,
+            budget: TextureBudget::LowVram,
+            perf_hud: true,
+        });
+        assert_eq!(min_frame_interval(false, true), None);
+        assert_eq!(
+            min_frame_interval(true, true),
+            Some(Duration::from_millis(33))
+        );
+        let (bw, bh) = max_banner_pixels(2.0);
+        assert!(bw <= 640 && bh <= 260);
+        assert!(max_avatar_pixels(2.0) <= 128);
+    }
+}
+
+impl super::Root {
+    pub(super) fn perf_hud_layer(&self) -> Option<gpui::AnyElement> {
+        use gpui::{InteractiveElement, IntoElement, ParentElement, Styled, div, px, rgba};
+        if !hud_enabled() || crate::storage::is_capture_run() {
+            return None;
         }
-        let each = started.elapsed().as_secs_f64() * 1000. / f64::from(rounds);
-        let channels: usize = self
-            .stores
-            .guilds
-            .iter()
-            .map(|guild| guild.channels.len())
-            .sum();
-        format!(
-            "badge refresh: ms_each={each:.4} guilds={} channels={channels}",
-            self.stores.guilds.len()
+        record_paint_frame();
+        let snap = hud_snapshot();
+        Some(
+            div()
+                .id("perf-hud-pill")
+                .absolute()
+                .top(px(38.))
+                .left(px(80.))
+                .px(px(10.))
+                .py(px(4.))
+                .rounded(px(6.))
+                .bg(rgba(0x111214cc))
+                .border_1()
+                .border_color(rgba(0xffffff22))
+                .text_size(px(11.))
+                .font_weight(gpui::FontWeight(600.))
+                .text_color(rgba(0xdbe0e8ff))
+                .child(format!(
+                    "{} FPS · {} anim · {:.1} MB tex",
+                    snap.fps, snap.active_animations, snap.texture_mb
+                ))
+                .into_any_element(),
         )
     }
 
-    /// Capture harness step `go home|dm|shop|discover|apps|quests`: what a click on the rail or a sidebar row does.
-    pub(crate) fn script_go(&mut self, words: &[&str], cx: &mut Context<Self>) -> String {
-        match words {
-            ["home"] => {
-                self.select_home(None);
-                cx.notify();
-                "home".to_owned()
-            }
-            ["dm", index] => {
-                let index = index.parse::<usize>().unwrap_or(0);
-                let Some(channel) = self.stores.private_channels.get(index).map(|dm| dm.id) else {
-                    return "no such dm".to_owned();
-                };
-                self.select_home(Some(channel));
-                cx.notify();
-                "dm opened".to_owned()
-            }
-            // `go dm-id <channel>`: a DM by its id, whatever order the account's DMs come in.
-            ["dm-id", id] => {
-                let Some(channel) = id
-                    .parse::<dc_state::Id>()
-                    .ok()
-                    .filter(|id| self.stores.private_channels.iter().any(|dm| dm.id == *id))
-                else {
-                    return "no such dm".to_owned();
-                };
-                self.select_home(Some(channel));
-                cx.notify();
-                "dm opened".to_owned()
-            }
-            // `go warm dm <index>`, `go warm dm-id <channel>`, `go warm guild <guild> <channel>`: what a press of that
-            // row, or a rest of the pointer on it, asks for ahead of its open (`open_intent`). The view is unchanged.
-            ["warm", rest @ ..] => {
-                let channel = match rest {
-                    ["dm", index] => index
-                        .parse::<usize>()
-                        .ok()
-                        .and_then(|index| self.stores.private_channels.get(index))
-                        .map(|dm| dm.id),
-                    ["dm-id", id] | ["guild", _, id] => id.parse::<dc_state::Id>().ok(),
-                    _ => None,
-                };
-                let Some(channel) = channel else {
-                    return "expected dm <index>, dm-id <channel> or guild <guild> <channel>"
-                        .to_owned();
-                };
-                self.press_channel(Some(channel));
-                "warmed".to_owned()
-            }
-            // `go guild <guild> <channel>`: a server's channel by id, wherever the server sits in the rail.
-            ["guild", guild, channel] => {
-                let (Ok(guild), Ok(channel)) = (
-                    guild.parse::<dc_state::Id>(),
-                    channel.parse::<dc_state::Id>(),
-                ) else {
-                    return "expected <guild> <channel>".to_owned();
-                };
-                if self.stores.guild(guild).is_none() {
-                    return "no such guild".to_owned();
-                }
-                self.select(guild, Some(channel));
-                cx.notify();
-                "guild opened".to_owned()
-            }
-            ["shop"] => {
-                self.open_shop(cx);
-                "shop".to_owned()
-            }
-            ["quests"] => {
-                self.open_quests(cx);
-                "quests".to_owned()
-            }
-            ["library"] => {
-                self.open_library(super::library::Tab::Games, cx);
-                "library".to_owned()
-            }
-            ["nitro"] => {
-                self.open_nitro(cx);
-                "nitro".to_owned()
-            }
-            ["discover"] => {
-                self.open_discover(discover::Place::Servers, cx);
-                "discover".to_owned()
-            }
-            ["apps"] => {
-                self.open_discover(discover::Place::Apps, cx);
-                "discover apps".to_owned()
-            }
-            _ => "usage: go home | dm <n> | dm-id <channel> | shop | quests | discover | apps"
-                .to_owned(),
-        }
+    pub(super) fn performance_gpu_section(&self, cx: &mut gpui::Context<Self>) -> gpui::AnyElement {
+        use gpui::{
+            InteractiveElement, IntoElement, ParentElement, SharedString,
+            StatefulInteractiveElement, Styled, div, px,
+        };
+        let s = current();
+        let pill = |id: &'static str,
+                    label: &'static str,
+                    active: bool,
+                    on_click: Box<
+            dyn Fn(&mut super::Root, &mut gpui::Context<super::Root>) + 'static,
+        >| {
+            div()
+                .id(SharedString::from(id))
+                .cursor_pointer()
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(if active {
+                    super::color("--background-brand")
+                } else {
+                    super::color("--border-subtle")
+                })
+                .bg(if active {
+                    super::color("--background-brand")
+                } else {
+                    super::color("--background-mod-subtle")
+                })
+                .text_size(px(12.))
+                .font_weight(gpui::FontWeight(600.))
+                .text_color(if active {
+                    gpui::white().into()
+                } else {
+                    super::color("--text-strong")
+                })
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    on_click(this, cx);
+                    cx.notify();
+                }))
+        };
+
+        div()
+            .mt(px(20.))
+            .p(px(16.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(super::color("--border-normal"))
+            .bg(super::settings::client_theme::solid("--background-base-lower"))
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .child(
+                div()
+                    .text_size(px(16.))
+                    .font_weight(gpui::FontWeight(600.))
+                    .text_color(super::color("--text-strong"))
+                    .child("Performance & GPU"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(14.))
+                                    .font_weight(gpui::FontWeight(500.))
+                                    .text_color(super::color("--text-strong"))
+                                    .child("Animation Frame Rate Cap"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(super::color("--text-subtle"))
+                                    .child("Cap animated avatars, banners, and nameplates to save GPU on high-Hz displays."),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(6.))
+                            .child(pill(
+                                "perf-fps-30",
+                                "30 FPS",
+                                s.fps_cap == AnimationFpsCap::Fps30,
+                                Box::new(move |_, _| {
+                                    let mut next = current();
+                                    next.fps_cap = AnimationFpsCap::Fps30;
+                                    set(next);
+                                }),
+                            ))
+                            .child(pill(
+                                "perf-fps-60",
+                                "60 FPS",
+                                s.fps_cap == AnimationFpsCap::Fps60,
+                                Box::new(move |_, _| {
+                                    let mut next = current();
+                                    next.fps_cap = AnimationFpsCap::Fps60;
+                                    set(next);
+                                }),
+                            ))
+                            .child(pill(
+                                "perf-fps-native",
+                                "Native",
+                                s.fps_cap == AnimationFpsCap::Native,
+                                Box::new(move |_, _| {
+                                    let mut next = current();
+                                    next.fps_cap = AnimationFpsCap::Native;
+                                    set(next);
+                                }),
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(14.))
+                                    .font_weight(gpui::FontWeight(500.))
+                                    .text_color(super::color("--text-strong"))
+                                    .child("Unfocused Window Behavior"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(super::color("--text-subtle"))
+                                    .child("Reduce or pause cosmetic animations while gaming or in another app."),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(6.))
+                            .child(pill(
+                                "perf-unfocused-15",
+                                "Reduce FPS (15)",
+                                s.unfocused == UnfocusedPolicy::ReduceFps15,
+                                Box::new(move |_, _| {
+                                    let mut next = current();
+                                    next.unfocused = UnfocusedPolicy::ReduceFps15;
+                                    set(next);
+                                }),
+                            ))
+                            .child(pill(
+                                "perf-unfocused-pause",
+                                "Pause",
+                                s.unfocused == UnfocusedPolicy::Pause,
+                                Box::new(move |_, _| {
+                                    let mut next = current();
+                                    next.unfocused = UnfocusedPolicy::Pause;
+                                    set(next);
+                                }),
+                            ))
+                            .child(pill(
+                                "perf-unfocused-full",
+                                "Full Speed",
+                                s.unfocused == UnfocusedPolicy::Full,
+                                Box::new(move |_, _| {
+                                    let mut next = current();
+                                    next.unfocused = UnfocusedPolicy::Full;
+                                    set(next);
+                                }),
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(14.))
+                                    .font_weight(gpui::FontWeight(500.))
+                                    .text_color(super::color("--text-strong"))
+                                    .child("Texture Memory Budget"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(super::color("--text-subtle"))
+                                    .child("Low VRAM downscales animated banners/avatars more aggressively."),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(6.))
+                            .child(pill(
+                                "perf-vram-bal",
+                                "Balanced",
+                                s.budget == TextureBudget::Balanced,
+                                Box::new(move |_, _| {
+                                    let mut next = current();
+                                    next.budget = TextureBudget::Balanced;
+                                    set(next);
+                                }),
+                            ))
+                            .child(pill(
+                                "perf-vram-low",
+                                "Low VRAM",
+                                s.budget == TextureBudget::LowVram,
+                                Box::new(move |_, _| {
+                                    let mut next = current();
+                                    next.budget = TextureBudget::LowVram;
+                                    set(next);
+                                }),
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(14.))
+                                    .font_weight(gpui::FontWeight(500.))
+                                    .text_color(super::color("--text-strong"))
+                                    .child("Compact Performance HUD"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(super::color("--text-subtle"))
+                                    .child("Show live paint FPS, active animated tiles, and texture cache MB."),
+                            ),
+                    )
+                    .child(
+                        super::settings::render::plain_switch(
+                            "perf-hud-switch".into(),
+                            s.perf_hud,
+                            |_, on| {
+                                let mut next = current();
+                                next.perf_hud = on;
+                                set(next);
+                            },
+                            cx,
+                        ),
+                    ),
+            )
+            .into_any_element()
     }
 }

@@ -146,7 +146,9 @@ fn resolve_asset_url(app_id: &str, raw: Option<&str>) -> Option<String> {
     if raw.starts_with("http://") || raw.starts_with("https://") {
         return Some(raw.to_owned());
     }
-    Some(format!("https://cdn.discordapp.com/app-assets/{app_id}/{raw}.png"))
+    Some(format!(
+        "https://cdn.discordapp.com/app-assets/{app_id}/{raw}.png"
+    ))
 }
 
 fn first_asset_url(app_id: &str, value: &Value) -> Option<String> {
@@ -181,7 +183,10 @@ fn first_asset_url(app_id: &str, value: &Value) -> Option<String> {
 
 fn extract_price(value: &Value) -> Option<(i64, String)> {
     let direct = &value["price"];
-    if let (Some(amount), Some(currency)) = (direct["amount"].as_i64(), non_empty_str(&direct["currency"])) {
+    if let (Some(amount), Some(currency)) = (
+        direct["amount"].as_i64(),
+        non_empty_str(&direct["currency"]),
+    ) {
         return Some((amount, currency.to_owned()));
     }
     for price_key in ["0", "4"] {
@@ -195,7 +200,9 @@ fn extract_price(value: &Value) -> Option<(i64, String)> {
     }
     if let Some(prices) = value["prices"].as_object() {
         for entry in prices.values() {
-            if let Some(first) = entry["country_prices"]["prices"].as_array().and_then(|a| a.first())
+            if let Some(first) = entry["country_prices"]["prices"]
+                .as_array()
+                .and_then(|a| a.first())
                 && let (Some(amount), Some(currency)) =
                     (first["amount"].as_i64(), non_empty_str(&first["currency"]))
             {
@@ -212,12 +219,17 @@ fn extract_price(value: &Value) -> Option<(i64, String)> {
 }
 
 fn extract_specs(value: &Value) -> Option<String> {
-    let meta = value
-        .get("tenant_metadata")
-        .and_then(|t| t.get("game_server").or_else(|| t.get("guild_product")).or(Some(t)));
+    let meta = value.get("tenant_metadata").and_then(|t| {
+        t.get("game_server")
+            .or_else(|| t.get("guild_product"))
+            .or(Some(t))
+    });
     let mut parts = Vec::new();
     if let Some(m) = meta {
-        if let Some(players) = m["max_players"].as_u64().or_else(|| m["player_cap"].as_u64()) {
+        if let Some(players) = m["max_players"]
+            .as_u64()
+            .or_else(|| m["player_cap"].as_u64())
+        {
             parts.push(format!("{players} players"));
         }
         if let Some(ram) = non_empty_str(&m["ram"]).or_else(|| non_empty_str(&m["memory"])) {
@@ -239,7 +251,11 @@ fn extract_specs(value: &Value) -> Option<String> {
     }
 }
 
-fn parse_plan(sku: &Value, fallback_name: Option<&str>, fallback_desc: Option<&str>) -> Option<GameServerPlan> {
+fn parse_plan(
+    sku: &Value,
+    fallback_name: Option<&str>,
+    fallback_desc: Option<&str>,
+) -> Option<GameServerPlan> {
     let sku_id = non_empty_str(&sku["id"])
         .or_else(|| non_empty_str(&sku["sku_id"]))
         .map(str::to_owned)?;
@@ -276,7 +292,11 @@ fn starting_price_of(plans: &[GameServerPlan]) -> Option<String> {
         .or_else(|| plans.iter().find_map(|p| p.price_text.clone()))
 }
 
-fn parse_product_as_game(app_id: &str, product: &Value, fallback_cover: Option<&str>) -> Option<GameServerGame> {
+fn parse_product_as_game(
+    app_id: &str,
+    product: &Value,
+    fallback_cover: Option<&str>,
+) -> Option<GameServerGame> {
     let id = non_empty_str(&product["id"])
         .or_else(|| non_empty_str(&product["sku_id"]))
         .map(str::to_owned)?;
@@ -349,8 +369,8 @@ pub(super) fn parse_catalog(body: &Value) -> Vec<GameServerGame> {
             let mut plans = Vec::new();
             for prod in products.into_iter().flatten() {
                 let prod_name = non_empty_str(&prod["name"]);
-                let prod_desc = non_empty_str(&prod["summary"])
-                    .or_else(|| non_empty_str(&prod["description"]));
+                let prod_desc =
+                    non_empty_str(&prod["summary"]).or_else(|| non_empty_str(&prod["description"]));
                 if let Some(skus) = prod["skus"].as_array()
                     && !skus.is_empty()
                 {
@@ -572,10 +592,12 @@ impl Root {
                     let dot_rgb = server.status.dot_rgb();
                     let can_wake = server.status.can_wake();
                     let is_waking = waking.contains(&server_id);
-                    let players = server.players_online.map(|online| match server.max_players {
-                        Some(max) => format!("{online}/{max}"),
-                        None => online.to_string(),
-                    });
+                    let players = server
+                        .players_online
+                        .map(|online| match server.max_players {
+                            Some(max) => format!("{online}/{max}"),
+                            None => online.to_string(),
+                        });
                     let ip_for_copy = server.ip.clone();
                     div()
                         .id(SharedString::from(format!("gs-mine-{server_id}")))
@@ -625,11 +647,12 @@ impl Root {
                                                         .bg(rgba(dot_rgb)),
                                                 )
                                                 .child(
-                                                    text(12., 16., 600., "--text-default")
-                                                        .child(format!(
+                                                    text(12., 16., 600., "--text-default").child(
+                                                        format!(
                                                             "{}: {status_label}",
                                                             dc_intl::t("n+ZX7y")
-                                                        )),
+                                                        ),
+                                                    ),
                                                 ),
                                         ),
                                 )
@@ -640,11 +663,9 @@ impl Root {
                                         .items_center()
                                         .gap(px(12.))
                                         .when_some(players, |row, count| {
-                                            row.child(
-                                                text(13., 18., 400., "--text-muted").child(
-                                                    format!("{}: {count}", dc_intl::t("bDdi7n")),
-                                                ),
-                                            )
+                                            row.child(text(13., 18., 400., "--text-muted").child(
+                                                format!("{}: {count}", dc_intl::t("bDdi7n")),
+                                            ))
                                         })
                                         .when_some(server.region, |row, region| {
                                             row.child(
@@ -663,7 +684,9 @@ impl Root {
                                                     .rounded(px(6.))
                                                     .bg(color("--background-mod-subtle"))
                                                     .cursor_pointer()
-                                                    .hover(|b| b.bg(color("--background-mod-strong")))
+                                                    .hover(|b| {
+                                                        b.bg(color("--background-mod-strong"))
+                                                    })
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         cx.write_to_clipboard(
                                                             ClipboardItem::new_string(
@@ -705,13 +728,11 @@ impl Root {
                                             },
                                         ))
                                     })
-                                    .child(text(14., 18., 600., "--white").child(
-                                        if is_waking {
-                                            "Starting...".to_owned()
-                                        } else {
-                                            dc_intl::t("TMzy7d").to_owned()
-                                        },
-                                    )),
+                                    .child(text(14., 18., 600., "--white").child(if is_waking {
+                                        "Starting...".to_owned()
+                                    } else {
+                                        dc_intl::t("TMzy7d").to_owned()
+                                    })),
                             )
                         })
                         .into_any_element()
@@ -765,10 +786,14 @@ impl Root {
                             .items_center()
                             .justify_center()
                             .when_some(art, |box_, image| {
-                                box_.child(img(image).size_full().object_fit(gpui::ObjectFit::Cover))
+                                box_.child(
+                                    img(image).size_full().object_fit(gpui::ObjectFit::Cover),
+                                )
                             })
                             .when(game.cover_url.is_none(), |box_| {
-                                box_.child(text(16., 20., 600., "--text-muted").child(game.name.clone()))
+                                box_.child(
+                                    text(16., 20., 600., "--text-muted").child(game.name.clone()),
+                                )
                             }),
                     )
                     .child(
@@ -786,7 +811,9 @@ impl Root {
                                     .gap(px(4.))
                                     .child(text(16., 20., 700., "--text-strong").child(game.name))
                                     .when_some(game.description, |col, desc| {
-                                        col.child(text(13., 18., 400., "--text-default").child(desc))
+                                        col.child(
+                                            text(13., 18., 400., "--text-default").child(desc),
+                                        )
                                     })
                                     .child(text(13., 18., 500., "--text-muted").child(price_line)),
                             )
@@ -807,8 +834,7 @@ impl Root {
                                         cx.notify();
                                     }))
                                     .child(
-                                        text(14., 18., 600., "--white")
-                                            .child(dc_intl::t("NurDjc")),
+                                        text(14., 18., 600., "--white").child(dc_intl::t("NurDjc")),
                                     ),
                             ),
                     )
@@ -834,11 +860,13 @@ impl Root {
                 .flex_col()
                 .items_center()
                 .gap(px(10.))
-                .child(text(16., 20., 600., "--text-strong").child(if state_loaded {
-                    "No Game Servers available right now."
-                } else {
-                    "Loading Game Servers..."
-                }))
+                .child(
+                    text(16., 20., 600., "--text-strong").child(if state_loaded {
+                        "No Game Servers available right now."
+                    } else {
+                        "Loading Game Servers..."
+                    }),
+                )
                 .when(state_loaded, |box_| {
                     box_.child(
                         div()
@@ -1058,14 +1086,9 @@ impl Root {
                                             .flex()
                                             .items_center()
                                             .gap(px(8.))
-                                            .child(
-                                                text(18., 22., 700., "--text-strong")
-                                                    .child(format!(
-                                                        "{} - {}",
-                                                        game.name,
-                                                        dc_intl::t("NurDjc")
-                                                    )),
-                                            )
+                                            .child(text(18., 22., 700., "--text-strong").child(
+                                                format!("{} - {}", game.name, dc_intl::t("NurDjc")),
+                                            ))
                                             .child(beta_badge()),
                                     )
                                     .child(
@@ -1088,39 +1111,30 @@ impl Root {
                             .when_some(game.description, |col, desc| {
                                 col.child(text(13., 18., 400., "--text-muted").child(desc))
                             })
+                            .child(div().flex().flex_col().gap(px(10.)).children(plan_rows))
                             .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(10.))
-                                    .children(plan_rows),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .justify_end()
-                                    .child(
-                                        div()
-                                            .id("gs-plans-done")
-                                            .h(px(34.))
-                                            .px(px(16.))
-                                            .rounded(px(8.))
-                                            .bg(color("--background-mod-subtle"))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .cursor_pointer()
-                                            .hover(|b| b.bg(color("--background-mod-strong")))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.shop.game_servers.plans_modal_game_id = None;
-                                                cx.notify();
-                                            }))
-                                            .child(
-                                                text(14., 18., 500., "--text-strong")
-                                                    .font_weight(FontWeight(500.))
-                                                    .child(dc_intl::t("4gTnU0")),
-                                            ),
-                                    ),
+                                div().flex().justify_end().child(
+                                    div()
+                                        .id("gs-plans-done")
+                                        .h(px(34.))
+                                        .px(px(16.))
+                                        .rounded(px(8.))
+                                        .bg(color("--background-mod-subtle"))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .hover(|b| b.bg(color("--background-mod-strong")))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.shop.game_servers.plans_modal_game_id = None;
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            text(14., 18., 500., "--text-strong")
+                                                .font_weight(FontWeight(500.))
+                                                .child(dc_intl::t("4gTnU0")),
+                                        ),
+                                ),
                             ),
                     ),
             )
@@ -1178,7 +1192,10 @@ mod tests {
         assert_eq!(games[0].name, "Minecraft");
         assert_eq!(games[0].plans.len(), 2);
         assert_eq!(games[0].starting_price.as_deref(), Some("USD 4.99"));
-        assert_eq!(games[0].plans[0].specs.as_deref(), Some("8 players | 4 GB RAM"));
+        assert_eq!(
+            games[0].plans[0].specs.as_deref(),
+            Some("8 players | 4 GB RAM")
+        );
         assert_eq!(games[0].plans[1].price_text.as_deref(), Some("USD 9.99"));
 
         let multi_product_collection = json!({

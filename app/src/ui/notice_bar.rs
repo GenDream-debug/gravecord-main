@@ -196,8 +196,10 @@ impl Root {
         {
             return Some(Notice::PendingMember(guild));
         }
-        if streamer_mode_notice_shown(self.streamer_mode_enabled(), self.vv.notices.streamer_dismissed)
-        {
+        if streamer_mode_notice_shown(
+            self.streamer_mode_enabled(),
+            self.vv.notices.streamer_dismissed,
+        ) {
             return Some(Notice::StreamerMode);
         }
         self.block_feedback_holds().then_some(Notice::BlockFeedback)
@@ -363,9 +365,9 @@ impl Root {
     /// Resets the gateway reconnect backoff immediately when the user clicks "Retry now".
     pub(super) fn retry_gateway_reconnect(&mut self, cx: &mut Context<Self>) {
         self.vv.notices.retrying_now = true;
-        let _ = self
-            .requests
-            .send(crate::net::Request::System(dc_gateway::SystemEvent::NetworkOnline));
+        let _ = self.requests.send(crate::net::Request::System(
+            dc_gateway::SystemEvent::NetworkOnline,
+        ));
         cx.notify();
     }
 

@@ -924,17 +924,24 @@ impl Root {
             return self.event_copy_link_button(id, event.id, size, cx);
         };
         let event_id = event.id;
-        action_button(id, size, Look::Secondary, "clips_share", Some("Share"), false)
-            .parity_with_border(id, 1.)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                this.open_invite_for(
-                    channel,
-                    super::super::invite::InviteTarget::Event { event_id },
-                    cx,
-                );
-            }))
-            .into_any_element()
+        action_button(
+            id,
+            size,
+            Look::Secondary,
+            "clips_share",
+            Some("Share"),
+            false,
+        )
+        .parity_with_border(id, 1.)
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            this.open_invite_for(
+                channel,
+                super::super::invite::InviteTarget::Event { event_id },
+                cx,
+            );
+        }))
+        .into_any_element()
     }
 
     /// The channel an event's Share invites to, when it can be shared: not over, the event's channel (the server's
@@ -949,8 +956,11 @@ impl Root {
             .channels
             .iter()
             .find(|channel| Some(channel.id) == event.channel_id)?;
-        let public =
-            dc_state::permissions::everyone_can(guild, channel, dc_state::permissions::VIEW_CHANNEL);
+        let public = dc_state::permissions::everyone_can(
+            guild,
+            channel,
+            dc_state::permissions::VIEW_CHANNEL,
+        );
         let can_invite = self.my_permission(
             guild.id,
             Some(channel),

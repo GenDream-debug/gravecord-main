@@ -676,7 +676,9 @@ impl Root {
         if !query.is_empty() {
             for dm in self.stores.pickable_private_channels() {
                 let matches = if dm.kind == 3 {
-                    self.private_channel_name(dm).to_lowercase().contains(&query)
+                    self.private_channel_name(dm)
+                        .to_lowercase()
+                        .contains(&query)
                         || dm
                             .recipients
                             .iter()
@@ -705,8 +707,7 @@ impl Root {
                     }
                 }
                 for thread in &guild.threads {
-                    if let Some(parent) =
-                        guild.channels.iter().find(|c| c.id == thread.parent_id)
+                    if let Some(parent) = guild.channels.iter().find(|c| c.id == thread.parent_id)
                         && self.can_in_channel(parent, dc_state::permissions::VIEW_CHANNEL)
                         && thread.name.to_lowercase().contains(&query)
                     {
@@ -1123,9 +1124,7 @@ impl Root {
                         .rounded_full()
                         .overflow_hidden()
                         .bg(color("--background-mod-subtle"))
-                        .children(
-                            picture.map(|picture| img(picture).size(px(32.)).rounded_full()),
-                        )
+                        .children(picture.map(|picture| img(picture).size(px(32.)).rounded_full()))
                         .into_any_element();
                     let name = self.private_channel_name(dm);
                     let members = dm.recipients.len() + 1;
@@ -1297,9 +1296,10 @@ impl Root {
             )
             .child(
                 // `trailing_dhbHaH`: 16px from the labels; the indicator is module 658675's.
-                div()
-                    .ml(px(16.))
-                    .child(super::server_onboarding::checkbox(selected, blocked.is_some())),
+                div().ml(px(16.)).child(super::server_onboarding::checkbox(
+                    selected,
+                    blocked.is_some(),
+                )),
             )
             .into_any_element()
     }

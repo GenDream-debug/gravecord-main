@@ -189,7 +189,8 @@ impl Shell {
             (update, Screen::Main(root)) => {
                 if matches!(
                     &update,
-                    Update::NotificationClicked(_) | Update::Rpc(dc_rpc::Event::InviteBrowser { .. })
+                    Update::NotificationClicked(_)
+                        | Update::Rpc(dc_rpc::Event::InviteBrowser { .. })
                 ) {
                     crate::notifications::restore_window(window);
                 }

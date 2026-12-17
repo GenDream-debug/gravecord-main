@@ -730,9 +730,8 @@ impl Root {
                             ..
                         } in shares
                         {
-                            let done = export_trimmed(
-                                &source, start_ms, end_ms, &edit, &folder, &stem,
-                            )?;
+                            let done =
+                                export_trimmed(&source, start_ms, end_ms, &edit, &folder, &stem)?;
                             exported.push((done, stem, clip_meta));
                         }
                         Ok(())

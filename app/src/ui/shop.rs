@@ -14,11 +14,11 @@ mod deals;
 mod deals_view;
 mod editor_wishlist;
 mod featured;
-pub(super) mod marketing;
 pub(crate) mod game_server_success;
 mod game_servers;
 pub(in crate::ui) mod game_shop;
 pub(crate) mod gift_cta;
+pub(super) mod marketing;
 mod modal;
 mod search_hint;
 

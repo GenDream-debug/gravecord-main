@@ -32,7 +32,9 @@ const ARCHIVE: [(u64, &str); 4] = [
     (10080, "1 Week"),
 ];
 /// Voice/Stage bitrate choices in bps (module 336541).
-const BITRATE: [u64; 8] = [8_000, 16_000, 32_000, 64_000, 96_000, 128_000, 256_000, 384_000];
+const BITRATE: [u64; 8] = [
+    8_000, 16_000, 32_000, 64_000, 96_000, 128_000, 256_000, 384_000,
+];
 /// Video quality choices (module 336541: 1 = Auto, 2 = 720p).
 const VIDEO_QUALITY: [(u64, &str); 2] = [(1, "Auto"), (2, "720p")];
 /// Voice/Stage user limit presets.
@@ -687,16 +689,18 @@ impl Root {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                        let at = event.position();
-                        this.picker_field = Some(editor.clone());
-                        this.open_picker(
-                            super::picker::Target::Field,
-                            gpui::point(at.x, at.y - px(24.)),
-                            window,
-                            cx,
-                        );
-                    }))
+                    .on_click(
+                        cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                            let at = event.position();
+                            this.picker_field = Some(editor.clone());
+                            this.open_picker(
+                                super::picker::Target::Field,
+                                gpui::point(at.x, at.y - px(24.)),
+                                window,
+                                cx,
+                            );
+                        }),
+                    )
                     .child(img(picture).size(px(size)).grayscale(true))
             })
         };
@@ -728,11 +732,11 @@ impl Root {
                             .pl(px(12.))
                             .child(open.name.clone()),
                     )
-                    .child(
-                        div()
-                            .pr(px(8.))
-                            .children(emoji_button("channel-settings-name-emoji", name_ed, 18.)),
-                    ),
+                    .child(div().pr(px(8.)).children(emoji_button(
+                        "channel-settings-name-emoji",
+                        name_ed,
+                        18.,
+                    ))),
             );
         let topic_emoji_ed = open.topic.clone();
         let topic_field = has_topic.then(|| {
@@ -1181,19 +1185,47 @@ impl Root {
         let options: Vec<(Option<String>, u64, String, bool)> = match which {
             Select::Slowmode => SLOWMODE
                 .iter()
-                .map(|seconds| (None, *seconds, slowmode_label(*seconds), *seconds == open.slowmode))
+                .map(|seconds| {
+                    (
+                        None,
+                        *seconds,
+                        slowmode_label(*seconds),
+                        *seconds == open.slowmode,
+                    )
+                })
                 .collect(),
             Select::Archive => ARCHIVE
                 .iter()
-                .map(|(minutes, label)| (None, *minutes, (*label).to_owned(), *minutes == open.archive))
+                .map(|(minutes, label)| {
+                    (
+                        None,
+                        *minutes,
+                        (*label).to_owned(),
+                        *minutes == open.archive,
+                    )
+                })
                 .collect(),
             Select::Bitrate => BITRATE
                 .iter()
-                .map(|bps| (None, *bps, format!("{} kbps", bps / 1000), *bps == open.bitrate))
+                .map(|bps| {
+                    (
+                        None,
+                        *bps,
+                        format!("{} kbps", bps / 1000),
+                        *bps == open.bitrate,
+                    )
+                })
                 .collect(),
             Select::VideoQuality => VIDEO_QUALITY
                 .iter()
-                .map(|(mode, label)| (None, *mode, (*label).to_owned(), *mode == open.video_quality_mode))
+                .map(|(mode, label)| {
+                    (
+                        None,
+                        *mode,
+                        (*label).to_owned(),
+                        *mode == open.video_quality_mode,
+                    )
+                })
                 .collect(),
             Select::UserLimit => USER_LIMIT
                 .iter()
@@ -1220,16 +1252,14 @@ impl Root {
                     })
                     .collect()
             }
-            Select::ForumLayout => [
-                (1u64, dc_intl::t("4HXEZG")),
-                (2u64, "Gallery View"),
-            ]
-            .into_iter()
-            .map(|(v, label)| {
-                let chosen = (open.default_forum_layout == 0 && v == 1) || open.default_forum_layout == v;
-                (None, v, label.to_owned(), chosen)
-            })
-            .collect(),
+            Select::ForumLayout => [(1u64, dc_intl::t("4HXEZG")), (2u64, "Gallery View")]
+                .into_iter()
+                .map(|(v, label)| {
+                    let chosen = (open.default_forum_layout == 0 && v == 1)
+                        || open.default_forum_layout == v;
+                    (None, v, label.to_owned(), chosen)
+                })
+                .collect(),
             Select::ForumSort => FORUM_SORT
                 .iter()
                 .map(|(v, label)| (None, *v, (*label).to_owned(), *v == open.default_sort_order))
@@ -1243,50 +1273,55 @@ impl Root {
         } else {
             f32::from(field.top()) - 4. - height
         };
-        let rows = options.into_iter().enumerate().map(|(ix, (str_val, num_val, label, chosen))| {
-            div()
-                .id(SharedString::from(format!("{key}-{ix}")))
-                .flex_none()
-                .h(px(40.))
-                .rounded(px(4.))
-                .cursor_pointer()
-                .hover(|style| style.bg(color("--interactive-background-hover")))
-                .flex()
-                .items_center()
-                .child(
+        let rows =
+            options
+                .into_iter()
+                .enumerate()
+                .map(|(ix, (str_val, num_val, label, chosen))| {
                     div()
-                        .flex_1()
-                        .pl(px(8.))
-                        .text_size(px(16.))
-                        .text_color(color("--text-strong"))
-                        .child(label),
-                )
-                .when(chosen, |this| {
-                    this.child(
-                        div()
-                            .px(px(4.))
-                            .child(icon("select_check", 20., "--text-strong")),
-                    )
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(settings) = this.channel_settings.as_mut() {
-                        match which {
-                            Select::Slowmode => settings.slowmode = num_val,
-                            Select::Archive => settings.archive = num_val,
-                            Select::Bitrate => settings.bitrate = num_val,
-                            Select::VideoQuality => settings.video_quality_mode = num_val,
-                            Select::UserLimit => settings.user_limit = num_val,
-                            Select::RtcRegion => {
-                                settings.rtc_region = str_val.clone().filter(|s| !s.is_empty());
+                        .id(SharedString::from(format!("{key}-{ix}")))
+                        .flex_none()
+                        .h(px(40.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .hover(|style| style.bg(color("--interactive-background-hover")))
+                        .flex()
+                        .items_center()
+                        .child(
+                            div()
+                                .flex_1()
+                                .pl(px(8.))
+                                .text_size(px(16.))
+                                .text_color(color("--text-strong"))
+                                .child(label),
+                        )
+                        .when(chosen, |this| {
+                            this.child(div().px(px(4.)).child(icon(
+                                "select_check",
+                                20.,
+                                "--text-strong",
+                            )))
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(settings) = this.channel_settings.as_mut() {
+                                match which {
+                                    Select::Slowmode => settings.slowmode = num_val,
+                                    Select::Archive => settings.archive = num_val,
+                                    Select::Bitrate => settings.bitrate = num_val,
+                                    Select::VideoQuality => settings.video_quality_mode = num_val,
+                                    Select::UserLimit => settings.user_limit = num_val,
+                                    Select::RtcRegion => {
+                                        settings.rtc_region =
+                                            str_val.clone().filter(|s| !s.is_empty());
+                                    }
+                                    Select::ForumLayout => settings.default_forum_layout = num_val,
+                                    Select::ForumSort => settings.default_sort_order = num_val,
+                                }
+                                settings.open_select = None;
                             }
-                            Select::ForumLayout => settings.default_forum_layout = num_val,
-                            Select::ForumSort => settings.default_sort_order = num_val,
-                        }
-                        settings.open_select = None;
-                    }
-                    cx.notify();
-                }))
-        });
+                            cx.notify();
+                        }))
+                });
         Some(
             deferred(
                 div()
@@ -1804,11 +1839,26 @@ mod tests {
 
     #[test]
     fn overview_labels_match_category_and_forum_intl_keys() {
-        assert_eq!(overview_name_label(ChannelKind::Category), dc_intl::t("OCAkGP"));
+        assert_eq!(
+            overview_name_label(ChannelKind::Category),
+            dc_intl::t("OCAkGP")
+        );
         assert_eq!(overview_name_label(ChannelKind::Text), dc_intl::t("PVbHDl"));
-        assert_eq!(overview_name_label(ChannelKind::Other(15)), dc_intl::t("PVbHDl"));
-        assert_eq!(overview_topic_label(ChannelKind::Other(15)), dc_intl::t("yR6HwZ"));
-        assert_eq!(overview_topic_label(ChannelKind::Other(16)), dc_intl::t("yR6HwZ"));
-        assert_eq!(overview_topic_label(ChannelKind::Text), dc_intl::t("X8jMDh"));
+        assert_eq!(
+            overview_name_label(ChannelKind::Other(15)),
+            dc_intl::t("PVbHDl")
+        );
+        assert_eq!(
+            overview_topic_label(ChannelKind::Other(15)),
+            dc_intl::t("yR6HwZ")
+        );
+        assert_eq!(
+            overview_topic_label(ChannelKind::Other(16)),
+            dc_intl::t("yR6HwZ")
+        );
+        assert_eq!(
+            overview_topic_label(ChannelKind::Text),
+            dc_intl::t("X8jMDh")
+        );
     }
 }

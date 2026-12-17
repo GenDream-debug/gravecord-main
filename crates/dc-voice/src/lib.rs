@@ -123,7 +123,7 @@ pub use audio::{
     prefs, preview,
 };
 pub use gate::FLOOR_DB;
-pub use process::{ProcessingPrefs, Suppression};
+pub use process::{NoiseTelemetry, ProcessingPrefs, Suppression};
 pub use rtc_stats::RtcStatsSnapshot;
 pub use rtp::Mode;
 

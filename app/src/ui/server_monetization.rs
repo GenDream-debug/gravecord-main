@@ -1882,11 +1882,13 @@ mod tests {
             })),
             Err("Two-factor required".to_owned())
         );
-        assert!(classify_monetization_onboarding_response(&serde_json::json!({
-            "ok": false,
-            "status": 0,
-            "body": null
-        }))
-        .is_err());
+        assert!(
+            classify_monetization_onboarding_response(&serde_json::json!({
+                "ok": false,
+                "status": 0,
+                "body": null
+            }))
+            .is_err()
+        );
     }
 }

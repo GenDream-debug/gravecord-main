@@ -1450,7 +1450,8 @@ impl Recorder {
             clip_stage(|clip| clip.first_frame_painted_ms),
         );
         type Pick = fn(&VideoRecord) -> Option<f64>;
-        let video_stage = |pick: Pick| -> Vec<f64> { self.videos.iter().filter_map(pick).collect() };
+        let video_stage =
+            |pick: Pick| -> Vec<f64> { self.videos.iter().filter_map(pick).collect() };
         let stages: [(&str, Pick); 7] = [
             ("video.first_byte", |video| video.first_byte_ms),
             ("video.indexed", |video| video.indexed_ms),

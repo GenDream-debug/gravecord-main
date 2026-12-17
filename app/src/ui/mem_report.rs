@@ -87,7 +87,10 @@ impl Root {
             ("images.refills_asked", refills.asked),
             ("images.refills_untracked", refills.untracked),
             ("images.refills_done", refills.done),
-            ("images.draw_misses", super::image_retry::draw_misses() as usize),
+            (
+                "images.draw_misses",
+                super::image_retry::draw_misses() as usize,
+            ),
         ] {
             rows.push(row(name, Size { items, bytes: 0 }, Accuracy::Count));
         }

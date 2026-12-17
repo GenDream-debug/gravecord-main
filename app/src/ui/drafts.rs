@@ -107,10 +107,7 @@ impl ComposerDraft {
         self.pending_files_by_channel.get_mut(&channel)
     }
 
-    pub(super) fn pending_files_entry(
-        &mut self,
-        channel: Id,
-    ) -> &mut Vec<super::uploads::Pending> {
+    pub(super) fn pending_files_entry(&mut self, channel: Id) -> &mut Vec<super::uploads::Pending> {
         self.pending_files_by_channel.entry(channel).or_default()
     }
 

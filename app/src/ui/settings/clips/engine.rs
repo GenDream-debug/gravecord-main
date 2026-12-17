@@ -215,11 +215,12 @@ fn run_save(
         let decision = trigger.decision_json(snapshot.end_ms);
         timeline.push(decision.clone());
         meta.decision = Some(decision);
-        meta.audio_events = Some(trigger.audio_events_json(snapshot.start_ms, snapshot.duration_ms));
+        meta.audio_events =
+            Some(trigger.audio_events_json(snapshot.start_ms, snapshot.duration_ms));
         let duration_s = snapshot.duration_ms as f64 / 1000.0;
         let start_s = trigger.trim_start_ms.saturating_sub(snapshot.start_ms) as f64 / 1000.0;
-        let end_s = (trigger.trim_end_ms.saturating_sub(snapshot.start_ms) as f64 / 1000.0)
-            .min(duration_s);
+        let end_s =
+            (trigger.trim_end_ms.saturating_sub(snapshot.start_ms) as f64 / 1000.0).min(duration_s);
         if end_s >= start_s + 5.0 && (start_s > 0.5 || end_s + 0.5 < duration_s) {
             meta.edit_metadata = Some(serde_json::json!({
                 "start": start_s,

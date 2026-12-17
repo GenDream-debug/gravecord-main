@@ -1667,9 +1667,7 @@ impl Root {
                                         .track_scroll(&scroll)
                                         .children(rows),
                                 )
-                                .when(scrollable, |box_| {
-                                    box_.child(super::auto_scrollbar(scroll))
-                                })
+                                .when(scrollable, |box_| box_.child(super::auto_scrollbar(scroll)))
                         }),
                     )
                     .with_priority(2),

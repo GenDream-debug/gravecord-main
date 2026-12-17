@@ -101,7 +101,8 @@ impl Root {
         let close = std::rc::Rc::new(spec.close);
         let close_button = close.clone();
         let close_scrim = close.clone();
-        let gradient = channel_status::header_gradient(color(look.gradient.0), color(look.gradient.1));
+        let gradient =
+            channel_status::header_gradient(color(look.gradient.0), color(look.gradient.1));
         let box_height = spec
             .graphic
             .and_then(|_| graphic_box_height_at(self.viewport.1, look.aspect));

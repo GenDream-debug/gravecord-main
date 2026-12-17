@@ -320,6 +320,7 @@ mod overlay_widgets;
 mod page_shelf;
 mod page_tail;
 mod paste;
+pub(crate) mod perf;
 #[cfg(feature = "capture")]
 mod perf;
 mod permission_spec;
@@ -1987,6 +1988,7 @@ impl Root {
         last_channel::stop_recording();
         // The background updater reaches this session's window through the same channel as the tray.
         crate::updater::attach(updates.clone());
+        perf::load_from_storage();
         let voice = settings::VoiceState::restore();
         let mut setting_choices = voice.choices();
         setting_choices.extend(settings::prefs::restore());
@@ -3637,6 +3639,36 @@ impl Root {
                     // A message in the open channel is read as it arrives.
                     self.read_current_channel_live();
                 }
+                if name == "MESSAGE_DELETE"
+                    && let Some(cid) = data["channel_id"]
+                        .as_str()
+                        .and_then(|id| id.parse::<Id>().ok())
+                    && let Some(mid) = data["id"].as_str().and_then(|id| id.parse::<Id>().ok())
+                {
+                    self.handle_deleted_sync_message(cid, mid, cx);
+                }
+                if matches!(name.as_str(), "MESSAGE_CREATE" | "MESSAGE_UPDATE")
+                    && data["content"]
+                        .as_str()
+                        .is_some_and(|s| s.contains(crate::plugins::local_cosmetics::SHARE_PREFIX))
+                {
+                    if let Some(msg) = dc_state::Message::from_value(&data) {
+                        self.maybe_auto_import_shared_message(&msg, cx);
+                    } else if let Some(id) =
+                        data["id"].as_str().and_then(|id| id.parse::<Id>().ok())
+                        && let Some(cid) = data["channel_id"]
+                            .as_str()
+                            .and_then(|id| id.parse::<Id>().ok())
+                        && let Some(msg) = self
+                            .stores
+                            .messages
+                            .get(&cid)
+                            .and_then(|msgs| msgs.iter().rfind(|m| m.id == id))
+                            .cloned()
+                    {
+                        self.maybe_auto_import_shared_message(&msg, cx);
+                    }
+                }
                 if rebuild_messages {
                     self.rebuild_rows();
                     self.restore_scroll_anchor(message_anchor);
@@ -3877,6 +3909,10 @@ impl Root {
             Update::Fetched { key, body } => {
                 if key.starts_with("local-catalog:") {
                     self.local_catalog_fetched(&key, &body, cx);
+                    return;
+                }
+                if key.starts_with("local-sync:") {
+                    self.handle_local_sync_fetched(&key, &body, cx);
                     return;
                 }
                 let Some(key) = self.search_response_key(key) else {
@@ -21234,6 +21270,8 @@ impl Render for Root {
             .children(self.activity_shelf_layer(window, cx))
             .children(self.activity_dialog_layer(cx))
             .children(self.update_dialog_layer(cx))
+            .children(self.update_banner_layer(cx))
+            .children(self.perf_hud_layer())
             .children(self.oauth_layer(window, cx))
             .children(self.frame_activity_stage_layer(cx))
             .children(self.activity_pip_layer(window, cx))

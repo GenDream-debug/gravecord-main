@@ -583,6 +583,10 @@ impl Cache {
         self.deadline
     }
 
+    fn playing_count(&self) -> usize {
+        self.entries.values().filter(|t| t.playing_now).count()
+    }
+
     /// The region views hosting tiles currently advancing frames, or `None` if a playing tile has an unknown view.
     fn playing_views(&self) -> Option<Vec<EntityId>> {
         let mut views = Vec::new();
@@ -1732,15 +1736,21 @@ impl super::Root {
         // visible unfocused windows keep advancing and pause only when truly hidden.
         // The harness's `gifs still` holds every tile on its first frame, clearing loops as a hard stop.
         let visible = super::memory_release::window_effectively_visible(window);
-        let always =
-            super::plugin_hooks::always_animate_enabled() || crate::plugin_on!("LocalCosmetics");
+        let win_focused =
+            !super::voice_video::client_unfocused(cx) && !super::voice_video::is_fake_unfocused();
+        let pace = super::perf::min_frame_interval(win_focused, visible);
+        let always = (super::plugin_hooks::always_animate_enabled()
+            || crate::plugin_on!("LocalCosmetics"))
+            && pace.is_some();
         let fake_unfocused = super::voice_video::is_fake_unfocused();
         let still = held_still();
-        let focused = super::motion::effective_focus(
-            !super::voice_video::client_unfocused(cx),
-            visible,
-            always && !fake_unfocused,
-        ) && !still;
+        let focused = pace.is_some()
+            && super::motion::effective_focus(
+                !super::voice_video::client_unfocused(cx),
+                visible,
+                always && !fake_unfocused,
+            )
+            && !still;
         let keep_frame = always && !visible && !still && !fake_unfocused;
         let reused = super::regions::reused();
         let work = self.gif_tiles.borrow_mut().prepare_with_options(
@@ -1788,7 +1798,18 @@ impl super::Root {
         }
         let now = Instant::now();
         let np_deadline = self.nameplates.borrow().next_deadline();
-        let coalesced_deadline = coalesce_deadline(work.deadline, np_deadline, now);
+        let coalesced_deadline = if let Some(min_step) = pace {
+            coalesce_deadline(work.deadline, np_deadline, now).map(|d| d.max(now + min_step))
+        } else {
+            None
+        };
+        {
+            let cache = self.gif_tiles.borrow();
+            super::perf::set_gif_tiles_stats(
+                cache.playing_count() as u32,
+                cache.decoded_used() as u64,
+            );
+        }
         // If nameplates is scheduled slightly *earlier* than our wake (within `COALESCE_WINDOW`), push nameplates
         // forward to our wake so both regions update on the same frame and present.
         if let (Some(gif_wake), Some(np_wake)) = (coalesced_deadline, np_deadline)

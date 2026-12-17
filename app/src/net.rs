@@ -1798,9 +1798,7 @@ impl Request {
         let (method, route) = match self {
             Request::Rest { method, route, .. }
             | Request::RestWithCaptcha { method, route, .. }
-            | Request::RestWithContext { method, route, .. } => {
-                (method.as_str(), route.as_str())
-            }
+            | Request::RestWithContext { method, route, .. } => (method.as_str(), route.as_str()),
             Request::RestForm { route, .. } => ("POST", route.as_str()),
             _ => ("-", "-"),
         };
@@ -1892,8 +1890,7 @@ pub(crate) fn inert_refuses(request: &Request, updates: &mpsc::UnboundedSender<U
                 body,
             });
         }
-        Request::PluginService { key, .. }
-        | Request::PluginSongSpotlightHttp { key, .. } => {
+        Request::PluginService { key, .. } | Request::PluginSongSpotlightHttp { key, .. } => {
             let _ = updates.send(Update::Fetched {
                 key: key.clone(),
                 body: json!({"ok": false, "status": 0, "body": null, "refused": true}),
@@ -2655,9 +2652,9 @@ fn emoji_sheets() -> [(&'static str, u32, u32, &'static str); 2] {
 }
 
 fn emoji_cell_packs_present_with(has_file: impl Fn(&str) -> bool) -> bool {
-    emoji_sheets()
-        .iter()
-        .all(|(url, count, columns, prefix)| has_file(&cell_pack_url(url, *count, *columns, prefix)))
+    emoji_sheets().iter().all(|(url, count, columns, prefix)| {
+        has_file(&cell_pack_url(url, *count, *columns, prefix))
+    })
 }
 
 /// Whether both emoji sheets' `GVCELLS2` packs are currently on disk, so loaded visible cells can be dropped after
@@ -3077,7 +3074,13 @@ pub(crate) fn nonce() -> String {
         .fetch_update(
             std::sync::atomic::Ordering::Relaxed,
             std::sync::atomic::Ordering::Relaxed,
-            |prev| Some(if base > prev { base } else { prev.saturating_add(1) }),
+            |prev| {
+                Some(if base > prev {
+                    base
+                } else {
+                    prev.saturating_add(1)
+                })
+            },
         )
         .map_or(base, |prev| {
             if base > prev {
@@ -4999,9 +5002,8 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
             }
             Request::PluginSongSpotlightValidate { key, songs } => {
                 tokio::spawn(async move {
-                    let ok =
-                        song_spotlight::validate_many_async(&dc_http::plain::client(), &songs)
-                            .await;
+                    let ok = song_spotlight::validate_many_async(&dc_http::plain::client(), &songs)
+                        .await;
                     let _ = updates.send(Update::Fetched {
                         key,
                         body: json!({"ok": ok}),
@@ -5041,12 +5043,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                 let updates = updates.clone();
                 tokio::spawn(async move {
                     file_upload::run_upload_batch(
-                        client,
-                        updates,
-                        batch_id,
-                        sources,
-                        *config,
-                        force_send,
+                        client, updates, batch_id, sources, *config, force_send,
                     )
                     .await;
                 });
@@ -5061,8 +5058,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                 translate_to,
             } => {
                 tokio::spawn(async move {
-                    let body =
-                        fetch_music_lyrics(&artist, &title, translate_to.as_deref()).await;
+                    let body = fetch_music_lyrics(&artist, &title, translate_to.as_deref()).await;
                     let _ = updates.send(Update::Fetched { key, body });
                 });
             }
@@ -5617,11 +5613,10 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                         !key.starts_with("shop:img:") && disk_cacheable_raw_image(&key, &url);
                     if key.starts_with("shop:img:") {
                         let (at, drawn_in) = (url.clone(), shop_box);
-                        let cached = disk_cache_io(move || {
-                            crate::ui::shop::art_cache::read(&at, drawn_in)
-                        })
-                        .await
-                        .flatten();
+                        let cached =
+                            disk_cache_io(move || crate::ui::shop::art_cache::read(&at, drawn_in))
+                                .await
+                                .flatten();
                         if let Some(cached) = cached {
                             let flattened_anim = is_shop_animated_url(&url)
                                 && !crate::ui::gif_tiles::animated(&cached.bytes);
@@ -5756,10 +5751,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                                 } else {
                                     false
                                 };
-                                (
-                                    tx,
-                                    inserted.then(|| InFlightUrlGuard { key: dedup_key }),
-                                )
+                                (tx, inserted.then(|| InFlightUrlGuard { key: dedup_key }))
                             };
                             let _slot = IMAGE_FETCHES.acquire().await;
                             #[cfg(feature = "capture")]
@@ -7080,11 +7072,7 @@ async fn fetch_music_lyrics(artist: &str, title: &str, translate_to: Option<&str
     let rewritten = dc_proto::replay::rewrite("https://lyrica.thororen.com/lyrics/");
     let res = match dc_http::plain::client()
         .get(rewritten.as_ref())
-        .query(&[
-            ("artist", artist),
-            ("song", title),
-            ("timestamps", "true"),
-        ])
+        .query(&[("artist", artist), ("song", title), ("timestamps", "true")])
         .send()
         .await
     {
@@ -7108,7 +7096,8 @@ async fn fetch_music_lyrics(artist: &str, title: &str, translate_to: Option<&str
         .filter(|l| !l.is_empty() && *l != "auto")
     {
         let mut translated_lines = Vec::with_capacity(lines.len());
-        let gtx_url = dc_proto::replay::rewrite("https://translate.googleapis.com/translate_a/single");
+        let gtx_url =
+            dc_proto::replay::rewrite("https://translate.googleapis.com/translate_a/single");
         let joined: String = lines
             .iter()
             .map(|l| l.text.as_deref().unwrap_or(""))
@@ -7161,8 +7150,9 @@ async fn fetch_music_lyrics(artist: &str, title: &str, translate_to: Option<&str
     })
 }
 
-type TidalSessionSlot =
-    std::sync::OnceLock<std::sync::Mutex<Option<(String, tokio::sync::mpsc::UnboundedSender<String>)>>>;
+type TidalSessionSlot = std::sync::OnceLock<
+    std::sync::Mutex<Option<(String, tokio::sync::mpsc::UnboundedSender<String>)>>,
+>;
 
 fn tidal_ws_dispatch(
     updates: &tokio::sync::mpsc::UnboundedSender<Update>,
@@ -8239,7 +8229,10 @@ Connection: close
         assert_eq!(entry["title"], "Clutch");
         assert_eq!(entry["application_id"], "123456");
         assert_eq!(entry["clip_created_at"], "2026-12-09T14:00:00Z");
-        assert_eq!(entry["clip_participant_ids"], serde_json::json!(["111", "222"]));
+        assert_eq!(
+            entry["clip_participant_ids"],
+            serde_json::json!(["111", "222"])
+        );
         assert_eq!(entry["clip_events_timeline"].as_array().unwrap().len(), 1);
     }
 }
@@ -8725,7 +8718,10 @@ mod sheet_tests {
         // Short header, truncated body, and trailing byte.
         assert_eq!(read_cell_pack_table(&mut Cursor::new(&raw[..19]), 19), None);
         assert_eq!(
-            read_cell_pack_table(&mut Cursor::new(&raw[..raw.len() - 1]), (raw.len() - 1) as u64),
+            read_cell_pack_table(
+                &mut Cursor::new(&raw[..raw.len() - 1]),
+                (raw.len() - 1) as u64
+            ),
             None
         );
         let with_trailing = [raw.as_slice(), &[0]].concat();
@@ -8802,9 +8798,10 @@ mod sheet_tests {
         let bmp_decoded = image::load_from_memory_with_format(&bmp, image::ImageFormat::Bmp)
             .unwrap()
             .to_rgba8();
-        let png_decoded = image::load_from_memory_with_format(&png.into_inner(), image::ImageFormat::Png)
-            .unwrap()
-            .to_rgba8();
+        let png_decoded =
+            image::load_from_memory_with_format(&png.into_inner(), image::ImageFormat::Png)
+                .unwrap()
+                .to_rgba8();
         assert_eq!(bmp_decoded.as_raw(), &rgba);
         assert_eq!(bmp_decoded.as_raw(), png_decoded.as_raw());
 
@@ -9075,7 +9072,9 @@ mod sheet_tests {
         assert!(is_high_priority_image(
             "custom:https://cdn.discordapp.com/avatars/5/h.png"
         ));
-        assert!(!is_high_priority_image("shop:img:https://cdn.discordapp.com/collectibles-shop/1/static"));
+        assert!(!is_high_priority_image(
+            "shop:img:https://cdn.discordapp.com/collectibles-shop/1/static"
+        ));
         assert!(is_chrome_priority_image("guild:123"));
         assert!(is_chrome_priority_image("badge:staff"));
         assert!(is_chrome_priority_image("badge-art:staff"));
@@ -9118,8 +9117,12 @@ mod sheet_tests {
         assert!(is_immutable_cdn_url(
             "https://cdn.discordapp.com/clan-badges/1/c.png"
         ));
-        assert!(!is_immutable_cdn_url("https://example.com/avatars/1/abc.png"));
-        assert!(!is_immutable_cdn_url("https://cdn.discordapp.com/api/v9/users/@me"));
+        assert!(!is_immutable_cdn_url(
+            "https://example.com/avatars/1/abc.png"
+        ));
+        assert!(!is_immutable_cdn_url(
+            "https://cdn.discordapp.com/api/v9/users/@me"
+        ));
         assert!(is_shop_animated_url(
             "https://cdn.discordapp.com/media/v1/collectibles-shop/12345/animated?size=256"
         ));

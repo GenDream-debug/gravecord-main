@@ -385,7 +385,7 @@ fn switch_icon(on: bool) -> Option<AnyElement> {
 }
 
 /// The same switch for a row that is not one of the generated pages' keys (a server in a list): the click calls back.
-pub(super) fn plain_switch(
+pub(in crate::ui) fn plain_switch(
     id: SharedString,
     on: bool,
     changed: impl Fn(&mut Root, bool) + 'static,

@@ -680,7 +680,8 @@ impl Root {
         if let Some(b64) = pdf_b64 {
             match base64::engine::general_purpose::STANDARD.decode(b64.trim()) {
                 Ok(bytes) => {
-                    let Some(folder) = crate::storage::home_dir().map(|h| h.join("Downloads")) else {
+                    let Some(folder) = crate::storage::home_dir().map(|h| h.join("Downloads"))
+                    else {
                         receipt.error = Some("Could not locate Downloads folder.".to_owned());
                         cx.notify();
                         return;
@@ -1394,7 +1395,8 @@ impl Root {
                                         }
                                         m.show_errors = true;
                                         if let Some(ps_id) = m.payment_source_id.clone() {
-                                            if !validate_billing_address(&m.values, m.mode).is_empty()
+                                            if !validate_billing_address(&m.values, m.mode)
+                                                .is_empty()
                                             {
                                                 cx.notify();
                                                 return;
@@ -1429,11 +1431,7 @@ impl Root {
                                     .child(
                                         text(14., 18., 600., "--control-primary-text-default")
                                             .child(if payment_source_id.is_some() {
-                                                if is_busy {
-                                                    "Saving..."
-                                                } else {
-                                                    "Save"
-                                                }
+                                                if is_busy { "Saving..." } else { "Save" }
                                             } else {
                                                 dc_intl::t("PDTjLN")
                                             }),
@@ -1557,11 +1555,13 @@ mod tests {
             })),
             Err("Invalid address".to_owned())
         );
-        assert!(parse_billing_invoice_response(&json!({
-            "ok": false,
-            "status": 0,
-            "body": null
-        }))
-        .is_err());
+        assert!(
+            parse_billing_invoice_response(&json!({
+                "ok": false,
+                "status": 0,
+                "body": null
+            }))
+            .is_err()
+        );
     }
 }

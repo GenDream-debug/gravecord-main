@@ -214,7 +214,10 @@ impl Root {
     }
 
     /// Floating magnifying lens painted above the lightbox stage and controls while left-held on a picture.
-    pub(in crate::ui) fn image_zoom_overlay(&self, picture: Arc<gpui::Image>) -> Option<AnyElement> {
+    pub(in crate::ui) fn image_zoom_overlay(
+        &self,
+        picture: Arc<gpui::Image>,
+    ) -> Option<AnyElement> {
         let lens = current()?;
         let (Some(held), Some(bounds)) =
             (HELD.with(Cell::get), PICTURE.with(|cell| *cell.borrow()))

@@ -474,13 +474,17 @@ impl Root {
                     .overflow_hidden()
                     .relative()
                     .bg(banner)
-                    .children(banner_img.map(|image| {
-                        img(image)
-                            .size_full()
-                            .rounded_t(px(6.))
-                            .object_fit(gpui::ObjectFit::Cover)
-                    }))
-                    .children(live_banner),
+                    .children(if let Some(live) = live_banner {
+                        Some(live)
+                    } else {
+                        banner_img.map(|image| {
+                            img(image)
+                                .size_full()
+                                .rounded_t(px(6.))
+                                .object_fit(gpui::ObjectFit::Cover)
+                                .into_any_element()
+                        })
+                    }),
             )
             // `avatar_WRLIGC`: 80px, ringed by 6px of the card, its status dot at the lower right.
             .child(
@@ -499,32 +503,34 @@ impl Root {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(self.with_tip(
-                                "self-popout-avatar-tip",
-                                super::tooltip::Tip::text(
-                                    dc_intl::t!("+Xp3hq"),
-                                    super::tooltip::Side::Top,
+                            .child(
+                                self.with_tip(
+                                    "self-popout-avatar-tip",
+                                    super::tooltip::Tip::text(
+                                        dc_intl::t!("+Xp3hq"),
+                                        super::tooltip::Side::Top,
+                                    ),
+                                    div()
+                                        .id("self-popout-avatar")
+                                        .group("self-popout-avatar")
+                                        .relative()
+                                        .size(px(80.))
+                                        .rounded_full()
+                                        .cursor_pointer()
+                                        .child(self.profile_avatar_hoverable(
+                                            &user,
+                                            self.guild,
+                                            &self.stores.status,
+                                            "self-popout-avatar",
+                                            cx,
+                                        ))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.profile = None;
+                                            this.open_full_profile(user.id, window, cx);
+                                        })),
+                                    cx,
                                 ),
-                                div()
-                                    .id("self-popout-avatar")
-                                    .group("self-popout-avatar")
-                                    .relative()
-                                    .size(px(80.))
-                                    .rounded_full()
-                                    .cursor_pointer()
-                                    .child(self.profile_avatar_hoverable(
-                                        &user,
-                                        self.guild,
-                                        &self.stores.status,
-                                        "self-popout-avatar",
-                                        cx,
-                                    ))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.profile = None;
-                                        this.open_full_profile(user.id, window, cx);
-                                    })),
-                                cx,
-                            )),
+                            ),
                     ),
             )
             .child({
@@ -643,7 +649,10 @@ impl Root {
                         )
                         .after(300);
                         let target = div()
-                            .id(SharedString::from(format!("self-popout-pronouns-{}", user.id)))
+                            .id(SharedString::from(format!(
+                                "self-popout-pronouns-{}",
+                                user.id
+                            )))
                             .mr(px(2.))
                             .child(pronouns);
                         this.child(

@@ -5091,11 +5091,11 @@ impl Root {
                     .child(label.into()),
             )
             .when(caret, |this| {
-                this.child(
-                    div()
-                        .flex_none()
-                        .child(icon("menu_caret_right", 20., "--interactive-icon-default")),
-                )
+                this.child(div().flex_none().child(icon(
+                    "menu_caret_right",
+                    20.,
+                    "--interactive-icon-default",
+                )))
             })
             .children(checked.map(|on| {
                 div()

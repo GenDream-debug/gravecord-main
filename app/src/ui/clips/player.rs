@@ -272,7 +272,10 @@ impl Feeder {
 
     fn feed_unit(&mut self, unit: &Unit) -> Result<Vec<(i64, Picture)>, DecodeError> {
         self.needs_flush = true;
-        match self.decoder.decode_vod(&unit.data, pts_100ns(unit.start_ms)) {
+        match self
+            .decoder
+            .decode_vod(&unit.data, pts_100ns(unit.start_ms))
+        {
             Ok(frames) => Ok(frames),
             Err(error) => {
                 self.fed = None;
@@ -717,7 +720,10 @@ fn next_unit_due_ms(units: &[Unit], pic_ms: u64, origin: u64) -> u64 {
         .map_or(u64::MAX, |unit| unit.start_ms.saturating_sub(origin))
 }
 
-fn poll_command(receiver: &Receiver<Command>, size: &mut (u32, u32)) -> ControlFlow<Option<Command>> {
+fn poll_command(
+    receiver: &Receiver<Command>,
+    size: &mut (u32, u32),
+) -> ControlFlow<Option<Command>> {
     loop {
         match receiver.try_recv() {
             Ok(Command::Pause) => return ControlFlow::Break(None),
@@ -1051,8 +1057,7 @@ fn play(
                 }
                 let next_due = next_unit_due_ms(units, pic_ms, origin);
                 let late = clock.elapsed() > Duration::from_millis(next_due);
-                if (!presented_any
-                    || should_present_frame(late, last_presented.elapsed(), skipped))
+                if (!presented_any || should_present_frame(late, last_presented.elapsed(), skipped))
                     && let Some(frame) = to_frame_play(&picture, *size, pic_ms.max(origin), serial)
                 {
                     *shared.frame.lock().unwrap() = Some(frame);

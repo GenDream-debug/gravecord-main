@@ -561,10 +561,7 @@ impl Root {
         ) {
             return None;
         }
-        if let Some([a, b]) = self
-            .local_cosmetics_for(user)
-            .and_then(|c| c.theme_colors)
-        {
+        if let Some([a, b]) = self.local_cosmetics_for(user).and_then(|c| c.theme_colors) {
             let viewer = super::theme();
             return Some(ProfileTheme::new(
                 (a, b),
@@ -2536,13 +2533,20 @@ impl Root {
                     .overflow_hidden()
                     .relative()
                     .bg(banner)
-                    .children(self.profile_banner_image(user_id).map(|image| {
-                        img(image)
-                            .size_full()
-                            .rounded_t(px(6.))
-                            .object_fit(gpui::ObjectFit::Cover)
-                    }))
-                    .children(self.live_banner(user_id, 300., 105., cx)),
+                    .children({
+                        let live = self.live_banner(user_id, 300., 105., cx);
+                        if let Some(live) = live {
+                            Some(live)
+                        } else {
+                            self.profile_banner_image(user_id).map(|image| {
+                                img(image)
+                                    .size_full()
+                                    .rounded_t(px(6.))
+                                    .object_fit(gpui::ObjectFit::Cover)
+                                    .into_any_element()
+                            })
+                        }
+                    }),
             )
             .child(self.sidebar_avatar(user, &palette, left, top, cx))
             .children(self.sidebar_status_bubble(user, &palette, 105., window, cx));
@@ -2792,13 +2796,20 @@ impl Root {
                     .overflow_hidden()
                     .relative()
                     .bg(banner)
-                    .children(self.profile_banner_image(user_id).map(|image| {
-                        img(image)
-                            .size_full()
-                            .rounded_t(px(6.))
-                            .object_fit(gpui::ObjectFit::Cover)
-                    }))
-                    .children(self.live_banner(user_id, 340., 120., cx)),
+                    .children({
+                        let live = self.live_banner(user_id, 340., 120., cx);
+                        if let Some(live) = live {
+                            Some(live)
+                        } else {
+                            self.profile_banner_image(user_id).map(|image| {
+                                img(image)
+                                    .size_full()
+                                    .rounded_t(px(6.))
+                                    .object_fit(gpui::ObjectFit::Cover)
+                                    .into_any_element()
+                            })
+                        }
+                    }),
             )
             .child(self.sidebar_avatar(user, &palette, 16., 72., cx))
             .children(self.sidebar_status_bubble(user, &palette, 120., window, cx));

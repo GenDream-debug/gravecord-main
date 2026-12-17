@@ -607,8 +607,12 @@ pub(crate) struct Purchase {
     pub preview_currency: Option<String>,
     pub submitting: bool,
     pub auth_redirect_url: Option<String>,
-    pub last_submit_request:
-        Option<(reqwest::Method, String, serde_json::Value, Option<serde_json::Value>)>,
+    pub last_submit_request: Option<(
+        reqwest::Method,
+        String,
+        serde_json::Value,
+        Option<serde_json::Value>,
+    )>,
     /// Modules 671334 & 677959: Add Payment Card provider/validation and Gift Card Balance Redeem state.
     pub extra: CheckoutExtraState,
 }
@@ -1421,15 +1425,16 @@ impl Root {
                 }
             }
         }
-        let default_source = super::settings::payment_sources::sources_of(self.nitro.sources.as_ref())
-            .into_iter()
-            .find(|s| s.is_default && !s.invalid)
-            .or_else(|| {
-                super::settings::payment_sources::sources_of(self.nitro.sources.as_ref())
-                    .into_iter()
-                    .find(|s| !s.invalid)
-            })
-            .map(|s| s.id);
+        let default_source =
+            super::settings::payment_sources::sources_of(self.nitro.sources.as_ref())
+                .into_iter()
+                .find(|s| s.is_default && !s.invalid)
+                .or_else(|| {
+                    super::settings::payment_sources::sources_of(self.nitro.sources.as_ref())
+                        .into_iter()
+                        .find(|s| !s.invalid)
+                })
+                .map(|s| s.id);
         let mut purchase = Purchase::new(gift, Step::Plans, sku::TIER_2, true);
         purchase.recipient = recipient;
         purchase.recipient_user = recipient_user;
@@ -1496,7 +1501,12 @@ impl Root {
     }
 
     /// A card's Subscribe with its option selected: straight to Checkout.
-    pub(in crate::ui) fn open_checkout(&mut self, plan_sku: u64, yearly: bool, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn open_checkout(
+        &mut self,
+        plan_sku: u64,
+        yearly: bool,
+        cx: &mut Context<Self>,
+    ) {
         #[cfg(not(feature = "capture"))]
         if self.stores.account.email.is_none() {
             self.open_claim_before_purchase(None, None, cx);
@@ -1508,15 +1518,16 @@ impl Root {
             return;
         }
         self.request_nitro();
-        let default_source = super::settings::payment_sources::sources_of(self.nitro.sources.as_ref())
-            .into_iter()
-            .find(|s| s.is_default && !s.invalid)
-            .or_else(|| {
-                super::settings::payment_sources::sources_of(self.nitro.sources.as_ref())
-                    .into_iter()
-                    .find(|s| !s.invalid)
-            })
-            .map(|s| s.id);
+        let default_source =
+            super::settings::payment_sources::sources_of(self.nitro.sources.as_ref())
+                .into_iter()
+                .find(|s| s.is_default && !s.invalid)
+                .or_else(|| {
+                    super::settings::payment_sources::sources_of(self.nitro.sources.as_ref())
+                        .into_iter()
+                        .find(|s| !s.invalid)
+                })
+                .map(|s| s.id);
         let mut purchase = Purchase::new(false, Step::Checkout, plan_sku, yearly);
         purchase.selected_payment_source_id = default_source;
         self.nitro.purchase = Some(purchase);
@@ -2223,7 +2234,11 @@ impl Root {
 
         if let Some(uid) = recipient_id {
             if let Some(profile_wl) = self.fetched.get(&format!("profile-wishlist:{uid}")) {
-                for entry in profile_wl["wishlist_items"].as_array().into_iter().flatten() {
+                for entry in profile_wl["wishlist_items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                {
                     let sku_obj = &entry["sku"];
                     let sku_id = sku_obj["id"]
                         .as_str()
@@ -2624,11 +2639,9 @@ impl Root {
                         .justify_center()
                         .gap(px(6.))
                         .map(|this| match chosen {
-                            Some(texts) => this.children(
-                                texts
-                                    .into_iter()
-                                    .map(|text| Self::nitro_text(text, 13., 18., 600., "--text-strong")),
-                            ),
+                            Some(texts) => this.children(texts.into_iter().map(|text| {
+                                Self::nitro_text(text, 13., 18., 600., "--text-strong")
+                            })),
                             None => this
                                 .child(icon(glyph, 14., "--icon-strong"))
                                 .child(Self::nitro_text(label, 14., 18., 600., "--text-strong")),
@@ -2691,7 +2704,9 @@ impl Root {
             .children(GIFT_STYLE_OPTIONS.into_iter().map(|(style_id, label)| {
                 let active = selected_style == style_id;
                 div()
-                    .id(gpui::SharedString::from(format!("nitro-gift-style-{style_id}")))
+                    .id(gpui::SharedString::from(format!(
+                        "nitro-gift-style-{style_id}"
+                    )))
                     .px(px(8.))
                     .py(px(4.))
                     .rounded(px(6.))
@@ -2724,18 +2739,17 @@ impl Root {
                     .child(label)
             }));
         // The 435x338.3 picture ends 3px above its box's bottom (module 446263 renders it 900x700).
-        let picture = div().relative().flex_none().h(px(312.)).child(
-            div()
-                .absolute()
-                .top(px(-29.3))
-                .left_0()
-                .child(if crate::storage::is_capture_run() {
-                    self.nitro_art("gift-box-lottie", 435., 338.3)
-                        .into_any_element()
-                } else {
-                    self.gift_box_animation(435., 338.3, window, cx)
-                }),
-        );
+        let picture =
+            div().relative().flex_none().h(px(312.)).child(
+                div().absolute().top(px(-29.3)).left_0().child(
+                    if crate::storage::is_capture_run() {
+                        self.nitro_art("gift-box-lottie", 435., 338.3)
+                            .into_any_element()
+                    } else {
+                        self.gift_box_animation(435., 338.3, window, cx)
+                    },
+                ),
+            );
         let left = div()
             .flex_none()
             .w(px(435.))
@@ -2804,13 +2818,7 @@ impl Root {
                 .items_center()
                 .gap(px(8.))
                 .child(face)
-                .child(Self::nitro_text(
-                    display,
-                    14.,
-                    18.,
-                    500.,
-                    "--text-strong",
-                ))
+                .child(Self::nitro_text(display, 14., 18., 500., "--text-strong"))
                 .child(
                     div()
                         .text_size(px(12.))
@@ -6684,7 +6692,14 @@ impl Root {
         let req = if p.gift {
             gift_sku_preview_request(p.sku, plan.id, src_id.as_deref(), &currency, qty)
         } else if let Some(sub) = active_sub {
-            subscription_preview_request(&sub.id, plan.id, src_id.as_deref(), &currency, false, true)
+            subscription_preview_request(
+                &sub.id,
+                plan.id,
+                src_id.as_deref(),
+                &currency,
+                false,
+                true,
+            )
         } else {
             new_subscription_preview_request(plan.id, src_id.as_deref(), &currency)
         };
@@ -6700,32 +6715,47 @@ impl Root {
                 .collect();
         let active_sub = self.premium_subscription();
         let gift_qty = self.gift_quantity().unwrap_or(1);
-        let (sku, yearly, gift, direct_gift, recipient_user, gift_style, sound, confetti, msg_ed, src_id, token, load_id, preview_total, preview_cur, review_sub) =
-            match self.nitro.purchase.as_ref() {
-                Some(p) => {
-                    if p.submitting || p.preview_loading || p.extra.purchase_uncertain {
-                        return;
-                    }
-                    (
-                        p.sku,
-                        p.yearly,
-                        p.gift,
-                        p.direct_gift,
-                        p.recipient_user,
-                        p.gift_style,
-                        p.sound.clone(),
-                        p.confetti.clone(),
-                        p.message.clone(),
-                        p.selected_payment_source_id.clone(),
-                        p.purchase_token.clone(),
-                        p.load_id.clone(),
-                        p.preview_total,
-                        p.preview_currency.clone(),
-                        p.review.subtotal_cents,
-                    )
+        let (
+            sku,
+            yearly,
+            gift,
+            direct_gift,
+            recipient_user,
+            gift_style,
+            sound,
+            confetti,
+            msg_ed,
+            src_id,
+            token,
+            load_id,
+            preview_total,
+            preview_cur,
+            review_sub,
+        ) = match self.nitro.purchase.as_ref() {
+            Some(p) => {
+                if p.submitting || p.preview_loading || p.extra.purchase_uncertain {
+                    return;
                 }
-                None => return,
-            };
+                (
+                    p.sku,
+                    p.yearly,
+                    p.gift,
+                    p.direct_gift,
+                    p.recipient_user,
+                    p.gift_style,
+                    p.sound.clone(),
+                    p.confetti.clone(),
+                    p.message.clone(),
+                    p.selected_payment_source_id.clone(),
+                    p.purchase_token.clone(),
+                    p.load_id.clone(),
+                    p.preview_total,
+                    p.preview_currency.clone(),
+                    p.review.subtotal_cents,
+                )
+            }
+            None => return,
+        };
 
         let source = src_id
             .as_deref()
@@ -6769,9 +6799,7 @@ impl Root {
             let mut opts = serde_json::json!({
                 "gift_style": gift_style,
             });
-            if direct_gift
-                && let Some(uid) = recipient_user
-            {
+            if direct_gift && let Some(uid) = recipient_user {
                 let custom_message = msg_ed
                     .as_ref()
                     .map(|ed| ed.read(cx).text().to_owned())
@@ -7548,10 +7576,14 @@ mod tests {
 
     #[test]
     fn subscription_preview_and_gift_requests_use_official_methods() {
-        let crate::net::Request::Rest {
-            method, route, ..
-        } = super::subscription_preview_request("sub_1", 511651880837840896, Some("ps_1"), "usd", false, true)
-        else {
+        let crate::net::Request::Rest { method, route, .. } = super::subscription_preview_request(
+            "sub_1",
+            511651880837840896,
+            Some("ps_1"),
+            "usd",
+            false,
+            true,
+        ) else {
             panic!("expected Rest request");
         };
         assert_eq!(method, reqwest::Method::PATCH);
@@ -7572,7 +7604,13 @@ mod tests {
             method: gift_method,
             route: gift_route,
             ..
-        } = super::gift_sku_preview_request(521847234246082599, 511651885459963904, Some("ps_1"), "usd", 1)
+        } = super::gift_sku_preview_request(
+            521847234246082599,
+            511651885459963904,
+            Some("ps_1"),
+            "usd",
+            1,
+        )
         else {
             panic!("expected Rest request");
         };
@@ -7584,7 +7622,13 @@ mod tests {
 
         let crate::net::Request::Rest {
             route: bulk_route, ..
-        } = super::gift_sku_preview_request(521847234246082599, 511651885459963904, Some("ps_1"), "usd", 5)
+        } = super::gift_sku_preview_request(
+            521847234246082599,
+            511651885459963904,
+            Some("ps_1"),
+            "usd",
+            5,
+        )
         else {
             panic!("expected Rest request");
         };

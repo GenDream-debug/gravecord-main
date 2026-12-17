@@ -175,7 +175,7 @@ fn redirects_stay_on_the_feed_host_and_github_may_use_its_download_host() {
     let github = Url::parse(DEFAULT_FEED).unwrap();
     assert!(go(
         &github,
-        "https://github.com/LoreanXavier/gravecord/releases/download/v1/gravecord-setup.exe"
+        "https://github.com/GenDream-debug/gravecord-main/releases/download/v1/gravecord-setup.exe"
     ));
     assert!(go(
         &github,
@@ -345,6 +345,11 @@ fn ready_in(dir: &Path, data: &[u8]) -> Ready {
             sha256: digest(data),
             prerelease: false,
             appimage: None,
+            kind: Asset::Setup,
+            notes: String::new(),
+            html_url: None,
+            checksum_url: None,
+            has_digest: true,
         },
         path,
     }
@@ -512,7 +517,9 @@ fn handle(
             if let Some((start, end)) = trimmed.split_once('-')
                 && let Ok(from) = start.parse::<usize>()
             {
-                let to = (!end.is_empty()).then(|| end.parse::<usize>().ok()).flatten();
+                let to = (!end.is_empty())
+                    .then(|| end.parse::<usize>().ok())
+                    .flatten();
                 range = Some((from, to));
             }
         }
@@ -553,8 +560,8 @@ fn handle(
                 } else {
                     let slice = &body[from..=end];
                     let extra = format!("Content-Range: bytes {from}-{end}/{}\r\n", body.len());
-                    let _ =
-                        stream.write_all(head("206 Partial Content", &extra, slice.len()).as_bytes());
+                    let _ = stream
+                        .write_all(head("206 Partial Content", &extra, slice.len()).as_bytes());
                     let _ = stream.write_all(slice);
                 }
             }
@@ -882,24 +889,23 @@ fn nightly_builds_update_in_order_and_channels_do_not_cross_by_themselves() {
 
 #[test]
 fn each_channel_has_a_feed_on_github_and_its_downloads_are_allowed() {
-    let repository = "https://github.com/LoreanXavier/gravecord";
+    let repository = "https://github.com/GenDream-debug/gravecord-main";
     assert_eq!(Channel::Stable.feed(repository), DEFAULT_FEED);
     let nightly = Channel::Nightly.feed(&format!("{repository}/"));
     assert_eq!(
         nightly,
-        "https://api.github.com/repos/LoreanXavier/gravecord/releases/tags/nightly"
+        "https://api.github.com/repos/GenDream-debug/gravecord-main/releases/tags/nightly"
     );
     let feed = Policy::STRICT.feed_url(&nightly).unwrap();
     let go = |to: &str| redirect_allowed(&feed, &Url::parse(to).unwrap(), Policy::STRICT);
     assert!(go(
-        "https://github.com/LoreanXavier/gravecord/releases/download/nightly/gravecord-setup.exe"
+        "https://github.com/GenDream-debug/gravecord-main/releases/download/nightly/gravecord-setup.exe"
     ));
     assert!(go("https://release-assets.githubusercontent.com/x"));
     assert!(go("https://objects.githubusercontent.com/x"));
     assert!(!go("https://example.com/x"));
     // The API names the file on github.com, which the API's answer may point at; another host may not.
-    let at =
-        "https://github.com/LoreanXavier/gravecord/releases/download/nightly/gravecord-setup.exe";
+    let at = "https://github.com/GenDream-debug/gravecord-main/releases/download/nightly/gravecord-setup.exe";
     let json = feed_json("0.0.0-nightly.202611171830", at, b"x");
     let manifest = Manifest::parse(json.as_bytes(), &feed, Policy::STRICT).unwrap();
     assert_eq!(manifest.url.as_str(), at);
@@ -923,11 +929,15 @@ async fn a_nightly_feed_is_offered_and_downloaded_end_to_end() {
     let client = client_for(&feed);
     let current = version("0.0.0-nightly.202611171830");
     let accept = |offered: &Version| is_offer(&current, offered, Channel::Nightly);
-    let Check::Available(manifest) =
-        check_offer(&client, &feed, Policy::loopback_for_tests(), Asset::Setup, &accept)
-            .await
-            .unwrap()
-    else {
+    let Check::Available(manifest) = check_offer(
+        &client,
+        &feed,
+        Policy::loopback_for_tests(),
+        Asset::Setup,
+        &accept,
+    )
+    .await
+    .unwrap() else {
         panic!("a newer nightly must be offered");
     };
     let dir = Scratch::new("nightly");
@@ -946,9 +956,15 @@ async fn a_nightly_feed_is_offered_and_downloaded_end_to_end() {
     let same = version("0.0.0-nightly.202611172045");
     let again = |offered: &Version| is_offer(&same, offered, Channel::Nightly);
     assert_eq!(
-        check_offer(&client, &feed, Policy::loopback_for_tests(), Asset::Setup, &again)
-            .await
-            .unwrap(),
+        check_offer(
+            &client,
+            &feed,
+            Policy::loopback_for_tests(),
+            Asset::Setup,
+            &again
+        )
+        .await
+        .unwrap(),
         Check::NoUpdate
     );
 }
@@ -1095,11 +1111,14 @@ async fn parallel_range_download_assembles_resumes_and_falls_back_on_200() {
     ]));
     let feed = server.url("/update.json");
     let client = client_for(&feed);
-    let Check::Available(manifest) =
-        check(&client, &feed, Policy::loopback_for_tests(), &version("0.1.0"))
-            .await
-            .unwrap()
-    else {
+    let Check::Available(manifest) = check(
+        &client,
+        &feed,
+        Policy::loopback_for_tests(),
+        &version("0.1.0"),
+    )
+    .await
+    .unwrap() else {
         panic!("expected update");
     };
     let dir = Scratch::new("parallel-fresh");
@@ -1140,8 +1159,7 @@ async fn parallel_range_download_assembles_resumes_and_falls_back_on_200() {
         &version("0.1.0"),
     )
     .await
-    .unwrap()
-    else {
+    .unwrap() else {
         panic!("expected update");
     };
     let dir_plain = Scratch::new("parallel-fallback");
@@ -1227,6 +1245,11 @@ fn staged_in(dir: &Path, version: &str, key: &ed25519_dalek::SigningKey) -> Read
             sha256: digest(&setup),
             prerelease: false,
             appimage: None,
+            kind: Asset::Setup,
+            notes: String::new(),
+            html_url: None,
+            checksum_url: None,
+            has_digest: true,
         },
         path,
     }
@@ -1303,10 +1326,7 @@ async fn a_staged_older_version_is_replaced_when_the_feed_has_a_newer_one() {
     // The prior staged setup stays intact on disk until the ready slot swaps.
     assert_eq!(
         files_in(&dir.0),
-        [
-            "gravecord-setup-0.5.0.exe",
-            "gravecord-setup-0.6.0.exe"
-        ]
+        ["gravecord-setup-0.5.0.exe", "gravecord-setup-0.6.0.exe"]
     );
     let slot = Mutex::new(Some(staged));
     let committed = install_staged(&slot, &dir.0, ready.clone());
@@ -1436,7 +1456,12 @@ fn appimage_release_json(version: &str, image: &[u8], base: &Url) -> String {
 }
 
 /// The signed manifest `cargo xtask package-linux --appimage` writes.
-fn appimage_manifest(version: &str, name: &str, image: &[u8], key: &ed25519_dalek::SigningKey) -> Vec<u8> {
+fn appimage_manifest(
+    version: &str,
+    name: &str,
+    image: &[u8],
+    key: &ed25519_dalek::SigningKey,
+) -> Vec<u8> {
     use ed25519_dalek::Signer;
     let manifest = serde_json::json!({
         "format": 1,
@@ -1469,7 +1494,9 @@ fn control_file(image: &[u8]) -> Vec<u8> {
 }
 
 fn appimage_bytes(seed: u8) -> Vec<u8> {
-    (0..64 * 1024).map(|index| (index as u8).wrapping_mul(31) ^ seed).collect()
+    (0..64 * 1024)
+        .map(|index| (index as u8).wrapping_mul(31) ^ seed)
+        .collect()
 }
 
 #[test]
@@ -1478,17 +1505,25 @@ fn an_appimage_release_names_its_appimage_control_file_and_signed_manifest() {
     let image = appimage_bytes(1);
     let json = appimage_release_json("0.6.0", &image, &base);
     let feed = Url::parse("https://api.github.com/repos/o/r/releases/latest").unwrap();
-    let manifest = Manifest::parse_for(json.as_bytes(), &feed, Policy::STRICT, Asset::AppImage).unwrap();
+    let manifest =
+        Manifest::parse_for(json.as_bytes(), &feed, Policy::STRICT, Asset::AppImage).unwrap();
     assert_eq!(manifest.name, APPIMAGE);
     assert_eq!(manifest.size, image.len() as u64);
     let assets = manifest.appimage.unwrap();
     assert!(assets.zsync.as_str().ends_with(".AppImage.zsync"));
     assert!(assets.manifest.as_str().ends_with(".AppImage.manifest"));
     // The setup is what a Windows copy takes from the same release.
-    assert_eq!(Manifest::parse(json.as_bytes(), &feed, Policy::STRICT).unwrap().name, SETUP_ASSET);
+    assert_eq!(
+        Manifest::parse(json.as_bytes(), &feed, Policy::STRICT)
+            .unwrap()
+            .name,
+        SETUP_ASSET
+    );
     // Without its signed manifest an AppImage release is no update.
     let unsigned = json.replace(&format!("{APPIMAGE}.manifest"), "other.txt");
-    assert!(Manifest::parse_for(unsigned.as_bytes(), &feed, Policy::STRICT, Asset::AppImage).is_err());
+    assert!(
+        Manifest::parse_for(unsigned.as_bytes(), &feed, Policy::STRICT, Asset::AppImage).is_err()
+    );
 }
 
 #[test]
@@ -1506,16 +1541,34 @@ fn only_an_appimage_manifest_signed_for_this_release_passes() {
     )
     .unwrap();
     let good = appimage_manifest("0.6.0", APPIMAGE, &image, &key);
-    assert_eq!(verify_appimage_manifest(&good, &release, &public).unwrap(), digest(&image));
+    assert_eq!(
+        verify_appimage_manifest(&good, &release, &public).unwrap(),
+        digest(&image)
+    );
     let other_key = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
     for (bad, why) in [
-        (appimage_manifest("0.6.0", APPIMAGE, &image, &other_key), "another key"),
-        (appimage_manifest("0.5.0", APPIMAGE, &image, &key), "another version"),
-        (appimage_manifest("0.6.0", "evil.AppImage", &image, &key), "another name"),
-        (appimage_manifest("0.6.0", APPIMAGE, &appimage_bytes(3), &key), "other bytes"),
+        (
+            appimage_manifest("0.6.0", APPIMAGE, &image, &other_key),
+            "another key",
+        ),
+        (
+            appimage_manifest("0.5.0", APPIMAGE, &image, &key),
+            "another version",
+        ),
+        (
+            appimage_manifest("0.6.0", "evil.AppImage", &image, &key),
+            "another name",
+        ),
+        (
+            appimage_manifest("0.6.0", APPIMAGE, &appimage_bytes(3), &key),
+            "other bytes",
+        ),
         (b"{}".to_vec(), "no manifest"),
     ] {
-        assert!(verify_appimage_manifest(&bad, &release, &public).is_err(), "{why}");
+        assert!(
+            verify_appimage_manifest(&bad, &release, &public).is_err(),
+            "{why}"
+        );
     }
 }
 
@@ -1533,8 +1586,14 @@ async fn an_appimage_update_is_assembled_from_the_running_file_and_verified() {
     let serve = |manifest: Vec<u8>| {
         let server = Server::start(HashMap::from([
             ("/update.json", Route::Body(Vec::new())),
-            ("/gravecord-0.6.0-x86_64.AppImage.zsync", Route::Body(control_file(&image))),
-            ("/gravecord-0.6.0-x86_64.AppImage.manifest", Route::Body(manifest)),
+            (
+                "/gravecord-0.6.0-x86_64.AppImage.zsync",
+                Route::Body(control_file(&image)),
+            ),
+            (
+                "/gravecord-0.6.0-x86_64.AppImage.manifest",
+                Route::Body(manifest),
+            ),
         ]));
         let release = Manifest::parse_for(
             appimage_release_json("0.6.0", &image, &server.url("/")).as_bytes(),
@@ -1582,6 +1641,11 @@ fn the_appimage_is_replaced_whole_and_started_again_but_never_from_a_capture_run
             sha256: digest(b"new image"),
             prerelease: false,
             appimage: None,
+            kind: Asset::AppImage,
+            notes: String::new(),
+            html_url: None,
+            checksum_url: None,
+            has_digest: true,
         },
         path: staged.clone(),
     };
@@ -1594,7 +1658,10 @@ fn the_appimage_is_replaced_whole_and_started_again_but_never_from_a_capture_run
     })
     .unwrap();
     assert_eq!(std::fs::read(&target).unwrap(), b"new image");
-    assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o755);
+    assert_eq!(
+        std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
     assert_eq!(started.lock().unwrap().as_deref(), Some(target.as_path()));
     assert!(!staged.exists(), "the staged copy is gone once placed");
 }
@@ -2307,7 +2374,9 @@ mod at_launch {
         let dir = Scratch::new("staged-superseded");
         let key = test_key();
         let old_setup = signed_setup(b"old nightly", "0.5.3-nightly.202612081510", &key);
-        let old_path = dir.0.join(final_name(&version("0.5.3-nightly.202612081510")));
+        let old_path = dir
+            .0
+            .join(final_name(&version("0.5.3-nightly.202612081510")));
         std::fs::write(&old_path, &old_setup).unwrap();
         let ready = Ready {
             manifest: Manifest {
@@ -2318,6 +2387,11 @@ mod at_launch {
                 sha256: Sha256::digest(&old_setup).into(),
                 prerelease: true,
                 appimage: None,
+                kind: Asset::Setup,
+                notes: String::new(),
+                html_url: None,
+                checksum_url: None,
+                has_digest: true,
             },
             path: old_path,
         };
@@ -2357,4 +2431,181 @@ mod at_launch {
             .await
         );
     }
+}
+
+// ---- portable updater ----
+
+fn build_test_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut cd = Vec::new();
+    for (name, data) in entries {
+        let local_offset = out.len() as u32;
+        let mut crc = crc32fast::Hasher::new();
+        crc.update(data);
+        let crc_val = crc.finalize();
+        let name_bytes = name.as_bytes();
+        // Local file header (stored method 0)
+        out.extend_from_slice(b"PK\x03\x04");
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc_val.to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(data);
+
+        // Central directory header
+        cd.extend_from_slice(b"PK\x01\x02");
+        cd.extend_from_slice(&20u16.to_le_bytes());
+        cd.extend_from_slice(&20u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&crc_val.to_le_bytes());
+        cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        cd.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u32.to_le_bytes());
+        cd.extend_from_slice(&local_offset.to_le_bytes());
+        cd.extend_from_slice(name_bytes);
+    }
+    let cd_offset = out.len() as u32;
+    let cd_size = cd.len() as u32;
+    out.extend_from_slice(&cd);
+    out.extend_from_slice(b"PK\x05\x06");
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+#[test]
+fn build_date_tags_parse_and_compare_cleanly() {
+    let a = version("build-20261217");
+    let b = version("build-20261217.2");
+    let c = version("build-20261218");
+    assert!(b > a);
+    assert!(c > b);
+    assert!(c > version("0.6.0"));
+    assert_eq!(a.to_string(), "build-20261217");
+    assert!(Version::parse("build-19990101").is_err());
+    assert!(Version::parse("build-notadate").is_err());
+}
+
+#[test]
+fn portable_manifest_prefers_windows_zip_and_parses_sha256sums() {
+    let json = serde_json::json!({
+        "tag_name": "v0.9.0",
+        "body": "## What's New\n- Faster GPU renderer",
+        "html_url": "https://github.com/GenDream-debug/gravecord-main/releases/tag/v0.9.0",
+        "draft": false,
+        "prerelease": false,
+        "assets": [
+            {"name": "gravecord.exe", "browser_download_url": "https://github.com/GenDream-debug/gravecord-main/releases/download/v0.9.0/gravecord.exe", "size": 100},
+            {"name": "Gravecord-windows-x64-portable.zip", "browser_download_url": "https://github.com/GenDream-debug/gravecord-main/releases/download/v0.9.0/Gravecord-windows-x64-portable.zip", "size": 200},
+            {"name": "SHA256SUMS.txt", "browser_download_url": "https://github.com/GenDream-debug/gravecord-main/releases/download/v0.9.0/SHA256SUMS.txt", "size": 90}
+        ]
+    }).to_string();
+    let feed = Url::parse(DEFAULT_FEED).unwrap();
+    let manifest =
+        Manifest::parse_for(json.as_bytes(), &feed, Policy::STRICT, Asset::PortableZip).unwrap();
+    assert_eq!(manifest.kind, Asset::PortableZip);
+    assert_eq!(manifest.name, "Gravecord-windows-x64-portable.zip");
+    assert_eq!(manifest.notes, "## What's New\n- Faster GPU renderer");
+    assert!(!manifest.has_digest);
+    assert!(manifest.checksum_url.is_some());
+
+    let expected = hex(&digest(b"zip-payload"));
+    let sums = format!("{expected}  Gravecord-windows-x64-portable.zip\n0000  other.zip\n");
+    assert_eq!(
+        portable::parse_sha256sums(&sums, &manifest.name),
+        Some(digest(b"zip-payload"))
+    );
+}
+
+#[test]
+fn portable_zip_extraction_validates_pe_rejects_traversal_and_protects_user_data() {
+    let dir = Scratch::new("portable-zip");
+    let bad_zip = dir.0.join("traversal.zip");
+    std::fs::write(&bad_zip, build_test_zip(&[("../evil.exe", b"MZevil")])).unwrap();
+    assert!(portable::extract_portable_zip(&bad_zip, &dir.0.join("s1")).is_err());
+
+    let non_pe_zip = dir.0.join("nonpe.zip");
+    std::fs::write(&non_pe_zip, build_test_zip(&[("gravecord.exe", b"NOTPE")])).unwrap();
+    assert!(portable::extract_portable_zip(&non_pe_zip, &dir.0.join("s2")).is_err());
+
+    let good_zip = dir.0.join("good.zip");
+    std::fs::write(
+        &good_zip,
+        build_test_zip(&[
+            ("Gravecord/gravecord.exe", b"MZnew_binary"),
+            ("Gravecord/app/assets/icon.svg", b"<svg/>"),
+            ("Gravecord/storage.json", b"{\"wiped\":true}"),
+        ]),
+    )
+    .unwrap();
+    let staging = dir.0.join("staging");
+    portable::extract_portable_zip(&good_zip, &staging).unwrap();
+    assert_eq!(
+        std::fs::read(staging.join("gravecord.exe")).unwrap(),
+        b"MZnew_binary"
+    );
+    assert_eq!(
+        std::fs::read(staging.join("app").join("assets").join("icon.svg")).unwrap(),
+        b"<svg/>"
+    );
+    assert!(!staging.join("storage.json").exists());
+}
+
+#[test]
+fn portable_atomic_swap_preserves_user_data_rolls_back_and_cleans_up() {
+    let dir = Scratch::new("portable-swap");
+    let exe = dir.0.join("gravecord.exe");
+    let user_storage = dir.0.join("storage.json");
+    std::fs::write(&exe, b"MZold_exe").unwrap();
+    std::fs::write(&user_storage, b"{\"token\":\"keep\"}").unwrap();
+
+    // Missing staged exe triggers clean error without breaking live exe.
+    let empty_stage = dir.0.join(".update_staging");
+    std::fs::create_dir_all(&empty_stage).unwrap();
+    assert!(portable::apply_portable_update(&exe, &empty_stage).is_err());
+    assert_eq!(std::fs::read(&exe).unwrap(), b"MZold_exe");
+
+    // Valid staged update swaps atomically and leaves storage.json intact.
+    std::fs::write(empty_stage.join("gravecord.exe"), b"MZnew_exe").unwrap();
+    std::fs::create_dir_all(empty_stage.join("app").join("assets")).unwrap();
+    std::fs::write(empty_stage.join("app").join("assets").join("a.txt"), b"ok").unwrap();
+    portable::apply_portable_update(&exe, &empty_stage).unwrap();
+
+    assert_eq!(std::fs::read(&exe).unwrap(), b"MZnew_exe");
+    assert_eq!(
+        std::fs::read(dir.0.join("gravecord.exe.old")).unwrap(),
+        b"MZold_exe"
+    );
+    assert_eq!(
+        std::fs::read(&user_storage).unwrap(),
+        b"{\"token\":\"keep\"}"
+    );
+    assert_eq!(
+        std::fs::read(dir.0.join("app").join("assets").join("a.txt")).unwrap(),
+        b"ok"
+    );
+
+    portable::cleanup_stale_portable_update(&exe);
+    assert!(!dir.0.join("gravecord.exe.old").exists());
+    assert!(!empty_stage.exists());
 }

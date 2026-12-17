@@ -935,10 +935,7 @@ impl Root {
             cx.notify();
             return;
         }
-        if let Some(modal) = self
-            .members_state_mut()
-            .and_then(|st| st.bulk_ban.as_mut())
-        {
+        if let Some(modal) = self.members_state_mut().and_then(|st| st.bulk_ban.as_mut()) {
             modal.submitting = false;
         }
         self.put_app_toast(
@@ -1701,9 +1698,7 @@ impl Root {
                             .text_color(color("--control-secondary-text-default"))
                             .child(dc_intl::t("ETE/oC"))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if !submitting
-                                    && let Some(st) = this.members_state_mut()
-                                {
+                                if !submitting && let Some(st) = this.members_state_mut() {
                                     st.bulk_ban = None;
                                     cx.notify();
                                 }
@@ -1772,9 +1767,7 @@ impl Root {
                     .items_center()
                     .justify_center()
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if !submitting
-                            && let Some(st) = this.members_state_mut()
-                        {
+                        if !submitting && let Some(st) = this.members_state_mut() {
                             st.bulk_ban = None;
                             cx.notify();
                         }

@@ -521,13 +521,9 @@ impl Cache {
                     newly_seen,
                 });
             }
-            if self
-                .composed
-                .get(&slot)
-                .is_some_and(|plate| {
-                    plate.sku != sku || plate.clip_gen != current_clip_gen || plate.spec != spec
-                })
-                && let Some(old) = self.composed.remove(&slot)
+            if self.composed.get(&slot).is_some_and(|plate| {
+                plate.sku != sku || plate.clip_gen != current_clip_gen || plate.spec != spec
+            }) && let Some(old) = self.composed.remove(&slot)
             {
                 self.retired_frames += old.frames.len() as u64;
                 retired_extra.extend(old.frames.into_values());
@@ -958,7 +954,8 @@ impl Root {
                             if let Some(user) = self.stores.users.get(uid)
                                 && let Some(plate) = self.local_plate(user)
                             {
-                                members.push((Slot::new(user.id, Surface::MemberList), plate.sku_id));
+                                members
+                                    .push((Slot::new(user.id, Surface::MemberList), plate.sku_id));
                             }
                         }
                     }
@@ -1014,11 +1011,14 @@ impl Root {
         let window_active = window.is_window_active();
         let window_visible = super::memory_release::window_effectively_visible(window)
             && !super::voice_video::is_fake_unfocused();
+        let pace = super::perf::min_frame_interval(window_active, window_visible);
         let reduced = crate::ui::motion::reduced();
-        // Keep nameplates active everywhere when `AlwaysAnimate::Nameplates` or `LocalCosmetics` is enabled.
+        // Keep nameplates active everywhere when `AlwaysAnimate::Nameplates` or `LocalCosmetics` is enabled,
+        // while honoring the Performance & GPU pause/unfocused policy.
         let always =
-            super::plugin_hooks::always_animate(super::plugin_hooks::AnimatePart::Nameplates)
-                || crate::plugin_on!("LocalCosmetics");
+            (super::plugin_hooks::always_animate(super::plugin_hooks::AnimatePart::Nameplates)
+                || crate::plugin_on!("LocalCosmetics"))
+                && pace.is_some();
         let active: Vec<_> = members
             .iter()
             .filter(|(_, sku)| *sku != 0)
@@ -1070,7 +1070,12 @@ impl Root {
                 let _ = this.update(cx, |this, cx| {
                     let mut cache = this.nameplates.borrow_mut();
                     cache.decoding.remove(&sku);
-                    let next_gen = cache.clip_gen.get(&sku).copied().unwrap_or(0).wrapping_add(1);
+                    let next_gen = cache
+                        .clip_gen
+                        .get(&sku)
+                        .copied()
+                        .unwrap_or(0)
+                        .wrapping_add(1);
                     cache.clip_gen.insert(sku, next_gen);
                     cache.animations.insert(sku, clip);
                     let views = cache.views_for_sku(sku);
@@ -1462,7 +1467,12 @@ impl Cache {
 
     pub(super) fn finish_decode(&mut self, sku: Id, bytes: &[u8], height: u32) {
         self.decoding.remove(&sku);
-        let next_gen = self.clip_gen.get(&sku).copied().unwrap_or(0).wrapping_add(1);
+        let next_gen = self
+            .clip_gen
+            .get(&sku)
+            .copied()
+            .unwrap_or(0)
+            .wrapping_add(1);
         self.clip_gen.insert(sku, next_gen);
         self.animations
             .insert(sku, nameplate_animation::decode_for_height(bytes, height));

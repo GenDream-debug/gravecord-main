@@ -524,9 +524,12 @@ impl Root {
 
     /// Manage Server, which the pages every viewer reaches (Server Profile, Engagement) need to edit anything.
     pub(super) fn server_settings_can_manage(&self, guild: Id) -> bool {
-        self.stores.guild(guild).zip(self.stores.me()).is_some_and(|(known, me)| {
-            permissions::can_in_guild(known, me, permissions::MANAGE_GUILD)
-        })
+        self.stores
+            .guild(guild)
+            .zip(self.stores.me())
+            .is_some_and(|(known, me)| {
+                permissions::can_in_guild(known, me, permissions::MANAGE_GUILD)
+            })
     }
 
     /// Visible Server Settings sections for the guild context menu's "Server Settings" submenu (module `871638`).
@@ -538,9 +541,7 @@ impl Root {
     pub(super) fn shake_server_settings_notice(&mut self, cx: &mut Context<Self>) {
         if let Some(open) = self.server_settings.as_mut() {
             let now = Instant::now();
-            let active = open
-                .notice_shake_until
-                .is_some_and(|until| until > now);
+            let active = open.notice_shake_until.is_some_and(|until| until > now);
             open.notice_shake_count = if active {
                 open.notice_shake_count.saturating_add(1).min(5)
             } else {
@@ -1584,9 +1585,8 @@ impl Root {
                                 .h(px(32.))
                                 .rounded(px(8.))
                                 .when(!is_saving && pose.interactive, |this| {
-                                    this.cursor_pointer().hover(|style| {
-                                        style.text_decoration_1()
-                                    })
+                                    this.cursor_pointer()
+                                        .hover(|style| style.text_decoration_1())
                                 })
                                 .when(is_saving, |this| this.opacity(0.5))
                                 .flex()
@@ -2098,21 +2098,17 @@ pub(super) fn solid(token: &str) -> gpui::Rgba {
 
 /// `sidebarRegion_jnk11m`: `flex: 1 0 264px`, or `flex: 1 1 30%` from 0 under 780px.
 pub(super) fn sidebar_region(view: SidebarView) -> gpui::Div {
-    div()
-        .relative()
-        .h_full()
-        .flex_grow(1.)
-        .map(|this| {
-            if view.narrow {
-                this.flex_shrink(1.)
-                    .flex_basis(gpui::relative(0.3))
-                    .min_w(px(0.))
-            } else {
-                this.flex_shrink_0()
-                    .flex_basis(px(SIDEBAR_TOTAL_WIDTH))
-                    .min_w(px(SIDEBAR_TOTAL_WIDTH))
-            }
-        })
+    div().relative().h_full().flex_grow(1.).map(|this| {
+        if view.narrow {
+            this.flex_shrink(1.)
+                .flex_basis(gpui::relative(0.3))
+                .min_w(px(0.))
+        } else {
+            this.flex_shrink_0()
+                .flex_basis(px(SIDEBAR_TOTAL_WIDTH))
+                .min_w(px(SIDEBAR_TOTAL_WIDTH))
+        }
+    })
 }
 
 /// `contentRegion_jnk11m`: `flex: 1 1 800px` (`70%` under 780px) on `--background-base-low`.
@@ -2350,7 +2346,10 @@ mod tests {
         motion::begin_frame(false);
         let p_bounce = notice_frame(false, "", "", false, false, None, 0)
             .expect("notice visible during anticipation");
-        assert!(p_bounce.offset_y < 0., "expected upward anticipation bounce");
+        assert!(
+            p_bounce.offset_y < 0.,
+            "expected upward anticipation bounce"
+        );
 
         // After exit spring settles, the notice unmounts cleanly.
         for step in (600..=2600).step_by(50) {

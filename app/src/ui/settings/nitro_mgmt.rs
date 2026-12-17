@@ -2007,7 +2007,11 @@ impl Root {
                     .unwrap_or_else(|| {
                         (
                             "$9.99".to_owned(),
-                            premium::format_currency((999 * (100 - i64::from(pct))) / 100, 2, "USD"),
+                            premium::format_currency(
+                                (999 * (100 - i64::from(pct))) / 100,
+                                2,
+                                "USD",
+                            ),
                             "month",
                         )
                     });

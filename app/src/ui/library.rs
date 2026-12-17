@@ -276,8 +276,7 @@ impl Library {
         if body["ok"] == true {
             self.pending_flags.remove(app_id);
             if let Some(server_flags) = body["body"]["flags"].as_u64() {
-                self.flag_overrides
-                    .insert(app_id.to_owned(), server_flags);
+                self.flag_overrides.insert(app_id.to_owned(), server_flags);
             }
             return;
         }
@@ -2606,9 +2605,12 @@ mod tests {
 
         // Optimistic hide with prior state, then server error rolls back cleanly.
         lib.flag_overrides.insert("10".into(), LIB_FLAG_PRIVATE);
-        lib.action_overrides.insert("10".into(), AppButtonState::Play);
-        lib.pending_flags
-            .insert("10".into(), (Some(LIB_FLAG_PRIVATE), Some(AppButtonState::Play)));
+        lib.action_overrides
+            .insert("10".into(), AppButtonState::Play);
+        lib.pending_flags.insert(
+            "10".into(),
+            (Some(LIB_FLAG_PRIVATE), Some(AppButtonState::Play)),
+        );
         lib.flag_overrides
             .insert("10".into(), LIB_FLAG_PRIVATE | LIB_FLAG_HIDDEN);
         lib.action_overrides

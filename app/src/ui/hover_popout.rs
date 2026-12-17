@@ -328,7 +328,11 @@ pub(super) fn region<V: 'static>(
 }
 
 impl Root {
-    pub(super) fn schedule_root_hover_popout(&mut self, wait: Option<Wait>, cx: &mut Context<Self>) {
+    pub(super) fn schedule_root_hover_popout(
+        &mut self,
+        wait: Option<Wait>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(wait) = wait else {
             return;
         };

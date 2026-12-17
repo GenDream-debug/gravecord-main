@@ -334,9 +334,12 @@ impl Root {
             cx,
         );
         let prev_media_width = self.media_width_override.replace(Some(308.));
-        let prev_block_offset = self.block_offset_override.replace(
-            crate::inline::scoped_block_offset(crate::inline::PINNED_BLOCK_OFFSET, card_index),
-        );
+        let prev_block_offset =
+            self.block_offset_override
+                .replace(crate::inline::scoped_block_offset(
+                    crate::inline::PINNED_BLOCK_OFFSET,
+                    card_index,
+                ));
         let body = (!message.content.is_empty() && !self.hides_inline_media_content(message))
             .then(|| self.content_in(message, cx));
         let forwarded = self.forwarded_block(message, cx);
@@ -579,11 +582,9 @@ impl Root {
                         // `scrollbarGutterStable`: the thin scrollbar's 8px are kept whether or not it shows.
                         .pr(px(8.))
                         .children(
-                            pins.iter()
-                                .enumerate()
-                                .map(|(card_index, message)| {
-                                    self.pinned_card(message, card_index, cx)
-                                }),
+                            pins.iter().enumerate().map(|(card_index, message)| {
+                                self.pinned_card(message, card_index, cx)
+                            }),
                         )
                         .when(self.pins_has_more(channel), |list| {
                             let loading = self.pins_loading_more;

@@ -720,14 +720,20 @@ impl Root {
                                                         .cursor_text()
                                                         .flex()
                                                         .items_center()
-                                                        .on_click(cx.listener(|this, _, window, cx| {
-                                                            if let Some(m) =
-                                                                this.accept_invite_modal.as_ref()
-                                                            {
-                                                                let handle = m.nickname.read(cx).focus_handle(cx);
-                                                                window.focus(&handle, cx);
-                                                            }
-                                                        }))
+                                                        .on_click(cx.listener(
+                                                            |this, _, window, cx| {
+                                                                if let Some(m) = this
+                                                                    .accept_invite_modal
+                                                                    .as_ref()
+                                                                {
+                                                                    let handle = m
+                                                                        .nickname
+                                                                        .read(cx)
+                                                                        .focus_handle(cx);
+                                                                    window.focus(&handle, cx);
+                                                                }
+                                                            },
+                                                        ))
                                                         .child(
                                                             div()
                                                                 .flex_1()

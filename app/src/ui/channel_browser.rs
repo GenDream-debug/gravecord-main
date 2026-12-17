@@ -324,7 +324,8 @@ pub(super) fn pick_default_guild_channel(
     let followed = |row: &&Channel| {
         settings.is_some_and(|s| follows_channel(s, row)) && !(has_guide && row.flags & 128 != 0)
     };
-    let is_text_like = |row: &&Channel| matches!(row.kind, ChannelKind::Text | ChannelKind::Other(5));
+    let is_text_like =
+        |row: &&Channel| matches!(row.kind, ChannelKind::Text | ChannelKind::Other(5));
     let is_forum_like = |row: &&Channel| row.is_forum();
 
     opt_in
@@ -892,10 +893,8 @@ impl Root {
                 .collect(),
             px(20.),
         );
-        let description = crate::inline::inline(
-            vec![piece(dc_intl::tr(INTRO_DESCRIPTION), 400.)],
-            px(20.),
-        );
+        let description =
+            crate::inline::inline(vec![piece(dc_intl::tr(INTRO_DESCRIPTION), 400.)], px(20.));
         let text = div()
             .flex_shrink_1()
             .min_w(minimum)
@@ -1645,7 +1644,8 @@ mod tests {
     }
 
     #[test]
-    fn default_and_selectable_guild_channel_skips_hidden_obfuscated_and_prefers_followed_in_opt_in_guilds() {
+    fn default_and_selectable_guild_channel_skips_hidden_obfuscated_and_prefers_followed_in_opt_in_guilds()
+     {
         let mut stores = dc_state::Stores::default();
         let view = permissions::VIEW_CHANNEL.to_string();
         stores.dispatch(

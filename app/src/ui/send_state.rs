@@ -787,7 +787,8 @@ impl Root {
             if self.channel == Some(channel) {
                 let empty = self.composer.read(cx).text().trim().is_empty();
                 if empty {
-                    self.composer.update(cx, |editor, _| editor.set_text(&caption));
+                    self.composer
+                        .update(cx, |editor, _| editor.set_text(&caption));
                     self.draft_edited(cx);
                 }
             } else if self

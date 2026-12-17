@@ -48,7 +48,7 @@ use tokio::sync::mpsc::UnboundedSender;
 /// latest release. `GRAVECORD_UPDATE_FEED` or the `update.feed` storage key replace the channel's feed.
 #[cfg(test)]
 pub const DEFAULT_FEED: &str =
-    "https://api.github.com/repos/LoreanXavier/gravecord/releases/latest";
+    "https://api.github.com/repos/GenDream-debug/gravecord-main/releases/latest";
 /// The renderer checks again every hour on the stable channel (`HOUR` in module 578152).
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 /// Nightly builds publish more frequently, so check every 10 minutes while idle.
@@ -79,6 +79,11 @@ const MAX_REDIRECTS: usize = 5;
 /// This build's version: the package's, or the stamped one `cargo xtask package --channel nightly` gave a tester
 /// build (`0.0.0-nightly.202611171830`).
 pub fn current_version() -> Version {
+    if let Some(tag) = option_env!("GRAVECORD_BUILD_TAG")
+        && let Ok(parsed) = Version::parse(tag)
+    {
+        return parsed;
+    }
     let text = option_env!("GRAVECORD_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
     Version::parse(text).expect("the build version is a valid version")
 }
@@ -157,11 +162,14 @@ pub fn set_channel(channel: Channel) {
 
 // ---- versions ----
 
-/// `major.minor.patch` with an optional `-pre.release` part, compared as semantic versions are.
+/// `major.minor.patch` with an optional `-pre.release` part, or a dated build tag (`build-YYYYMMDD[.N]`),
+/// compared deterministically.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Version {
     core: [u64; 3],
+    build_rev: u64,
     pre: Vec<String>,
+    raw_tag: Option<String>,
 }
 
 impl Version {
@@ -171,8 +179,53 @@ impl Version {
     }
 
     pub fn parse(text: &str) -> Result<Self> {
-        let text = text.trim();
-        let text = text.strip_prefix('v').unwrap_or(text);
+        let trimmed = text.trim();
+        if let Some(rest) = trimmed.strip_prefix("build-") {
+            let (date_part, rev) = match rest.split_once('.') {
+                Some((d, r)) => {
+                    if r.is_empty() || !r.bytes().all(|b| b.is_ascii_digit()) {
+                        bail!("version {trimmed:?} has an invalid build revision");
+                    }
+                    (d, r.parse::<u64>().context("build revision out of range")?)
+                }
+                None => (rest, 0),
+            };
+            if date_part.len() == 8 && date_part.bytes().all(|b| b.is_ascii_digit()) {
+                let year: u64 = date_part[0..4].parse()?;
+                let month: u64 = date_part[4..6].parse()?;
+                let day: u64 = date_part[6..8].parse()?;
+                if year >= 2020 && (1..=12).contains(&month) && (1..=31).contains(&day) {
+                    return Ok(Self {
+                        core: [year, month, day],
+                        build_rev: rev,
+                        pre: Vec::new(),
+                        raw_tag: Some(trimmed.to_owned()),
+                    });
+                }
+            }
+            // Also support `build-YYYY.MM.DD`
+            let segs: Vec<&str> = rest.split('.').collect();
+            if let [y, m, d] = segs.as_slice()
+                && y.len() == 4
+                && y.bytes().all(|b| b.is_ascii_digit())
+                && m.bytes().all(|b| b.is_ascii_digit())
+                && d.bytes().all(|b| b.is_ascii_digit())
+            {
+                let year: u64 = y.parse()?;
+                let month: u64 = m.parse()?;
+                let day: u64 = d.parse()?;
+                if year >= 2020 && (1..=12).contains(&month) && (1..=31).contains(&day) {
+                    return Ok(Self {
+                        core: [year, month, day],
+                        build_rev: 0,
+                        pre: Vec::new(),
+                        raw_tag: Some(trimmed.to_owned()),
+                    });
+                }
+            }
+            bail!("version {trimmed:?} is not a valid build tag");
+        }
+        let text = trimmed.strip_prefix('v').unwrap_or(trimmed);
         let (core, pre) = match text.split_once('-') {
             Some((core, pre)) => (core, Some(pre)),
             None => (text, None),
@@ -201,13 +254,18 @@ impl Version {
         };
         Ok(Self {
             core: [number(major)?, number(minor)?, number(patch)?],
+            build_rev: 0,
             pre,
+            raw_tag: None,
         })
     }
 }
 
 impl std::fmt::Display for Version {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(raw) = &self.raw_tag {
+            return f.write_str(raw);
+        }
         write!(f, "{}.{}.{}", self.core[0], self.core[1], self.core[2])?;
         if !self.pre.is_empty() {
             write!(f, "-{}", self.pre.join("."))?;
@@ -220,6 +278,7 @@ impl Ord for Version {
     fn cmp(&self, other: &Self) -> Ordering {
         self.core
             .cmp(&other.core)
+            .then_with(|| self.build_rev.cmp(&other.build_rev))
             .then_with(|| match (self.pre.is_empty(), other.pre.is_empty()) {
                 // A release is newer than any pre-release of the same numbers.
                 (true, true) => Ordering::Equal,
@@ -321,11 +380,13 @@ fn redirect_allowed(feed: &Url, target: &Url, policy: Policy) -> bool {
 /// The release asset that is the setup file.
 pub const SETUP_ASSET: &str = "gravecord-setup.exe";
 
-/// What a release must carry for this copy to update: the Windows setup, or the Linux AppImage with its zsync control
-/// file and signed update manifest.
+/// What a release must carry for this copy to update: the Windows setup, a portable Windows archive/exe,
+/// or the Linux AppImage with its zsync control file and signed update manifest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Asset {
     Setup,
+    PortableZip,
+    PortableExe,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     AppImage,
 }
@@ -346,7 +407,7 @@ fn is_appimage_asset(name: &str) -> bool {
 }
 
 /// An update the feed offers: a GitHub release as the REST API describes it (`GET /repos/{owner}/{repo}/releases/latest`
-/// or `/releases/tags/nightly`), reduced to its version and its setup asset.
+/// or `/releases/tags/nightly`), reduced to its version and its setup/portable asset.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Manifest {
     pub version: Version,
@@ -354,11 +415,21 @@ pub struct Manifest {
     pub name: String,
     pub url: Url,
     pub size: u64,
-    /// The asset's `digest` as GitHub computed it on upload: the whole signed setup file.
+    /// The asset's `digest` as GitHub computed it on upload, or resolved from `SHA256SUMS.txt`.
     pub sha256: [u8; 32],
     pub prerelease: bool,
     /// For an AppImage, its control file and signed manifest.
     pub appimage: Option<AppImageAssets>,
+    /// Selected asset kind (`Setup`, `PortableZip`, `PortableExe`, `AppImage`).
+    pub kind: Asset,
+    /// Release notes (`body`) from GitHub.
+    pub notes: String,
+    /// Release page URL (`html_url`) on GitHub.
+    pub html_url: Option<String>,
+    /// Optional checksum sidecar URL (`SHA256SUMS.txt` or `*.sha256`) when inline `digest` is absent.
+    pub checksum_url: Option<Url>,
+    /// Whether `sha256` was provided inline by the feed (`digest` field).
+    pub has_digest: bool,
 }
 
 fn decode_hash(text: &str) -> Result<[u8; 32]> {
@@ -407,11 +478,48 @@ impl Manifest {
             .context("the release names no version")?;
         let assets = || raw["assets"].as_array().into_iter().flatten();
         let named = |name: &str| assets().find(|asset| asset["name"].as_str() == Some(name));
-        let asset = match kind {
-            Asset::Setup => named(SETUP_ASSET).context("the release has no setup file")?,
-            Asset::AppImage => assets()
-                .find(|asset| asset["name"].as_str().is_some_and(is_appimage_asset))
-                .context("the release has no AppImage")?,
+        let is_portable_zip = |name: &str| {
+            let lower = name.to_ascii_lowercase();
+            lower.ends_with(".zip")
+                && !lower.contains("debug")
+                && !lower.contains("pdb")
+                && !lower.contains("symbols")
+                && !lower.contains("source")
+                && !lower.contains("src")
+                && (lower.contains("windows")
+                    || lower.contains("portable")
+                    || lower.contains("gravecord"))
+        };
+        let is_portable_exe = |name: &str| {
+            let lower = name.to_ascii_lowercase();
+            lower.ends_with(".exe")
+                && !lower.contains("setup")
+                && (lower == "gravecord.exe" || lower.contains("gravecord"))
+        };
+        let (asset, effective_kind) = match kind {
+            Asset::Setup => (
+                named(SETUP_ASSET).context("the release has no setup file")?,
+                Asset::Setup,
+            ),
+            Asset::PortableZip | Asset::PortableExe => {
+                if let Some(zip_asset) =
+                    assets().find(|a| a["name"].as_str().is_some_and(is_portable_zip))
+                {
+                    (zip_asset, Asset::PortableZip)
+                } else if let Some(exe_asset) =
+                    assets().find(|a| a["name"].as_str().is_some_and(is_portable_exe))
+                {
+                    (exe_asset, Asset::PortableExe)
+                } else {
+                    bail!("the release has no Windows portable zip or gravecord.exe asset");
+                }
+            }
+            Asset::AppImage => (
+                assets()
+                    .find(|asset| asset["name"].as_str().is_some_and(is_appimage_asset))
+                    .context("the release has no AppImage")?,
+                Asset::AppImage,
+            ),
         };
         let name = asset["name"].as_str().unwrap_or_default().to_owned();
         let text = |key: &str| {
@@ -427,11 +535,6 @@ impl Manifest {
         if size == 0 || size > MAX_SETUP_BYTES {
             bail!("the setup file's size is out of range");
         }
-        let sha256 = decode_hash(
-            text("digest")?
-                .strip_prefix("sha256:")
-                .context("the setup file's digest is not SHA-256")?,
-        )?;
         let address = |asset: &serde_json::Value| -> Result<Url> {
             let url = feed
                 .join(
@@ -458,9 +561,39 @@ impl Manifest {
             }
             Ok(url)
         };
+        let (sha256, has_digest, checksum_url) = match effective_kind {
+            Asset::Setup | Asset::AppImage => {
+                let hash = decode_hash(
+                    text("digest")?
+                        .strip_prefix("sha256:")
+                        .context("the setup file's digest is not SHA-256")?,
+                )?;
+                (hash, true, None)
+            }
+            Asset::PortableZip | Asset::PortableExe => {
+                if let Some(digest_str) = asset.get("digest").and_then(serde_json::Value::as_str) {
+                    let hash = decode_hash(
+                        digest_str
+                            .strip_prefix("sha256:")
+                            .context("the asset's digest is not SHA-256")?,
+                    )?;
+                    (hash, true, None)
+                } else {
+                    let sidecar_name_exact = format!("{name}.sha256").to_ascii_lowercase();
+                    let checksum_asset = assets().find(|a| {
+                        let lower = a["name"].as_str().unwrap_or_default().to_ascii_lowercase();
+                        lower == "sha256sums.txt"
+                            || lower == sidecar_name_exact
+                            || lower.ends_with(".sha256")
+                    });
+                    let checksum_url = checksum_asset.and_then(|a| address(a).ok());
+                    ([0u8; 32], false, checksum_url)
+                }
+            }
+        };
         let url = address(asset)?;
-        let appimage = match kind {
-            Asset::Setup => None,
+        let appimage = match effective_kind {
+            Asset::Setup | Asset::PortableZip | Asset::PortableExe => None,
             Asset::AppImage => {
                 let companion = |suffix: &str| -> Result<Url> {
                     address(
@@ -474,6 +607,8 @@ impl Manifest {
                 })
             }
         };
+        let notes = raw["body"].as_str().unwrap_or_default().trim().to_owned();
+        let html_url = raw["html_url"].as_str().map(str::to_owned);
         Ok(Self {
             version,
             name,
@@ -482,6 +617,11 @@ impl Manifest {
             sha256,
             prerelease,
             appimage,
+            kind: effective_kind,
+            notes,
+            html_url,
+            checksum_url,
+            has_digest,
         })
     }
 }
@@ -515,7 +655,9 @@ fn build_client(feed: &Url, policy: Policy) -> Result<reqwest::Client> {
     let feed = feed.clone();
     // The plain client (`dc_http::plain`): a browser user agent and nothing of the Discord identity, no referer.
     // Tune HTTP/2 flow-control windows and pool size for large release downloads over high-RTT / lossy routes.
+    let ua = format!("Gravecord/{}", current_version());
     dc_http::plain::builder()
+        .user_agent(ua)
         .https_only(!policy.allow_loopback_http)
         .http2_adaptive_window(true)
         .http2_initial_stream_window_size(Some(2 * 1024 * 1024))
@@ -795,8 +937,7 @@ async fn read_range_body(
                     anyhow::bail!("range chunk exceeded requested size");
                 }
                 buf.extend_from_slice(&chunk);
-                let done = live_bytes
-                    .fetch_add(chunk.len() as u64, AtomicOrdering::Relaxed)
+                let done = live_bytes.fetch_add(chunk.len() as u64, AtomicOrdering::Relaxed)
                     + chunk.len() as u64;
                 progress(done.min(total_size), total_size);
             }
@@ -1208,8 +1349,11 @@ pub fn wake_running_setup(install_dir: &Path) -> bool {
     unsafe {
         let _ = CloseHandle(handle);
         let _ = AllowSetForegroundWindow(ASFW_ANY);
-        if let Ok(show) = OpenEventW(EVENT_MODIFY_STATE, false, &HSTRING::from(show_name.as_str()))
-        {
+        if let Ok(show) = OpenEventW(
+            EVENT_MODIFY_STATE,
+            false,
+            &HSTRING::from(show_name.as_str()),
+        ) {
             let _ = SetEvent(show);
             let _ = CloseHandle(show);
         }
@@ -1249,11 +1393,14 @@ pub fn installed_dir(exe: &Path) -> Option<PathBuf> {
 
 // ---- state shared with the window ----
 
-/// What the title bar button shows. `NotAvailable` also covers checking and errors: the official client shows
-/// nothing for them.
+/// What the title bar button and update banner show. `NotAvailable` also covers checking and errors.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum State {
     NotAvailable,
+    /// An update was found and `auto_download` is off: waiting for user confirmation.
+    Available {
+        version: String,
+    },
     /// `UPDATE_AVAILABLE`: the download runs; the button is shown and disabled, "Downloading Update".
     Downloading {
         version: String,
@@ -1272,8 +1419,7 @@ impl State {
     }
 }
 
-/// What the Updates settings page shows beyond the title bar's states, which the official client keeps silent about:
-/// a check running, its failure, the download's progress, the last check's time and what the feed offered.
+/// What the Updates settings page and banner show beyond the title bar's states.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Status {
     pub checking: bool,
@@ -1283,8 +1429,18 @@ pub struct Status {
     pub error: Option<String>,
     /// Bytes downloaded of the total.
     pub progress: Option<(u64, u64)>,
-    /// This copy was not started from an install, so nothing here could apply an update.
+    /// This copy cannot self-update (e.g. Cargo dev build without portable/installed layout).
     pub not_installed: bool,
+    /// Whether the running copy is a portable Windows folder (atomic self-swap mode).
+    pub portable: bool,
+    /// Release notes (`body`) of the offered or ready update.
+    pub notes: Option<String>,
+    /// Release page URL (`html_url`) of the offered or ready update.
+    pub html_url: Option<String>,
+    /// Total byte size of an offered update when waiting for manual download.
+    pub available_size: Option<u64>,
+    /// Whether the user clicked "Later" on the toast/banner for this session.
+    pub dismissed_later: bool,
 }
 
 static STATUS: Mutex<Status> = Mutex::new(Status {
@@ -1293,7 +1449,76 @@ static STATUS: Mutex<Status> = Mutex::new(Status {
     error: None,
     progress: None,
     not_installed: false,
+    portable: false,
+    notes: None,
+    html_url: None,
+    available_size: None,
+    dismissed_later: false,
 });
+
+pub fn auto_check() -> bool {
+    crate::storage::get("update.auto_check")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true)
+}
+
+pub fn set_auto_check(on: bool) {
+    crate::storage::set("update.auto_check", serde_json::json!(on));
+    notify_window();
+}
+
+pub fn auto_download() -> bool {
+    crate::storage::get("update.auto_download")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true)
+}
+
+pub fn set_auto_download(on: bool) {
+    crate::storage::set("update.auto_download", serde_json::json!(on));
+    notify_window();
+}
+
+pub fn skipped_version() -> Option<String> {
+    crate::storage::get("update.skipped_version")
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .filter(|s| !s.is_empty())
+}
+
+pub fn skip_version(version: &str) {
+    crate::storage::set("update.skipped_version", serde_json::json!(version));
+    if let Ok(mut pending) = PENDING_AVAILABLE.lock() {
+        *pending = None;
+    }
+    if matches!(state(), State::Available { .. } | State::Ready { .. }) {
+        set_state(State::NotAvailable);
+    }
+    notify_window();
+}
+
+pub fn clear_skipped_version() {
+    crate::storage::set("update.skipped_version", serde_json::Value::Null);
+    notify_window();
+}
+
+pub fn dismiss_later() {
+    set_status(|s| s.dismissed_later = true);
+}
+
+pub fn start_download() -> bool {
+    let capture = crate::storage::is_capture_run();
+    if capture {
+        return false;
+    }
+    FORCE_DOWNLOAD.store(true, AtomicOrdering::Release);
+    set_status(|s| s.dismissed_later = false);
+    CHECK_REQUESTS.request_or_recheck(capture, state().allows_check())
+}
+
+pub fn cleanup_stale_portable_update() {
+    if let Ok(exe) = std::env::current_exe() {
+        portable::cleanup_stale_portable_update(&exe);
+    }
+}
 
 pub fn status() -> Status {
     STATUS
@@ -1322,6 +1547,8 @@ fn notify_window() {
 
 static STATE: Mutex<State> = Mutex::new(State::NotAvailable);
 static READY: Mutex<Option<Ready>> = Mutex::new(None);
+static PENDING_AVAILABLE: Mutex<Option<Manifest>> = Mutex::new(None);
+static FORCE_DOWNLOAD: AtomicBool = AtomicBool::new(false);
 static SENDER: Mutex<Option<UnboundedSender<Update>>> = Mutex::new(None);
 
 #[derive(Default)]
@@ -1432,14 +1659,18 @@ pub fn quit_and_install() -> Result<()> {
             relaunch_when_closed,
         );
     }
+    let capture = crate::storage::is_capture_run();
+    if capture {
+        bail!("updates are never applied from a capture run");
+    }
     let exe = std::env::current_exe()?;
+    if matches!(ready.manifest.kind, Asset::PortableZip | Asset::PortableExe) {
+        portable::apply_portable_update(&exe, &ready.path)?;
+        crate::relaunch::start_successor().context("could not relaunch updated gravecord")?;
+        return Ok(());
+    }
     let dir = installed_dir(&exe).context("this copy of gravecord is not installed")?;
-    apply_with(
-        &ready,
-        &dir,
-        crate::storage::is_capture_run(),
-        spawn_detached,
-    )
+    apply_with(&ready, &dir, capture, spawn_detached)
 }
 
 /// Starts the background updater, once, and lets it reach the window of the current session. Does nothing in a
@@ -1470,7 +1701,7 @@ pub fn attach(sender: UnboundedSender<Update>) {
                     return;
                 };
                 runtime.block_on(async {
-                    let mut requested = false;
+                    let mut requested = auto_check();
                     loop {
                         if requested || CHECK_REQUESTS.begin() {
                             set_status(|status| status.checking = true);
@@ -1518,9 +1749,15 @@ pub fn attach(sender: UnboundedSender<Update>) {
 /// offered; it replaces the staged one once verified.
 async fn cycle() -> Result<()> {
     let target = updatable();
-    set_status(|status| status.not_installed = target.is_none());
+    let is_portable = target
+        .as_ref()
+        .is_some_and(|(k, _)| matches!(k, Asset::PortableZip | Asset::PortableExe));
+    set_status(|status| {
+        status.not_installed = target.is_none();
+        status.portable = is_portable;
+    });
     let Some((kind, running)) = target else {
-        // Not an install or an AppImage: nothing here could apply an update.
+        // Not an install, portable folder, or AppImage: nothing here could apply an update.
         return Ok(());
     };
     let dir = crate::storage::data_dir()
@@ -1531,6 +1768,8 @@ async fn cycle() -> Result<()> {
     let current = current_version();
     let channel = channel();
     let staged = READY.lock().ok().and_then(|ready| ready.clone());
+    let skipped = skipped_version();
+    let force_download = FORCE_DOWNLOAD.swap(false, AtomicOrdering::AcqRel);
     let source = Source {
         client: &client,
         feed: &feed,
@@ -1540,28 +1779,130 @@ async fn cycle() -> Result<()> {
         kind,
         running: running.as_deref(),
     };
-    let found = refresh(
-        &source,
-        &current,
-        channel,
-        staged.as_ref(),
-        &|_| false,
-        &|manifest| {
-            // A staged setup keeps the "ready" state, and with it the button, while its successor downloads.
-            if staged.is_none() {
-                set_state(State::Downloading {
-                    version: manifest.version.to_string(),
-                });
-            }
-        },
-        &report_progress,
+    let staged_version = staged.as_ref().map(|ready| &ready.manifest.version);
+    let accept = |offered: &Version| {
+        offer_rule(&current, channel, staged_version, offered)
+            && skipped.as_deref() != Some(offered.to_string().as_str())
+    };
+    let found = check_offer(
+        source.client,
+        source.feed,
+        source.policy,
+        source.kind,
+        &accept,
     )
     .await?;
-    let Some(ready) = found else {
+    let found = match found {
+        Check::Available(manifest) if channel == Channel::Stable && manifest.prerelease => {
+            Check::NoUpdate
+        }
+        found => found,
+    };
+    let Check::Available(manifest) = found else {
+        let keep: Vec<PathBuf> = staged.map(|ready| ready.path).into_iter().collect();
+        sweep(source.dir, &keep);
         return Ok(());
     };
+    let mut manifest = *manifest;
+    set_status(|s| {
+        s.notes = (!manifest.notes.is_empty()).then(|| manifest.notes.clone());
+        s.html_url = manifest.html_url.clone();
+        s.available_size = Some(manifest.size);
+    });
+    if !auto_download() && !force_download && staged.is_none() {
+        let version = manifest.version.to_string();
+        if let Ok(mut pending) = PENDING_AVAILABLE.lock() {
+            *pending = Some(manifest);
+        }
+        set_state(State::Available { version });
+        return Ok(());
+    }
+    if let Ok(mut pending) = PENDING_AVAILABLE.lock() {
+        *pending = None;
+    }
+
+    // If portable release has no inline GitHub digest but has a SHA256SUMS/sidecar URL, fetch & parse it.
+    if matches!(manifest.kind, Asset::PortableZip | Asset::PortableExe)
+        && !manifest.has_digest
+        && let Some(checksum_url) = manifest.checksum_url.clone()
+    {
+        if let Ok(resp) = client.get(checksum_url).send().await
+            && resp.status().is_success()
+            && let Ok(bytes) = read_limited(resp, 512 * 1024).await
+            && let Ok(text) = std::str::from_utf8(&bytes)
+            && let Some(hash) = portable::parse_sha256sums(text, &manifest.name)
+        {
+            manifest.sha256 = hash;
+            manifest.has_digest = true;
+        }
+    }
+
+    let staged_ref = staged.as_ref();
+    let mut keep: Vec<PathBuf> = staged_ref.map(|r| r.path.clone()).into_iter().collect();
+    let wanted = match manifest.kind {
+        Asset::Setup => source.dir.join(final_name(&manifest.version)),
+        Asset::PortableZip | Asset::PortableExe | Asset::AppImage => {
+            source.dir.join(&manifest.name)
+        }
+    };
+    keep.extend([
+        wanted.clone(),
+        wanted.with_extension("exe.part"),
+        PathBuf::from(format!("{}.zsync-tmp", wanted.display())),
+    ]);
+    sweep(source.dir, &keep);
+    if staged.is_none() {
+        set_state(State::Downloading {
+            version: manifest.version.to_string(),
+        });
+    }
+
+    let path = match (manifest.kind, source.running) {
+        #[cfg(target_os = "linux")]
+        (Asset::AppImage, Some(running)) => {
+            fetch_appimage(
+                source.client,
+                &manifest,
+                source.dir,
+                source.public_key,
+                running,
+                &report_progress,
+            )
+            .await?
+        }
+        #[cfg(target_os = "linux")]
+        (Asset::AppImage, None) => bail!("no running AppImage to update"),
+        #[cfg(not(target_os = "linux"))]
+        (Asset::AppImage, _) => bail!("AppImage updates are supported on Linux only"),
+        (Asset::Setup, _) => {
+            fetch_verified(
+                source.client,
+                &manifest,
+                source.dir,
+                source.public_key,
+                &report_progress,
+            )
+            .await?
+        }
+        (Asset::PortableZip | Asset::PortableExe, running) => {
+            let exe = running
+                .map(Path::to_path_buf)
+                .or_else(|| std::env::current_exe().ok())
+                .context("no running executable path for portable update")?;
+            let exe_dir = exe.parent().context("executable has no parent dir")?;
+            let downloaded =
+                download_portable(source.client, &manifest, source.dir, &report_progress).await?;
+            let staging = portable::staging_dir_for(exe_dir);
+            if manifest.kind == Asset::PortableZip {
+                portable::extract_portable_zip(&downloaded, &staging)?;
+            } else {
+                portable::stage_portable_exe(&downloaded, &staging)?;
+            }
+            staging
+        }
+    };
+    let ready = Ready { manifest, path };
     if self::channel() != channel {
-        // The channel changed during the download: this setup belongs to the one left.
         let _ = std::fs::remove_file(&ready.path);
         return Ok(());
     }
@@ -1569,8 +1910,55 @@ async fn cycle() -> Result<()> {
         launch::record_staged(&dir, &ready, channel);
     }
     let version = install_staged(&READY, &dir, ready);
+    set_status(|s| s.dismissed_later = false);
     set_state(State::Ready { version });
     Ok(())
+}
+
+async fn download_portable(
+    client: &reqwest::Client,
+    manifest: &Manifest,
+    dir: &Path,
+    progress: &dyn Fn(u64, u64),
+) -> Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let done = dir.join(format!("portable-{}-{}", manifest.version, manifest.name));
+    if done.exists() {
+        let ok = if manifest.has_digest {
+            verify_file(&done, manifest.size, &manifest.sha256).is_ok()
+        } else {
+            std::fs::metadata(&done).is_ok_and(|m| m.len() == manifest.size)
+        };
+        if ok {
+            return Ok(done);
+        }
+        let _ = std::fs::remove_file(&done);
+    }
+    let part = done.with_extension("part");
+    for attempt in 0..2 {
+        match fetch_into(client, manifest, &part, progress).await {
+            Ok(()) => break,
+            Err(Fetch::Restart) if attempt == 0 => {
+                let _ = std::fs::remove_file(&part);
+            }
+            Err(Fetch::Restart) => {
+                let _ = std::fs::remove_file(&part);
+                bail!("the server would not serve the portable update");
+            }
+            Err(Fetch::Failed(error)) => return Err(error),
+        }
+    }
+    if manifest.has_digest {
+        if let Err(error) = verify_file(&part, manifest.size, &manifest.sha256) {
+            let _ = std::fs::remove_file(&part);
+            return Err(error);
+        }
+    } else if std::fs::metadata(&part).map_or(0, |m| m.len()) != manifest.size {
+        let _ = std::fs::remove_file(&part);
+        bail!("the downloaded portable update has the wrong size");
+    }
+    std::fs::rename(&part, &done).context("could not finish portable download")?;
+    Ok(done)
 }
 
 /// Shows a download's progress on the Updates page. A step per percent is enough for the page; every chunk would wake
@@ -1583,8 +1971,8 @@ fn report_progress(done: u64, total: u64) {
     }
 }
 
-/// What this copy updates from, and for an AppImage the running file: a Windows install takes the setup, a Linux
-/// AppImage the release's AppImage. Anything else is not updated here.
+/// What this copy updates from: a Windows install takes the setup, a writable portable Windows folder
+/// takes the portable zip/exe, and a Linux AppImage takes the AppImage.
 fn updatable() -> Option<(Asset, Option<PathBuf>)> {
     #[cfg(target_os = "linux")]
     {
@@ -1593,7 +1981,11 @@ fn updatable() -> Option<(Asset, Option<PathBuf>)> {
     #[cfg(not(target_os = "linux"))]
     {
         let exe = std::env::current_exe().ok()?;
-        installed_dir(&exe).map(|_| (Asset::Setup, None))
+        if installed_dir(&exe).is_some() {
+            Some((Asset::Setup, None))
+        } else {
+            portable::portable_dir(&exe).map(|_| (Asset::PortableZip, Some(exe)))
+        }
     }
 }
 
@@ -1651,7 +2043,14 @@ async fn refresh(
     let accept = |offered: &Version| {
         offer_rule(current, channel, staged_version, offered) && !refuse(offered)
     };
-    let found = check_offer(source.client, source.feed, source.policy, source.kind, &accept).await?;
+    let found = check_offer(
+        source.client,
+        source.feed,
+        source.policy,
+        source.kind,
+        &accept,
+    )
+    .await?;
     tracing::debug!(
         channel = channel.key(),
         current = %current,
@@ -1677,7 +2076,9 @@ async fn refresh(
     let manifest = *manifest;
     let wanted = match source.kind {
         Asset::Setup => source.dir.join(final_name(&manifest.version)),
-        Asset::AppImage => source.dir.join(&manifest.name),
+        Asset::PortableZip | Asset::PortableExe | Asset::AppImage => {
+            source.dir.join(&manifest.name)
+        }
     };
     keep.extend([
         wanted.clone(),
@@ -1703,7 +2104,7 @@ async fn refresh(
         (Asset::AppImage, None) => bail!("no running AppImage to update"),
         #[cfg(not(target_os = "linux"))]
         (Asset::AppImage, _) => bail!("AppImage updates are supported on Linux only"),
-        (Asset::Setup, _) => {
+        (Asset::Setup | Asset::PortableZip | Asset::PortableExe, _) => {
             fetch_verified(
                 source.client,
                 &manifest,
@@ -1825,7 +2226,9 @@ pub fn verify_appimage_manifest(
     }
     let key = VerifyingKey::from_bytes(public_key).context("the release key is not valid")?;
     key.verify(manifest.as_bytes(), &Signature::from_bytes(&bytes))
-        .map_err(|_| anyhow::anyhow!("the AppImage's update manifest is not signed with the release key"))?;
+        .map_err(|_| {
+            anyhow::anyhow!("the AppImage's update manifest is not signed with the release key")
+        })?;
     let manifest: serde_json::Value =
         serde_json::from_str(manifest).context("the signed update manifest is not valid")?;
     if manifest["format"].as_u64() != Some(1) {
@@ -1836,7 +2239,10 @@ pub fn verify_appimage_manifest(
         .and_then(|text| Version::parse(text).ok())
         .context("the signed update manifest names no version")?;
     if named != release.version {
-        bail!("the AppImage is version {named}, not the {} the release names", release.version);
+        bail!(
+            "the AppImage is version {named}, not the {} the release names",
+            release.version
+        );
     }
     let package = &manifest["package"];
     if package["name"].as_str() != Some(release.name.as_str()) {
@@ -1988,6 +2394,7 @@ fn relaunch_when_closed(appimage: &Path) -> std::io::Result<()> {
 }
 
 pub mod launch;
+pub mod portable;
 
 #[cfg(test)]
 mod tests;

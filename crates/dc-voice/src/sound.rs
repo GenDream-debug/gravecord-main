@@ -216,7 +216,9 @@ impl<R: std::io::Seek> std::io::Seek for Streamed<R> {
     }
 }
 
-impl<R: std::io::Read + std::io::Seek + Send + Sync> symphonia::core::io::MediaSource for Streamed<R> {
+impl<R: std::io::Read + std::io::Seek + Send + Sync> symphonia::core::io::MediaSource
+    for Streamed<R>
+{
     fn is_seekable(&self) -> bool {
         true
     }
@@ -742,7 +744,8 @@ where
                 let start = position.load(Ordering::Acquire);
                 let scale = f32::from_bits(live_gain.load(Ordering::Acquire));
                 for (offset, slot) in data.iter_mut().enumerate() {
-                    let value = (next_sample(&samples, start, offset, looped) * scale).clamp(-1.0, 1.0);
+                    let value =
+                        (next_sample(&samples, start, offset, looped) * scale).clamp(-1.0, 1.0);
                     *slot = T::from_sample(value);
                 }
                 position.store(
@@ -774,7 +777,11 @@ mod tests {
             down.push(&[0.25; 441], 1, &mut resampled);
         }
         // One second of 44.1 kHz is one second of 48 kHz.
-        assert!((resampled.len() as i64 - 48_000).abs() <= 2, "{}", resampled.len());
+        assert!(
+            (resampled.len() as i64 - 48_000).abs() <= 2,
+            "{}",
+            resampled.len()
+        );
     }
 
     use super::*;

@@ -1485,6 +1485,10 @@ mod tests {
             assert!(!logged.deleted.contains_key(&dropped));
             assert!(!logged.attachment_owner.contains_key(&(dropped + 10_000)));
         }
-        assert!(logged.deleted.contains_key(&(MAX_LOGGED_MESSAGES as Id + 5)));
+        assert!(
+            logged
+                .deleted
+                .contains_key(&(MAX_LOGGED_MESSAGES as Id + 5))
+        );
     }
 }

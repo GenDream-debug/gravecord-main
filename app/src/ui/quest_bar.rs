@@ -188,7 +188,10 @@ fn pick_active_bar_quest<'a>(
         return Some(enrolled);
     }
     let decided = decision?;
-    let decided = quests.iter().find(|q| q.id == decided.id).unwrap_or(decided);
+    let decided = quests
+        .iter()
+        .find(|q| q.id == decided.id)
+        .unwrap_or(decided);
     select_active_bar_quest(
         std::slice::from_ref(decided),
         dismissed_ids,
@@ -366,11 +369,11 @@ impl Root {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .children(
-                                reward_img
-                                    .as_ref()
-                                    .map(|im| img(im.clone()).size_full().object_fit(gpui::ObjectFit::Cover)),
-                            )
+                            .children(reward_img.as_ref().map(|im| {
+                                img(im.clone())
+                                    .size_full()
+                                    .object_fit(gpui::ObjectFit::Cover)
+                            }))
                             .when(reward_img.is_none(), |this| {
                                 this.child(icon("home_quests", 20., "--text-brand"))
                             }),
@@ -2010,8 +2013,15 @@ mod tests {
             Some("q_enrolled")
         );
         assert!(
-            select_active_bar_quest(&with_enrolled, &["q_enrolled".into()], true, now, true, true)
-                .is_none()
+            select_active_bar_quest(
+                &with_enrolled,
+                &["q_enrolled".into()],
+                true,
+                now,
+                true,
+                true
+            )
+            .is_none()
         );
 
         // Server-side dismissed_quest_content and DO_NOT_DISPLAY feature also hide quests.
@@ -2075,13 +2085,29 @@ mod tests {
 
         // NO_FILL with only unaccepted promo quests shows nothing.
         assert!(
-            pick_active_bar_quest(std::slice::from_ref(&promo), None, &[], false, now, true, true)
-                .is_none()
+            pick_active_bar_quest(
+                std::slice::from_ref(&promo),
+                None,
+                &[],
+                false,
+                now,
+                true,
+                true
+            )
+            .is_none()
         );
         // NO_FILL still keeps an active enrolled quest visible.
         assert_eq!(
-            pick_active_bar_quest(&[promo.clone(), enrolled], None, &[], false, now, true, true)
-                .map(|q| q.id.as_str()),
+            pick_active_bar_quest(
+                &[promo.clone(), enrolled],
+                None,
+                &[],
+                false,
+                now,
+                true,
+                true
+            )
+            .map(|q| q.id.as_str()),
             Some("q_enrolled")
         );
         // When the server delivers a promo quest and nothing is enrolled, that quest shows.

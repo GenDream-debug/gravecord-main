@@ -363,7 +363,10 @@ impl Root {
                     .as_ref()
                     .and_then(|m| m.preview.as_ref().map(|p| p.currency.clone()))
             })
-            .unwrap_or_else(|| self.boost_plan_currency_and_unit(guild_plan, src_id.as_deref()).1);
+            .unwrap_or_else(|| {
+                self.boost_plan_currency_and_unit(guild_plan, src_id.as_deref())
+                    .1
+            });
         if let Some(m) = self.boost_purchase.as_mut() {
             m.preview_loading = true;
             m.error = None;
@@ -439,13 +442,7 @@ impl Root {
                 renewal_pair,
                 &token,
             ),
-            None => new_subscription_request(
-                &items,
-                &boost_source,
-                &preview,
-                renewal_pair,
-                &token,
-            ),
+            None => new_subscription_request(&items, &boost_source, &preview, renewal_pair, &token),
         };
         let saved_req = match &req {
             Request::Rest {
@@ -482,10 +479,7 @@ impl Root {
             if let Some(m) = self.boost_purchase.as_mut() {
                 m.preview_loading = false;
                 if ok {
-                    let currency = body["currency"]
-                        .as_str()
-                        .unwrap_or("usd")
-                        .to_owned();
+                    let currency = body["currency"].as_str().unwrap_or("usd").to_owned();
                     let subtotal = body["subtotal"].as_i64().unwrap_or(0);
                     let tax = body["tax"].as_i64().unwrap_or(0);
                     let total = body["total"].as_i64().unwrap_or(subtotal + tax);
@@ -497,10 +491,7 @@ impl Root {
                     });
                     let renewal = &body["renewal_invoice_preview"];
                     if let Some(r_total) = renewal["total"].as_i64() {
-                        let r_cur = renewal["currency"]
-                            .as_str()
-                            .unwrap_or(&currency)
-                            .to_owned();
+                        let r_cur = renewal["currency"].as_str().unwrap_or(&currency).to_owned();
                         m.renewal_total = Some((r_total, r_cur));
                     } else {
                         m.renewal_total = None;
@@ -625,7 +616,9 @@ impl Root {
         let cur = preview
             .map(|p| p.currency.as_str())
             .unwrap_or(fallback_cur.as_str());
-        let subtotal = preview.map(|p| p.subtotal).unwrap_or(fallback_unit * qty as i64);
+        let subtotal = preview
+            .map(|p| p.subtotal)
+            .unwrap_or(fallback_unit * qty as i64);
         let tax = preview.map(|p| p.tax).unwrap_or(0);
         let total = preview.map(|p| p.total).unwrap_or(subtotal + tax);
 

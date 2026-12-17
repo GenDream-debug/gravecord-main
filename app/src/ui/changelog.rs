@@ -522,66 +522,68 @@ impl Root {
                                     .gap(px(12.))
                                     .children(media_el)
                                     .children(blocks.into_iter().map(|block| {
-                                match block {
-                                    ChangelogBlock::Heading { text, tag } => {
-                                        let accent = match tag.as_deref() {
-                                            Some("added") => rgb(0x23a55a),
-                                            Some("fixed") => rgb(0xf23f43),
-                                            Some("improved") => rgb(0x5865f2),
-                                            Some("progress") => rgb(0xf0b232),
-                                            _ => color("--text-strong"),
-                                        };
-                                        div()
-                                            .pt(px(4.))
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(8.))
-                                            .child(
+                                        match block {
+                                            ChangelogBlock::Heading { text, tag } => {
+                                                let accent = match tag.as_deref() {
+                                                    Some("added") => rgb(0x23a55a),
+                                                    Some("fixed") => rgb(0xf23f43),
+                                                    Some("improved") => rgb(0x5865f2),
+                                                    Some("progress") => rgb(0xf0b232),
+                                                    _ => color("--text-strong"),
+                                                };
                                                 div()
-                                                    .text_size(px(13.))
-                                                    .font_weight(FontWeight(700.))
-                                                    .text_color(accent)
-                                                    .child(SharedString::from(text.to_uppercase())),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .h(px(1.))
-                                                    .bg(color("--border-subtle")),
-                                            )
-                                            .into_any_element()
-                                    }
-                                    ChangelogBlock::Bullet(text) => div()
-                                        .flex()
-                                        .items_start()
-                                        .gap(px(8.))
-                                        .pl(px(4.))
-                                        .child(
-                                            div()
-                                                .mt(px(7.))
-                                                .size(px(5.))
-                                                .rounded(px(3.))
-                                                .flex_none()
-                                                .bg(color("--text-muted")),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
+                                                    .pt(px(4.))
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(8.))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(13.))
+                                                            .font_weight(FontWeight(700.))
+                                                            .text_color(accent)
+                                                            .child(SharedString::from(
+                                                                text.to_uppercase(),
+                                                            )),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .h(px(1.))
+                                                            .bg(color("--border-subtle")),
+                                                    )
+                                                    .into_any_element()
+                                            }
+                                            ChangelogBlock::Bullet(text) => div()
+                                                .flex()
+                                                .items_start()
+                                                .gap(px(8.))
+                                                .pl(px(4.))
+                                                .child(
+                                                    div()
+                                                        .mt(px(7.))
+                                                        .size(px(5.))
+                                                        .rounded(px(3.))
+                                                        .flex_none()
+                                                        .bg(color("--text-muted")),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .text_size(px(14.))
+                                                        .line_height(px(20.))
+                                                        .text_color(color("--text-default"))
+                                                        .child(SharedString::from(text)),
+                                                )
+                                                .into_any_element(),
+                                            ChangelogBlock::Paragraph(text) => div()
                                                 .text_size(px(14.))
                                                 .line_height(px(20.))
                                                 .text_color(color("--text-default"))
-                                                .child(SharedString::from(text)),
-                                        )
-                                        .into_any_element(),
-                                    ChangelogBlock::Paragraph(text) => div()
-                                        .text_size(px(14.))
-                                        .line_height(px(20.))
-                                        .text_color(color("--text-default"))
-                                        .child(SharedString::from(text))
-                                        .into_any_element(),
-                                }
-                            })),
+                                                .child(SharedString::from(text))
+                                                .into_any_element(),
+                                        }
+                                    })),
                             )
                             .child(super::scrollbar::auto_vertical(
                                 self.changelog_scroll.clone(),

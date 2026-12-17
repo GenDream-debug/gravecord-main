@@ -353,7 +353,9 @@ impl Root {
                     } else {
                         this.vv.chat_open.insert(channel);
                         if !this.stores.messages.contains_key(&channel) {
-                            let _ = this.requests.send(crate::net::Request::LoadMessages { channel });
+                            let _ = this
+                                .requests
+                                .send(crate::net::Request::LoadMessages { channel });
                         }
                         this.rebuild_rows();
                     }
@@ -1224,12 +1226,21 @@ impl Root {
                 )
                 .into_any_element()
         };
-        let speaker_tiles = (!self.call_popped_out()
-            && !speakers.is_empty()
-            && !self.stage_speakers_collapsed)
-            .then(|| speakers.iter().map(|user| tile(user, true)).collect::<Vec<_>>());
-        let audience_tiles = (!self.call_popped_out() && !self.stage_audience_collapsed)
-            .then(|| audience.iter().map(|user| tile(user, false)).collect::<Vec<_>>());
+        let speaker_tiles =
+            (!self.call_popped_out() && !speakers.is_empty() && !self.stage_speakers_collapsed)
+                .then(|| {
+                    speakers
+                        .iter()
+                        .map(|user| tile(user, true))
+                        .collect::<Vec<_>>()
+                });
+        let audience_tiles =
+            (!self.call_popped_out() && !self.stage_audience_collapsed).then(|| {
+                audience
+                    .iter()
+                    .map(|user| tile(user, false))
+                    .collect::<Vec<_>>()
+            });
         let section = |header_id: &'static str,
                        title: String,
                        tiles: Option<Vec<AnyElement>>,
@@ -1390,7 +1401,11 @@ impl Root {
                         "mic"
                     },
                     20.,
-                    if speaker_muted { "--red-400" } else { "--white" },
+                    if speaker_muted {
+                        "--red-400"
+                    } else {
+                        "--white"
+                    },
                 ))
         } else if can_self_unmute {
             div()
@@ -1450,8 +1465,8 @@ impl Root {
         let controls_visible = menu_open || more_open || soundboard_open;
         // `End Stage for Everyone` (stage-ann/stage-leave-menu): a 202 by 54 popout above the caret,
         // anchored from the bottom so it stays over the control bar at every window height.
-        let stage_w =
-            width_override.unwrap_or_else(|| (self.viewport.0 - self.combined_sidebar_width()).max(320.));
+        let stage_w = width_override
+            .unwrap_or_else(|| (self.viewport.0 - self.combined_sidebar_width()).max(320.));
         let leave_left = (stage_w / 2. + 3.).clamp(8., (stage_w - 210.).max(8.));
         let leave_menu = menu_open.then(|| {
             div()
@@ -2348,7 +2363,12 @@ impl Root {
             let is_teen = self.stage_is_teen_age_group();
             let key = if is_teen { "iWGjcg" } else { "edpbxy" };
             let (border_rgb, bg_rgb, icon_name, icon_token) = if is_teen {
-                (0x5865f2ff, 0x5865f2ff, "circle_info", "--text-feedback-info")
+                (
+                    0x5865f2ff,
+                    0x5865f2ff,
+                    "circle_info",
+                    "--text-feedback-info",
+                )
             } else {
                 (
                     0xe8a838ff,
@@ -2402,19 +2422,21 @@ impl Root {
                                     highlight = Some(start..text_out.len());
                                 }
                             }
-                            gpui::StyledText::new(text_out).with_highlights(highlight.map(|range| {
-                                (
-                                    range,
-                                    gpui::HighlightStyle {
-                                        underline: Some(gpui::UnderlineStyle {
-                                            thickness: px(1.),
-                                            color: None,
-                                            wavy: false,
-                                        }),
-                                        ..Default::default()
-                                    },
-                                )
-                            }))
+                            gpui::StyledText::new(text_out).with_highlights(highlight.map(
+                                |range| {
+                                    (
+                                        range,
+                                        gpui::HighlightStyle {
+                                            underline: Some(gpui::UnderlineStyle {
+                                                thickness: px(1.),
+                                                color: None,
+                                                wavy: false,
+                                            }),
+                                            ..Default::default()
+                                        },
+                                    )
+                                },
+                            ))
                         }),
                 );
             if is_teen {

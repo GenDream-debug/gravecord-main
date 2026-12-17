@@ -396,8 +396,16 @@ mod tests {
         });
         import(&mut state, &backup).unwrap();
         assert!(state.favorite("ClearURLs"));
-        assert!(!state.plugins["ClearURLs"].settings.contains_key("isFavorite"));
+        assert!(
+            !state.plugins["ClearURLs"]
+                .settings
+                .contains_key("isFavorite")
+        );
         assert!(state.plugins["SomethingNew"].favorite);
-        assert!(!state.plugins["SomethingNew"].settings.contains_key("isFavorite"));
+        assert!(
+            !state.plugins["SomethingNew"]
+                .settings
+                .contains_key("isFavorite")
+        );
     }
 }

@@ -65,17 +65,17 @@ mod video_container;
 mod video_source;
 mod video_vod;
 mod webauthn;
-mod window_frame;
-mod window_state;
 #[cfg(feature = "capture")]
 mod webhook_demo;
+mod window_frame;
+mod window_state;
 
 use anyhow::{Context as _, Result};
 use dc_proto::identity::Identity;
 use dc_proto::secrets::Token;
 use gpui::{
-    App, AssetSource, Bounds, SharedString, TextRenderingMode, TitlebarOptions,
-    WindowOptions, prelude::*, px, size,
+    App, AssetSource, Bounds, SharedString, TextRenderingMode, TitlebarOptions, WindowOptions,
+    prelude::*, px, size,
 };
 use gpui_platform::application;
 use std::borrow::Cow;
@@ -490,8 +490,7 @@ static DEFERRED_FONTS_REGISTERED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 static FONT_LOAD_IN_FLIGHT: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
-static FONT_LOAD_QUEUED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static FONT_LOAD_QUEUED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static CORE_FONT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4);
 
 /// Runs `work` on `handle`'s runtime and gives up after `limit`. The timer is made inside `block_on`: made on the
@@ -668,6 +667,7 @@ fn run() -> Result<()> {
     }
     // A copy started by Reload waits for the old one to release the single instance.
     relaunch::wait_for_predecessor();
+    updater::cleanup_stale_portable_update();
     // If an in-place update installer is already running (e.g. the user End-Tasked gravecord mid-update
     // and relaunched right away), surface its live progress splash instead of locking files or exiting blindly.
     if updater::wake_running_setup_for_current_exe() {
@@ -937,8 +937,9 @@ fn run() -> Result<()> {
                             window_min_size: Some(min_size),
                             titlebar: Some(TitlebarOptions {
                                 title: Some(
-                            crate::ui::plugin_hooks::title::window_base_title("gravecord").into(),
-                        ),
+                                    crate::ui::plugin_hooks::title::window_base_title("gravecord")
+                                        .into(),
+                                ),
                                 appears_transparent: true,
                                 ..Default::default()
                             }),
@@ -1006,7 +1007,8 @@ fn run() -> Result<()> {
                 // Capture runs only: `GRAVECORD_START_FRAMES=<folder>` saves the window at fixed moments after the
                 // process started (`start-<ms>.png`), to see what the first seconds show.
                 #[cfg(feature = "capture")]
-                if let Some(folder) = std::env::var_os("GRAVECORD_START_FRAMES").map(PathBuf::from) {
+                if let Some(folder) = std::env::var_os("GRAVECORD_START_FRAMES").map(PathBuf::from)
+                {
                     cx.spawn(async move |cx| {
                         for at in [0u64, 100, 250, 500, 1000, 1500, 2000, 3000] {
                             let now = start_trace::now_ms();
@@ -1035,7 +1037,8 @@ fn run() -> Result<()> {
                 if hidden && cfg!(target_os = "linux") {
                     let _ = window.update(cx, |_, window, _| window.minimize_window());
                 } else if hidden {
-                    let _ = window.update(cx, |_, window, _| autostart::place_hidden(window, bounds));
+                    let _ =
+                        window.update(cx, |_, window, _| autostart::place_hidden(window, bounds));
                 } else if !flags.inactive {
                     cx.activate(true);
                 }
@@ -1106,7 +1109,8 @@ fn run() -> Result<()> {
                                         continue;
                                     }
                                     if let Some(root) = root.clone() {
-                                        harness::run(line, window.into(), root, log.clone(), cx).await;
+                                        harness::run(line, window.into(), root, log.clone(), cx)
+                                            .await;
                                     }
                                 }
                             }
@@ -1144,9 +1148,7 @@ fn run() -> Result<()> {
                                 | updater::launch::Phase::Quit
                                 | updater::launch::Phase::Handover => {
                                     cx.update(|cx| {
-                                        if !hidden
-                                            && let Some((main_window, _)) = &main_entry
-                                        {
+                                        if !hidden && let Some((main_window, _)) = &main_entry {
                                             let _ = main_window.update(cx, |_, window, _| {
                                                 notifications::hide_window(window);
                                             });

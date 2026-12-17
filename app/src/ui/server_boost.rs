@@ -1346,12 +1346,8 @@ impl Root {
                                                         .child(boost_count_text(applied, goal)),
                                                 )
                                                 .child(
-                                                    icon(
-                                                        "menu_caret_right",
-                                                        12.,
-                                                        "--text-default",
-                                                    )
-                                                    .flex_none(),
+                                                    icon("menu_caret_right", 12., "--text-default")
+                                                        .flex_none(),
                                                 ),
                                         ),
                                 ),

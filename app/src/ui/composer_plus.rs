@@ -114,9 +114,7 @@ pub(super) fn poll_body_with_emojis(
                     "text": text,
                     "emoji": {"id": id.to_string(), "name": name},
                 }),
-                Some(PollEmoji {
-                    id: None, name, ..
-                }) => json!({
+                Some(PollEmoji { id: None, name, .. }) => json!({
                     "text": text,
                     "emoji": {"name": name},
                 }),

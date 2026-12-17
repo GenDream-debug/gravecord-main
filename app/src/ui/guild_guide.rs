@@ -781,12 +781,12 @@ impl Root {
                         continue;
                     };
                     let channel_id = channel.id;
-                    let complete = self
-                        .fetched
-                        .get(&format!("{ACTIONS}{id}"))
-                        .is_some_and(|body| {
-                            body["channel_actions"][&task.channel_id]["completed"] == true
-                        });
+                    let complete =
+                        self.fetched
+                            .get(&format!("{ACTIONS}{id}"))
+                            .is_some_and(|body| {
+                                body["channel_actions"][&task.channel_id]["completed"] == true
+                            });
                     tasks = tasks.child(
                         div()
                             .id(SharedString::from(format!("guide-task-{channel_id}")))

@@ -522,103 +522,80 @@ impl Root {
         let me = self.stores.current_user.as_ref().map(|me| me.id);
         let raw_badges = super::profile::display_badges(body, guild);
         let badges = if Some(user) == me && guild.is_none() {
-            let (order, hidden): (Option<&[u64]>, Option<&[u64]>) = match self
-                .profile_editor
-                .as_ref()
-                .filter(|ed| ed.guild.is_none())
-            {
-                Some(ed) => (
-                    ed.pending.badge_display_order.as_deref().or((!self
-                        .context
-                        .badge_display_order
-                        .is_empty())
-                    .then_some(self.context.badge_display_order.as_slice())),
-                    ed.pending.badge_hidden_badges.as_deref().or((!self
-                        .context
-                        .badge_hidden_badges
-                        .is_empty())
-                    .then_some(self.context.badge_hidden_badges.as_slice())),
-                ),
-                None => (
-                    (!self.context.badge_display_order.is_empty())
-                        .then_some(self.context.badge_display_order.as_slice()),
-                    (!self.context.badge_hidden_badges.is_empty())
-                        .then_some(self.context.badge_hidden_badges.as_slice()),
-                ),
-            };
+            let (order, hidden): (Option<&[u64]>, Option<&[u64]>) =
+                match self.profile_editor.as_ref().filter(|ed| ed.guild.is_none()) {
+                    Some(ed) => (
+                        ed.pending.badge_display_order.as_deref().or((!self
+                            .context
+                            .badge_display_order
+                            .is_empty())
+                        .then_some(self.context.badge_display_order.as_slice())),
+                        ed.pending.badge_hidden_badges.as_deref().or((!self
+                            .context
+                            .badge_hidden_badges
+                            .is_empty())
+                        .then_some(self.context.badge_hidden_badges.as_slice())),
+                    ),
+                    None => (
+                        (!self.context.badge_display_order.is_empty())
+                            .then_some(self.context.badge_display_order.as_slice()),
+                        (!self.context.badge_hidden_badges.is_empty())
+                            .then_some(self.context.badge_hidden_badges.as_slice()),
+                    ),
+                };
             apply_badge_customization(raw_badges, order, hidden)
         } else {
             raw_badges
         };
         leading
             .into_iter()
-            .chain(
-                badges
-                    .into_iter()
-                    .enumerate()
-                    .filter_map(|(index, badge)| {
-                        let icon_hash = badge["icon"].as_str()?;
-                        let id = badge["id"].as_str().unwrap_or_default().to_owned();
-                        let description = badge_description(
-                            body,
-                            &id,
-                            badge["description"].as_str().unwrap_or_default(),
-                        );
-                        let key = format!("badge:{icon_hash}");
-                        let picture = self.images.get(&key).cloned();
-                        if picture.is_none() {
-                            self.want_image(key, super::cdn::badge_icon(icon_hash), cx);
-                        }
-                        let tip = Tip::body(self.badge_tip(user, &id, &description), Side::Top)
-                            .after(300);
-                        let username = name.clone();
-                        let badge_num = catalog_id(&id);
-                        let is_own = self
-                            .stores
-                            .current_user
-                            .as_ref()
-                            .is_some_and(|me| me.id == user);
-                        let badge_label = description.clone();
-                        let target = div()
-                            .id(SharedString::from(format!("{place}-badge-{user}-{index}")))
-                            .size(px(20.))
-                            .cursor_pointer()
-                            .children(picture.map(|picture| img(picture).size(px(20.))))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_badge_modal(
-                                    Some(user),
-                                    username.clone(),
-                                    badge_num,
-                                    false,
+            .chain(badges.into_iter().enumerate().filter_map(|(index, badge)| {
+                let icon_hash = badge["icon"].as_str()?;
+                let id = badge["id"].as_str().unwrap_or_default().to_owned();
+                let description =
+                    badge_description(body, &id, badge["description"].as_str().unwrap_or_default());
+                let key = format!("badge:{icon_hash}");
+                let picture = self.images.get(&key).cloned();
+                if picture.is_none() {
+                    self.want_image(key, super::cdn::badge_icon(icon_hash), cx);
+                }
+                let tip = Tip::body(self.badge_tip(user, &id, &description), Side::Top).after(300);
+                let username = name.clone();
+                let badge_num = catalog_id(&id);
+                let is_own = self
+                    .stores
+                    .current_user
+                    .as_ref()
+                    .is_some_and(|me| me.id == user);
+                let badge_label = description.clone();
+                let target = div()
+                    .id(SharedString::from(format!("{place}-badge-{user}-{index}")))
+                    .size(px(20.))
+                    .cursor_pointer()
+                    .children(picture.map(|picture| img(picture).size(px(20.))))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_badge_modal(Some(user), username.clone(), badge_num, false, cx);
+                    }))
+                    .when(is_own, |el| {
+                        el.on_mouse_down(
+                            gpui::MouseButton::Right,
+                            cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                let bid = badge_num.unwrap_or(index as u64 + 1);
+                                this.open_badge_customization_menu(
+                                    bid,
+                                    badge_label.clone(),
+                                    ev.position,
                                     cx,
                                 );
-                            }))
-                            .when(is_own, |el| {
-                                el.on_mouse_down(
-                                    gpui::MouseButton::Right,
-                                    cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
-                                        cx.stop_propagation();
-                                        let bid = badge_num.unwrap_or(index as u64 + 1);
-                                        this.open_badge_customization_menu(
-                                            bid,
-                                            badge_label.clone(),
-                                            ev.position,
-                                            cx,
-                                        );
-                                    }),
-                                )
-                            });
-                        Some(
-                            self.with_tip(
-                                format!("{place}-badge-tip-{user}-{index}"),
-                                tip,
-                                target,
-                                cx,
-                            )
-                            .into_any_element(),
+                            }),
                         )
-                    }),
-            )
+                    });
+                Some(
+                    self.with_tip(format!("{place}-badge-tip-{user}-{index}"), tip, target, cx)
+                        .into_any_element(),
+                )
+            }))
             .collect()
     }
 }
@@ -1577,7 +1554,10 @@ impl Root {
                         ),
                 )
             });
-        let missing = (other && !badge["is_earnable"].as_bool().unwrap_or(false) && !viewer_owns && id != STAFF)
+        let missing = (other
+            && !badge["is_earnable"].as_bool().unwrap_or(false)
+            && !viewer_owns
+            && id != STAFF)
             .then(|| {
                 div()
                     .px(px(16.))
@@ -2365,10 +2345,7 @@ mod tests {
             reorder_badge_ids(&[STAFF, 1, 2, 3], 1, 99),
             vec![STAFF, 2, 3, 1]
         );
-        assert_eq!(
-            reorder_badge_ids(&[1, 2, 3], 3, 0),
-            vec![3, 1, 2]
-        );
+        assert_eq!(reorder_badge_ids(&[1, 2, 3], 3, 0), vec![3, 1, 2]);
         assert_eq!(
             reorder_badge_ids(&[1, STAFF, 2], STAFF, 2),
             vec![STAFF, 1, 2]

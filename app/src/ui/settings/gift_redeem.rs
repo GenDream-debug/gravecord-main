@@ -772,9 +772,11 @@ impl Root {
                 // `redeemGiftCode` (module 75255): `GIFT_CODE_REDEEM`, then the POST.
                 self.stores
                     .dispatch("GIFT_CODE_REDEEM", &json!({"code": code.clone()}));
-                let _ = self
-                    .requests
-                    .send(redeem_request_with_source(&code, channel, ps_id.as_deref()));
+                let _ = self.requests.send(redeem_request_with_source(
+                    &code,
+                    channel,
+                    ps_id.as_deref(),
+                ));
             }
         }
         cx.notify();
@@ -823,8 +825,10 @@ impl Root {
                 self.images.get(&key).cloned()
             })
             .flatten();
-        let show_default_badge =
-            step != Step::Error && art_pic.is_none() && sku_thumb.is_none() && !modal.gift.sku_id.is_empty();
+        let show_default_badge = step != Step::Error
+            && art_pic.is_none()
+            && sku_thumb.is_none()
+            && !modal.gift.sku_id.is_empty();
         let custom_msg = modal
             .custom_message
             .as_deref()

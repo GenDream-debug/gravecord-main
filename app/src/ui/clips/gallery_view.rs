@@ -502,7 +502,9 @@ impl Root {
                     .child(body),
             )
             // `516521.Ch` with `fade: true` (`thin_tqapBM fade_tqapBM`).
-            .child(crate::ui::scrollbar::thin_vertical_fade(state.scroll.clone()))
+            .child(crate::ui::scrollbar::thin_vertical_fade(
+                state.scroll.clone(),
+            ))
             .into_any_element()
     }
 

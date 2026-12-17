@@ -209,10 +209,17 @@ pub(crate) fn measure(
     skip_frames: usize,
 ) -> Outcome {
     let lag = best_lag(near, output, 2_400);
-    let frames = near_active.len().min(output.len().saturating_sub(lag) / FRAME);
+    let frames = near_active
+        .len()
+        .min(output.len().saturating_sub(lag) / FRAME);
     let (mut input, mut out, mut sent_energy, mut far_out) = (0.0, 0.0, 0.0, 0.0);
     let (mut active, mut dropped, mut sent, mut far_frames) = (0usize, 0usize, 0usize, 0usize);
-    for (f, &is_near_active) in near_active.iter().enumerate().take(frames).skip(skip_frames) {
+    for (f, &is_near_active) in near_active
+        .iter()
+        .enumerate()
+        .take(frames)
+        .skip(skip_frames)
+    {
         let range = f * FRAME..(f + 1) * FRAME;
         let shifted = f * FRAME + lag..(f + 1) * FRAME + lag;
         if is_near_active {
@@ -429,23 +436,56 @@ mod tests {
         });
         for (label, gaps) in [("gapped reference", true), ("continuous reference", false)] {
             println!("--- call, {label}");
-            show("headphones, near alone, nothing", call(none, None, false, gaps));
-            show("headphones, double talk, nothing", call(none, None, true, gaps));
+            show(
+                "headphones, near alone, nothing",
+                call(none, None, false, gaps),
+            );
+            show(
+                "headphones, double talk, nothing",
+                call(none, None, true, gaps),
+            );
             show("headphones, near alone, AEC", call(aec, None, false, gaps));
             show("headphones, double talk, AEC", call(aec, None, true, gaps));
             show("headphones, near alone, DFN", call(dfn, None, false, gaps));
-            show("headphones, double talk, standard NS", call(standard, None, true, gaps));
-            show("headphones, double talk, AEC+DFN", call(aec_dfn, None, true, gaps));
-            show("headphones, double talk, defaults", call(defaults, None, true, gaps));
-            show("speakers, double talk, AEC", call(aec, speakers, true, gaps));
-            show("speakers, double talk, defaults", call(defaults, speakers, true, gaps));
-            show("speakers, far alone (no near), nothing", call(none, speakers, true, gaps));
+            show(
+                "headphones, double talk, standard NS",
+                call(standard, None, true, gaps),
+            );
+            show(
+                "headphones, double talk, AEC+DFN",
+                call(aec_dfn, None, true, gaps),
+            );
+            show(
+                "headphones, double talk, defaults",
+                call(defaults, None, true, gaps),
+            );
+            show(
+                "speakers, double talk, AEC",
+                call(aec, speakers, true, gaps),
+            );
+            show(
+                "speakers, double talk, defaults",
+                call(defaults, speakers, true, gaps),
+            );
+            show(
+                "speakers, far alone (no near), nothing",
+                call(none, speakers, true, gaps),
+            );
         }
         println!("--- mic test");
         for (label, reference) in [("playback as reference", true), ("no reference", false)] {
-            show(&format!("headphones, AEC, {label}"), mic_test(aec, reference, 3, 0.0));
-            show(&format!("headphones, defaults, {label}"), mic_test(defaults, reference, 3, 0.0));
-            show(&format!("speakers, defaults, {label}"), mic_test(defaults, reference, 3, 0.2));
+            show(
+                &format!("headphones, AEC, {label}"),
+                mic_test(aec, reference, 3, 0.0),
+            );
+            show(
+                &format!("headphones, defaults, {label}"),
+                mic_test(defaults, reference, 3, 0.0),
+            );
+            show(
+                &format!("speakers, defaults, {label}"),
+                mic_test(defaults, reference, 3, 0.2),
+            );
         }
         show("headphones, nothing", mic_test(none, false, 3, 0.0));
     }

@@ -80,13 +80,17 @@ struct Pending {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ReplyOutcome {
     BeginSync,
-    OpenPremium { rollback: Option<u64> },
+    OpenPremium {
+        rollback: Option<u64>,
+    },
     RemovePending,
     Toast {
         message: String,
         rollback: Option<u64>,
     },
-    Rollback { rollback: Option<u64> },
+    Rollback {
+        rollback: Option<u64>,
+    },
     Ignore,
 }
 
@@ -340,9 +344,7 @@ impl Root {
         connected: bool,
         cx: &mut Context<Self>,
     ) {
-        self.stores
-            .spotify
-            .set_socket_connected(account, connected);
+        self.stores.spotify.set_socket_connected(account, connected);
         if connected {
             self.listen_along_recheck(cx);
         } else {
@@ -360,11 +362,9 @@ impl Root {
         drift_ms: Option<i64>,
         cx: &mut Context<Self>,
     ) {
-        self.stores.spotify.confirm_sync(
-            generation,
-            drift_ms,
-            dc_http::spotify::server_now_ms(),
-        );
+        self.stores
+            .spotify
+            .confirm_sync(generation, drift_ms, dc_http::spotify::server_now_ms());
         self.spotify_actions
             .initial_sync_generations
             .retain(|_, tracked| *tracked != generation);
@@ -460,7 +460,8 @@ impl Root {
                 self.spotify_actions.host_gone_at = None;
                 if plan.allow_episode_fallback
                     && let Some(sync) = self.stores.spotify.syncing_with()
-                    && let Some((_, act)) = self.stores.presence.spotify_activity_merged(sync.user_id)
+                    && let Some((_, act)) =
+                        self.stores.presence.spotify_activity_merged(sync.user_id)
                     && let Some(route) = metadata_route(sync.user_id, act)
                 {
                     let _ = self.requests.send(Request::Fetch {
@@ -889,7 +890,9 @@ impl Root {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.spotify_actions.pending.remove(&request);
-                this.spotify_actions.initial_sync_generations.remove(&request);
+                this.spotify_actions
+                    .initial_sync_generations
+                    .remove(&request);
                 cx.notify();
             });
         })
@@ -932,9 +935,7 @@ impl Root {
         // If Spotify Desktop already has a playable Computer device registered (even while idle/paused
         // or when game detection is off), activate it immediately without requiring manual playback.
         // If a previously tried device turned out stale (`already_launched`), skip straight to launching `spotify:`.
-        if !already_launched
-            && let Some((account, device)) = computers.first()
-        {
+        if !already_launched && let Some((account, device)) = computers.first() {
             self.stores.spotify.dispatch(
                 "SPOTIFY_SET_ACTIVE_DEVICE",
                 &json!({"accountId": account, "deviceId": device}),
@@ -1090,7 +1091,12 @@ impl Root {
                             .find(|(_, device)| !previous.contains(device))
                             .cloned()
                     })
-                    .or_else(|| previous.is_empty().then(|| unrestricted.first().cloned()).flatten());
+                    .or_else(|| {
+                        previous
+                            .is_empty()
+                            .then(|| unrestricted.first().cloned())
+                            .flatten()
+                    });
                 picked.map(|(account, device)| (*request, account, device))
             })
             .collect();
@@ -1183,12 +1189,7 @@ impl Root {
     }
 
     fn spotify_metadata(&mut self, request: u64, metadata: &Value, cx: &mut Context<Self>) {
-        let Some(is_sync) = self
-            .spotify_actions
-            .pending
-            .get(&request)
-            .map(|p| p.sync)
-        else {
+        let Some(is_sync) = self.spotify_actions.pending.get(&request).map(|p| p.sync) else {
             return;
         };
         if is_sync {
@@ -1230,7 +1231,8 @@ impl Root {
                 && let Some(sync) = self.stores.spotify.syncing_with().cloned()
                 && sync.generation == generation
                 && sync.resource == Resource::Track
-                && let Some((scope, act)) = self.stores.presence.spotify_activity_merged(sync.user_id)
+                && let Some((scope, act)) =
+                    self.stores.presence.spotify_activity_merged(sync.user_id)
             {
                 let act = act.clone();
                 if let Some(plan) = self.stores.spotify.start_sync_with_metadata(
@@ -1412,12 +1414,7 @@ impl Root {
                     .stores
                     .users
                     .get(&uid)
-                    .or_else(|| {
-                        self.stores
-                            .current_user
-                            .as_ref()
-                            .filter(|me| me.id == uid)
-                    });
+                    .or_else(|| self.stores.current_user.as_ref().filter(|me| me.id == uid));
                 let picture = user.and_then(|u| self.images.get(&avatar_source(u).0).cloned());
                 let initial = user
                     .and_then(|u| u.display_name().chars().next())
@@ -1554,11 +1551,9 @@ impl Root {
             let stop_btn = self.with_tip(
                 "listen-along-stop-tip",
                 tooltip::Tip::text(dc_intl::t("LeZSpz"), tooltip::Side::Top),
-                panel_btn("listen-along-stop", "close").on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.stop_listen_along(cx);
-                    },
-                )),
+                panel_btn("listen-along-stop", "close").on_click(cx.listener(|this, _, _, cx| {
+                    this.stop_listen_along(cx);
+                })),
                 cx,
             );
             let resync_btn = self.with_tip(
@@ -1653,17 +1648,13 @@ impl Root {
                                         .flex()
                                         .items_center()
                                         .gap(px(6.))
-                                        .child(
-                                            div()
-                                                .flex_none()
-                                                .size(px(6.))
-                                                .rounded_full()
-                                                .bg(if is_active {
-                                                    color("--status-positive")
-                                                } else {
-                                                    color("--background-mod-strong")
-                                                }),
-                                        )
+                                        .child(div().flex_none().size(px(6.)).rounded_full().bg(
+                                            if is_active {
+                                                color("--status-positive")
+                                            } else {
+                                                color("--background-mod-strong")
+                                            },
+                                        ))
                                         .child(
                                             div()
                                                 .truncate()

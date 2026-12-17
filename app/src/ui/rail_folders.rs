@@ -678,8 +678,7 @@ impl Root {
                         self.images
                             .want(format!("guild:{id}"), super::guild_icon_url(id, hash));
                     }
-                    tile
-                        .bg(color("--background-base-lower"))
+                    tile.bg(color("--background-base-lower"))
                         .flex()
                         .items_center()
                         .justify_center()

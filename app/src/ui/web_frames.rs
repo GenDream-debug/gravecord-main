@@ -342,7 +342,9 @@ impl Painted {
     }
 
     /// Filters `TIP_COVERS` for one window into `(all_covers, layer_only_covers)`.
-    fn partition_covers(covers: &[(Bounds<Pixels>, CoverKind)]) -> (Vec<Bounds<Pixels>>, Vec<Bounds<Pixels>>) {
+    fn partition_covers(
+        covers: &[(Bounds<Pixels>, CoverKind)],
+    ) -> (Vec<Bounds<Pixels>>, Vec<Bounds<Pixels>>) {
         let mut all = Vec::with_capacity(covers.len());
         let mut layers = Vec::new();
         for &(bounds, kind) in covers {
@@ -1314,9 +1316,10 @@ mod tests {
         assert!(!painted.has_unlinked_frame());
 
         // Newly painted Spotify box with `Some(url)` notifies Root so `web_frames_frame` opens it.
-        painted
-            .built
-            .insert("webframe:1:0".into(), Some("https://open.spotify.com/embed/track/abc".into()));
+        painted.built.insert(
+            "webframe:1:0".into(),
+            Some("https://open.spotify.com/embed/track/abc".into()),
+        );
         painted.place("webframe:1:0", placement);
         painted.finish(&HashSet::new());
         assert!(painted.has_unlinked_frame());

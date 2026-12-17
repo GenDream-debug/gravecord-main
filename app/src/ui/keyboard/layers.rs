@@ -646,7 +646,10 @@ impl Root {
 
     /// Like [`Self::close_all_context_menus`], keeping an owning interactive `hover_popout` open when the new
     /// context menu was triggered from inside that hover card (e.g. an activity card's `...` More button).
-    pub(in crate::ui) fn close_all_context_menus_keeping_hover(&mut self, keep_hover: Option<&str>) {
+    pub(in crate::ui) fn close_all_context_menus_keeping_hover(
+        &mut self,
+        keep_hover: Option<&str>,
+    ) {
         let keep = keep_hover.filter(|owner| self.hover_popout.shown(owner));
         if keep.is_none() {
             self.clear_transient_hovers();

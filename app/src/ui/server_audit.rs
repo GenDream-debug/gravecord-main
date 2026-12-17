@@ -1564,18 +1564,20 @@ impl Root {
             {
                 map_both(&|value| Some(automod_quoted_list(value.as_array()?)))
             }
-            "exempt_channels" | "auto_moderation_exempt_channels" if is_rule => map_both(&|value| {
-                let names: Vec<String> = value
-                    .as_array()?
-                    .iter()
-                    .filter_map(|channel| self.audit_channel(guild, channel.as_str()?))
-                    .collect();
-                Some(if names.is_empty() {
-                    plain_message("K/EdV8")
-                } else {
-                    names.join(", ")
+            "exempt_channels" | "auto_moderation_exempt_channels" if is_rule => {
+                map_both(&|value| {
+                    let names: Vec<String> = value
+                        .as_array()?
+                        .iter()
+                        .filter_map(|channel| self.audit_channel(guild, channel.as_str()?))
+                        .collect();
+                    Some(if names.is_empty() {
+                        plain_message("K/EdV8")
+                    } else {
+                        names.join(", ")
+                    })
                 })
-            }),
+            }
             "exempt_roles" | "auto_moderation_exempt_roles" if is_rule => map_both(&|value| {
                 let names: Vec<String> = self
                     .stores
@@ -3027,10 +3029,7 @@ mod tests {
         assert_eq!(automod_event_type_name(1), "Message Send");
         assert_eq!(automod_event_type_name(2), "Member join or update");
         assert_eq!(automod_trigger_type_name(1), "Block Custom Words");
-        assert_eq!(
-            automod_trigger_type_name(5),
-            "Block Mention Spam"
-        );
+        assert_eq!(automod_trigger_type_name(5), "Block Mention Spam");
 
         let kw = json!({"keyword_filter": ["foo", "bar"]});
         assert_eq!(

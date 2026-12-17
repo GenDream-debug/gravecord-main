@@ -1375,20 +1375,18 @@ impl Root {
                                 return style;
                             }
                             if index < dragged.index {
-                                style
-                                    .border_t_2()
-                                    .border_color(color("--text-brand"))
+                                style.border_t_2().border_color(color("--text-brand"))
                             } else {
-                                style
-                                    .border_b_2()
-                                    .border_color(color("--text-brand"))
+                                style.border_b_2().border_color(color("--text-brand"))
                             }
                         })
-                        .on_drop(cx.listener(move |this, dragged: &RoleDrag, _, cx| {
-                            if dragged.guild == guild && dragged.role != id {
-                                this.reorder_role(guild, dragged.role, id, cx);
-                            }
-                        }))
+                        .on_drop(cx.listener(
+                            move |this, dragged: &RoleDrag, _, cx| {
+                                if dragged.guild == guild && dragged.role != id {
+                                    this.reorder_role(guild, dragged.role, id, cx);
+                                }
+                            },
+                        ))
                     })
                     .on_mouse_up(
                         MouseButton::Right,
@@ -1677,20 +1675,18 @@ impl Root {
                                 return style;
                             }
                             if index < dragged.index {
-                                style
-                                    .border_t_2()
-                                    .border_color(color("--text-brand"))
+                                style.border_t_2().border_color(color("--text-brand"))
                             } else {
-                                style
-                                    .border_b_2()
-                                    .border_color(color("--text-brand"))
+                                style.border_b_2().border_color(color("--text-brand"))
                             }
                         })
-                        .on_drop(cx.listener(move |this, dragged: &RoleDrag, _, cx| {
-                            if dragged.guild == guild && dragged.role != id {
-                                this.reorder_role(guild, dragged.role, id, cx);
-                            }
-                        }))
+                        .on_drop(cx.listener(
+                            move |this, dragged: &RoleDrag, _, cx| {
+                                if dragged.guild == guild && dragged.role != id {
+                                    this.reorder_role(guild, dragged.role, id, cx);
+                                }
+                            },
+                        ))
                     })
                     .on_mouse_up(
                         MouseButton::Right,
@@ -1943,25 +1939,23 @@ impl Root {
                                                     style.bg(color("--background-mod-subtle"))
                                                 })
                                                 .child(icon("role_menu", 24., "--text-strong"))
-                                                .on_click(cx.listener(
-                                                    move |this, _, _, cx| {
-                                                        if let Some(state) = this
-                                                            .server_settings
-                                                            .as_mut()
-                                                            .and_then(|open| open.roles.as_mut())
-                                                        {
-                                                            state.menu_anchor =
-                                                                "server-role-menu".into();
-                                                            state.menu_pos = None;
-                                                            state.menu = if state.menu.is_some() {
-                                                                None
-                                                            } else {
-                                                                Some(role)
-                                                            };
-                                                        }
-                                                        cx.notify();
-                                                    },
-                                                )),
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if let Some(state) = this
+                                                        .server_settings
+                                                        .as_mut()
+                                                        .and_then(|open| open.roles.as_mut())
+                                                    {
+                                                        state.menu_anchor =
+                                                            "server-role-menu".into();
+                                                        state.menu_pos = None;
+                                                        state.menu = if state.menu.is_some() {
+                                                            None
+                                                        } else {
+                                                            Some(role)
+                                                        };
+                                                    }
+                                                    cx.notify();
+                                                })),
                                         )
                                     }),
                             )
@@ -2162,7 +2156,10 @@ impl Root {
             (f32::from(pos.x), f32::from(pos.y))
         } else {
             let anchor = self.tip_anchors.borrow().get(&state.menu_anchor).copied()?;
-            (f32::from(anchor.left()) + 12., f32::from(anchor.top()) + 11.)
+            (
+                f32::from(anchor.left()) + 12.,
+                f32::from(anchor.top()) + 11.,
+            )
         };
         let approx_w = 224.;
         let approx_h = 16.
@@ -3057,7 +3054,9 @@ impl Root {
             (
                 Some(self.role_style_picker(guild, role, style, enhanced, locked, cx)),
                 match style {
-                    RoleStyle::Solid => Some(self.role_solid_picker(draft, guild, role, locked, cx)),
+                    RoleStyle::Solid => {
+                        Some(self.role_solid_picker(draft, guild, role, locked, cx))
+                    }
                     RoleStyle::Gradient => {
                         Some(self.role_gradient_picker(draft, guild, role, locked, cx))
                     }
@@ -3275,12 +3274,7 @@ impl Root {
                             on,
                             locked,
                             move |this, _, cx| {
-                                this.edit_draft(
-                                    guild,
-                                    role,
-                                    |draft| draft.permissions ^= flag,
-                                    cx,
-                                );
+                                this.edit_draft(guild, role, |draft| draft.permissions ^= flag, cx);
                             },
                             cx,
                         )),
@@ -3707,7 +3701,12 @@ impl Root {
         let member_query = state.member_search.read(cx).text().trim().to_owned();
         let filtered = Self::filter_role_members(
             members,
-            |uid| self.stores.members.get(guild, uid).and_then(|m| m.nick.as_deref()),
+            |uid| {
+                self.stores
+                    .members
+                    .get(guild, uid)
+                    .and_then(|m| m.nick.as_deref())
+            },
             &member_query,
         );
         div()
@@ -4224,8 +4223,10 @@ mod tests {
     fn role_is_managed_locked_allows_linked_connection_roles_but_locks_bot_and_booster_roles() {
         let normal = serde_json::json!({"id": "1", "managed": false});
         let bot = serde_json::json!({"id": "2", "managed": true, "tags": {"bot_id": "99"}});
-        let booster = serde_json::json!({"id": "3", "managed": true, "tags": {"premium_subscriber": null}});
-        let linked = serde_json::json!({"id": "4", "managed": true, "tags": {"guild_connections": null}});
+        let booster =
+            serde_json::json!({"id": "3", "managed": true, "tags": {"premium_subscriber": null}});
+        let linked =
+            serde_json::json!({"id": "4", "managed": true, "tags": {"guild_connections": null}});
         assert!(!role_is_managed_locked(&normal));
         assert!(role_is_managed_locked(&bot));
         assert!(role_is_managed_locked(&booster));

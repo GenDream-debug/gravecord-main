@@ -114,6 +114,16 @@ fn checked_at(seconds: u64) -> String {
 pub(crate) fn status_text(state: &State, status: &updater::Status) -> (String, String) {
     let checked = status.last_checked.map(checked_at).unwrap_or_default();
     match state {
+        State::Available { version } => {
+            let size = status
+                .available_size
+                .map(|b| format!(" ({:.1} MB)", b as f64 / 1_000_000.))
+                .unwrap_or_default();
+            (
+                format!("Version {version} is available{size}"),
+                format!("Ready to download from GitHub. {checked}").trim().to_owned(),
+            )
+        }
         State::Ready { version } => {
             let desc = if let Some((done, total)) = status.progress {
                 format!(
@@ -226,63 +236,154 @@ impl Root {
                     .into_any_element(),
                 check(cx),
             ],
+            State::Available { .. } => vec![
+                pressable("updates-download", "Download & Update", ButtonKind::Primary)
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        updater::start_download();
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                check(cx),
+            ],
             State::Downloading { .. } => vec![div().into_any_element()],
             State::NotAvailable => vec![check(cx)],
+        };
+        let mode_badge = if status.portable {
+            "PORTABLE"
+        } else if !status.not_installed {
+            "INSTALLED"
+        } else {
+            "DEV"
         };
         let version = div()
             .flex()
             .items_center()
             .gap(px(8.))
             .child(label(format!("Version {}", updater::current_version())))
+            .child(tag(mode_badge))
             .when(updater::tester_build(), |this| this.child(tag("TESTER")))
             .into_any_element();
         let channel = updater::channel();
-        let choice =
-            |id: &'static str, choice: Channel, name: &'static str, about: &'static str| {
-                div()
-                    .id(id)
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .p(px(12.))
-                    .rounded(px(8.))
-                    .bg(color("--background-mod-subtle"))
-                    .hover(|this| this.bg(color("--background-mod-normal")))
-                    .child(radio_dot(channel == choice))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(label(name))
-                            .child(subtle(about)),
-                    )
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        if updater::channel() != choice {
-                            updater::set_channel(choice);
-                        }
-                        cx.notify();
-                    }))
-                    .into_any_element()
-            };
+        let choice = |id: &'static str,
+                      choice: Channel,
+                      name: &'static str,
+                      about: &'static str,
+                      cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .p(px(12.))
+                .rounded(px(8.))
+                .bg(color("--background-mod-subtle"))
+                .hover(|this| this.bg(color("--background-mod-normal")))
+                .child(radio_dot(channel == choice))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(label(name))
+                        .child(subtle(about)),
+                )
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    if updater::channel() != choice {
+                        updater::set_channel(choice);
+                    }
+                    cx.notify();
+                }))
+                .into_any_element()
+        };
         let feed = format!(
-            "Updates come from the releases of {}, and only {} signed with the release key is installed.",
+            "Updates come from {} ({}).",
             updater::repository().trim_start_matches("https://"),
-            if cfg!(target_os = "linux") {
-                "an AppImage"
+            if status.portable {
+                "atomic portable self-update"
+            } else if cfg!(target_os = "linux") {
+                "signed AppImage"
             } else {
-                "a setup"
+                "signed setup"
             }
         );
+        let skipped = updater::skipped_version();
+        let notes = status.notes.clone().unwrap_or_default();
         vec![
             heading("Updates"),
             div()
                 .flex()
                 .flex_col()
-                .gap(px(24.))
+                .gap(px(20.))
                 .child(version)
                 .child(row(title, description, actions))
+                .when(!notes.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .p(px(12.))
+                            .rounded(px(8.))
+                            .bg(color("--background-mod-subtle"))
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(label("Release Notes"))
+                            .child(subtle(notes)),
+                    )
+                })
+                .when_some(skipped, |this, ver| {
+                    this.child(row(
+                        format!("Skipped version {ver}"),
+                        "Automatic prompts for this version are paused.",
+                        vec![
+                            pressable("updates-clear-skip", "Un-skip", ButtonKind::Secondary)
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    updater::clear_skipped_version();
+                                    updater::request_check();
+                                    cx.notify();
+                                }))
+                                .into_any_element(),
+                        ],
+                    ))
+                })
+                .child(row(
+                    "Auto-check on startup",
+                    "Automatically check GitHub Releases when Gravecord launches.",
+                    vec![
+                        super::render::plain_switch(
+                            "updates-auto-check".into(),
+                            updater::auto_check(),
+                            |_, on| updater::set_auto_check(on),
+                            cx,
+                        )
+                        .into_any_element(),
+                    ],
+                ))
+                .child(row(
+                    "Auto-download in background",
+                    "Download and verify updates automatically before prompting to restart.",
+                    vec![
+                        super::render::plain_switch(
+                            "updates-auto-download".into(),
+                            updater::auto_download(),
+                            |_, on| updater::set_auto_download(on),
+                            cx,
+                        )
+                        .into_any_element(),
+                    ],
+                ))
+                .child(row(
+                    "GitHub Repository",
+                    updater::repository(),
+                    vec![
+                        pressable("updates-open-repo", "Open GitHub", ButtonKind::Secondary)
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                if !crate::storage::is_capture_run() {
+                                    cx.open_url(updater::repository());
+                                }
+                            }))
+                            .into_any_element(),
+                    ],
+                ))
                 .into_any_element(),
             divider(),
             heading("Channel"),
@@ -295,12 +396,14 @@ impl Root {
                     Channel::Stable,
                     "Stable",
                     "The releases everyone gets.",
+                    cx,
                 ))
                 .child(choice(
                     "updates-channel-nightly",
                     Channel::Nightly,
                     "Nightly",
                     "Every tester build as soon as it is published. Newer, and with newer bugs: send them in from Report a Bug.",
+                    cx,
                 ))
                 .child(div().pt(px(8.)).child(subtle(feed)))
                 .into_any_element(),

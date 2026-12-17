@@ -910,10 +910,25 @@ mod tests {
 
     #[test]
     fn overlay_suppresses_duplicate_desktop_toast_and_flash() {
-        assert_eq!(Root::should_deliver_desktop(true, true, false, false), (true, true));
-        assert_eq!(Root::should_deliver_desktop(true, true, true, false), (true, false));
-        assert_eq!(Root::should_deliver_desktop(true, true, false, true), (false, false));
-        assert_eq!(Root::should_deliver_desktop(false, true, false, false), (false, true));
-        assert_eq!(Root::should_deliver_desktop(false, true, false, true), (false, false));
+        assert_eq!(
+            Root::should_deliver_desktop(true, true, false, false),
+            (true, true)
+        );
+        assert_eq!(
+            Root::should_deliver_desktop(true, true, true, false),
+            (true, false)
+        );
+        assert_eq!(
+            Root::should_deliver_desktop(true, true, false, true),
+            (false, false)
+        );
+        assert_eq!(
+            Root::should_deliver_desktop(false, true, false, false),
+            (false, true)
+        );
+        assert_eq!(
+            Root::should_deliver_desktop(false, true, false, true),
+            (false, false)
+        );
     }
 }

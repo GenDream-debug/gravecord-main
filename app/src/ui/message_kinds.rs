@@ -418,11 +418,7 @@ impl Root {
                             .child(text.clone())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if link_text.eq_ignore_ascii_case("help center") {
-                                    this.follow_link(
-                                        "https://support.discord.com",
-                                        &link_text,
-                                        cx,
-                                    );
+                                    this.follow_link("https://support.discord.com", &link_text, cx);
                                 } else if let Some(guild) = this.guild_of_channel(channel) {
                                     if is_voice_session {
                                         this.join_voice(guild, channel, cx);
@@ -620,9 +616,7 @@ impl Root {
                         format!("interaction-user-{message_id}"),
                         user.id,
                         piece
-                            .id(SharedString::from(format!(
-                                "interaction-name-{message_id}"
-                            )))
+                            .id(SharedString::from(format!("interaction-name-{message_id}")))
                             .when(gap, |this| this.ml(px(4.)))
                             .opacity(0.64)
                             .font_weight(FontWeight(500.))

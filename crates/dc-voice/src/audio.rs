@@ -805,6 +805,15 @@ impl SendTally {
 /// Microphone frames the device callback could not hand the worker (its ring was full), process-wide.
 static CAPTURE_DROPPED: AtomicU64 = AtomicU64::new(0);
 
+fn frame_rms_db(frame: &Frame) -> f32 {
+    let mean_sq = frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32;
+    if mean_sq <= 1e-10 {
+        -100.0
+    } else {
+        (10.0 * mean_sq.log10()).clamp(-100.0, 0.0)
+    }
+}
+
 /// One microphone frame through the processors and the voice gate; the meter follows. True when it goes out.
 pub(crate) fn process_frame(
     frame: &mut Frame,
@@ -812,13 +821,16 @@ pub(crate) fn process_frame(
     voice: &mut crate::gate::Gate,
     processing: &crate::process::ProcessingPrefs,
 ) -> bool {
+    let raw_db = frame_rms_db(frame);
     // A manual threshold is calibrated against the microphone. If it listens after noise
     // suppression, changing filters can close it on a quiet syllable at the very same input level.
     let manual = (!processing.auto_threshold() && !processing.push_to_talk())
         .then(|| voice.update(frame, processing));
     processor.capture(frame, processing);
+    let denoised_db = frame_rms_db(frame);
     let (level, open) = manual.unwrap_or_else(|| voice.update(frame, processing));
     processing.set_meter(level, open);
+    processing.set_noise_telemetry(raw_db, denoised_db, processor.last_vad(), open);
     open
 }
 

@@ -594,16 +594,17 @@ impl Root {
                     .size(px(48.))
                     .rounded(px(8.))
                     .when(enabled || previewing, |this| {
-                        this.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
-                            if enabled {
-                                this.choose_app_icon(index, cx);
-                            } else {
-                                APP_ICON_PREVIEW
-                                    .store(index + 1, std::sync::atomic::Ordering::Relaxed);
-                                this.request_image(app_icon_key(index), app_icon_url(index));
-                                cx.notify();
-                            }
-                        }))
+                        this.cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if enabled {
+                                    this.choose_app_icon(index, cx);
+                                } else {
+                                    APP_ICON_PREVIEW
+                                        .store(index + 1, std::sync::atomic::Ordering::Relaxed);
+                                    this.request_image(app_icon_key(index), app_icon_url(index));
+                                    cx.notify();
+                                }
+                            }))
                     })
                     .children(picture.map(|image| img(image).size(px(48.)).rounded(px(8.))))
                     .when(selected, |this| {

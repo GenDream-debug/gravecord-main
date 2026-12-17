@@ -497,7 +497,9 @@ fn rescan_local_locked(rt: &mut ThemeRuntime) {
 
 pub fn is_safe_https_url(url: &str) -> bool {
     let trimmed = url.trim();
-    trimmed.starts_with("https://") && trimmed.len() <= 2048 && !trimmed.contains(char::is_whitespace)
+    trimmed.starts_with("https://")
+        && trimmed.len() <= 2048
+        && !trimmed.contains(char::is_whitespace)
 }
 
 fn resolve_import_url(raw: &str, parent_url: Option<&str>) -> Option<String> {
@@ -1006,13 +1008,22 @@ fn unpack_bytes(packed: u32) -> [u8; 4] {
 }
 
 fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
-    (a as f32 + (b as f32 - a as f32) * t).round().clamp(0.0, 255.0) as u8
+    (a as f32 + (b as f32 - a as f32) * t)
+        .round()
+        .clamp(0.0, 255.0) as u8
 }
 
 // ---- Theme Store (Curated Vencord/GitHub Catalog + BetterDiscord Store API) ----
 
 pub fn curated_store_entries() -> Vec<StoreEntry> {
-    type CuratedRow = (&'static str, &'static str, &'static str, &'static str, &'static str, &'static [&'static str]);
+    type CuratedRow = (
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static [&'static str],
+    );
     let entries: &[CuratedRow] = &[
         (
             "catppuccin-mocha",
@@ -1156,7 +1167,11 @@ pub fn parse_betterdiscord_store_json(bytes: &[u8]) -> anyhow::Result<Vec<StoreE
     let list: Vec<serde_json::Value> = serde_json::from_slice(bytes)?;
     let mut out = Vec::new();
     for item in list {
-        let Some(name) = item["name"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+        let Some(name) = item["name"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
             continue;
         };
         let id = item["id"]
@@ -1238,7 +1253,10 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].name, "Beta");
         assert_eq!(entries[0].author, "DevB");
-        assert_eq!(entries[0].download_url, "https://betterdiscord.app/Download?id=20");
+        assert_eq!(
+            entries[0].download_url,
+            "https://betterdiscord.app/Download?id=20"
+        );
         assert_eq!(entries[1].name, "Alpha");
         assert_eq!(
             entries[1].download_url,
@@ -1251,7 +1269,11 @@ mod tests {
         let entries = curated_store_entries();
         assert!(entries.len() >= 10);
         for e in &entries {
-            assert!(is_safe_https_url(&e.download_url), "bad url: {}", e.download_url);
+            assert!(
+                is_safe_https_url(&e.download_url),
+                "bad url: {}",
+                e.download_url
+            );
         }
     }
 

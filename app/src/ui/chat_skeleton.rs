@@ -466,7 +466,11 @@ mod open_tests {
         // The root view is deeper than the default test thread's stack in a debug build.
         std::thread::Builder::new()
             .stack_size(64 << 20)
-            .spawn(|| a_dm_with_only_a_gateway_message_waits_for_its_page_body(&mut gpui::TestAppContext::single()))
+            .spawn(|| {
+                a_dm_with_only_a_gateway_message_waits_for_its_page_body(
+                    &mut gpui::TestAppContext::single(),
+                )
+            })
             .unwrap()
             .join()
             .unwrap();

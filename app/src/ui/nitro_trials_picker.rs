@@ -574,103 +574,106 @@ impl Root {
                                 .flex_col()
                                 .gap(px(4.))
                                 .children(filtered.iter().map(|c| {
-                            let uid = c.user_id;
-                            let checked = modal.selected.contains(&uid);
-                            let allowed = modal.can_select(c);
-                            let disabled = !allowed && !checked;
-                            let initial = c
-                                .display_name
-                                .chars()
-                                .next()
-                                .unwrap_or('?')
-                                .to_uppercase()
-                                .to_string();
-                            let avatar = div()
-                                .size(px(32.))
-                                .rounded(px(16.))
-                                .overflow_hidden()
-                                .bg(color("--brand-500"))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(px(13.))
-                                .font_weight(FontWeight(600.))
-                                .text_color(color("--white"))
-                                .child(if let Some(url) = c.avatar_url.as_ref() {
-                                    img(url.clone())
+                                    let uid = c.user_id;
+                                    let checked = modal.selected.contains(&uid);
+                                    let allowed = modal.can_select(c);
+                                    let disabled = !allowed && !checked;
+                                    let initial = c
+                                        .display_name
+                                        .chars()
+                                        .next()
+                                        .unwrap_or('?')
+                                        .to_uppercase()
+                                        .to_string();
+                                    let avatar = div()
                                         .size(px(32.))
                                         .rounded(px(16.))
-                                        .into_any_element()
-                                } else {
-                                    div().child(initial).into_any_element()
-                                });
-                            div()
-                                .id(SharedString::from(format!("trial-candidate-{uid}")))
-                                .w_full()
-                                .px(px(10.))
-                                .py(px(8.))
-                                .rounded(px(8.))
-                                .when(!disabled, |d| {
-                                    d.cursor_pointer()
-                                        .hover(|s| s.bg(color("--background-mod-subtle")))
-                                })
-                                .when(disabled, |d| d.opacity(0.45))
-                                .flex()
-                                .items_center()
-                                .gap(px(10.))
-                                .child(avatar)
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(0.))
-                                        .flex()
-                                        .flex_col()
-                                        .child(
-                                            div()
-                                                .text_size(px(14.))
-                                                .font_weight(FontWeight(500.))
-                                                .text_color(color("--text-strong"))
-                                                .child(c.display_name.clone()),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(12.))
-                                                .text_color(color("--text-muted"))
-                                                .child(c.username.clone()),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .size(px(20.))
-                                        .rounded(px(4.))
-                                        .border_1()
-                                        .border_color(if checked {
-                                            color("--brand-500")
-                                        } else {
-                                            color("--interactive-icon-default")
-                                        })
-                                        .when(checked, |d| d.bg(color("--brand-500")))
+                                        .overflow_hidden()
+                                        .bg(color("--brand-500"))
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .when(checked, |d| {
-                                            d.child(icon("checkbox_check", 14., "--white"))
-                                        }),
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(m) = this.nitro_trials_picker.as_mut() {
-                                        if m.selected.contains(&uid) {
-                                            m.selected.remove(&uid);
-                                        } else if let Some(cand) =
-                                            m.candidates.iter().find(|x| x.user_id == uid).cloned()
-                                            && m.can_select(&cand)
-                                        {
-                                            m.selected.insert(uid);
-                                        }
-                                    }
-                                    cx.notify();
-                                }))
-                        })),
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight(600.))
+                                        .text_color(color("--white"))
+                                        .child(if let Some(url) = c.avatar_url.as_ref() {
+                                            img(url.clone())
+                                                .size(px(32.))
+                                                .rounded(px(16.))
+                                                .into_any_element()
+                                        } else {
+                                            div().child(initial).into_any_element()
+                                        });
+                                    div()
+                                        .id(SharedString::from(format!("trial-candidate-{uid}")))
+                                        .w_full()
+                                        .px(px(10.))
+                                        .py(px(8.))
+                                        .rounded(px(8.))
+                                        .when(!disabled, |d| {
+                                            d.cursor_pointer()
+                                                .hover(|s| s.bg(color("--background-mod-subtle")))
+                                        })
+                                        .when(disabled, |d| d.opacity(0.45))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(10.))
+                                        .child(avatar)
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w(px(0.))
+                                                .flex()
+                                                .flex_col()
+                                                .child(
+                                                    div()
+                                                        .text_size(px(14.))
+                                                        .font_weight(FontWeight(500.))
+                                                        .text_color(color("--text-strong"))
+                                                        .child(c.display_name.clone()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(12.))
+                                                        .text_color(color("--text-muted"))
+                                                        .child(c.username.clone()),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .size(px(20.))
+                                                .rounded(px(4.))
+                                                .border_1()
+                                                .border_color(if checked {
+                                                    color("--brand-500")
+                                                } else {
+                                                    color("--interactive-icon-default")
+                                                })
+                                                .when(checked, |d| d.bg(color("--brand-500")))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .when(checked, |d| {
+                                                    d.child(icon("checkbox_check", 14., "--white"))
+                                                }),
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if let Some(m) = this.nitro_trials_picker.as_mut() {
+                                                if m.selected.contains(&uid) {
+                                                    m.selected.remove(&uid);
+                                                } else if let Some(cand) = m
+                                                    .candidates
+                                                    .iter()
+                                                    .find(|x| x.user_id == uid)
+                                                    .cloned()
+                                                    && m.can_select(&cand)
+                                                {
+                                                    m.selected.insert(uid);
+                                                }
+                                            }
+                                            cx.notify();
+                                        }))
+                                })),
                         )
                         .child(super::settings::auto_scrollbar(list_scroll))
                         .into_any_element()

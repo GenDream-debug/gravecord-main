@@ -460,10 +460,9 @@ impl Root {
             .requests
             .send(to_net_request(format!("quests:claim:{quest_id}"), req));
         // Show the Quest reward modal in Loading state until Discord confirms or challenges.
-        self.quest_reward_modal =
-            Some(super::quest_reward_modal::QuestRewardModalState::Loading {
-                quest_id: quest_id.to_owned(),
-            });
+        self.quest_reward_modal = Some(super::quest_reward_modal::QuestRewardModalState::Loading {
+            quest_id: quest_id.to_owned(),
+        });
         cx.notify();
     }
 
@@ -595,8 +594,8 @@ impl Root {
         } else {
             quest.config.cta_link.clone()
         };
-        let show_share = (open.show_share_link || super::plugin_hooks::questify::active())
-            && !is_orbs_intro;
+        let show_share =
+            (open.show_share_link || super::plugin_hooks::questify::active()) && !is_orbs_intro;
         let show_disclosure = open.show_disclosure && !is_orbs_intro;
         let show_hide = surface.is_dismissible();
         let is_preview = quest.preview;

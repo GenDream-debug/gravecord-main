@@ -732,9 +732,7 @@ impl Root {
                 });
             }
             let has_trial = user_offer_trial(offer).is_some()
-                || offer
-                    .get("user_trial_offer")
-                    .is_some_and(|v| !v.is_null());
+                || offer.get("user_trial_offer").is_some_and(|v| !v.is_null());
             if has_trial && !offer_expired(user_offer_trial_expires_at(offer)) {
                 return Some(NitroTermsKind::EligibleTrial {
                     plan_name: dc_intl::tr("Nitro").to_owned(),
@@ -798,8 +796,14 @@ impl Root {
             ),
             (PAYMENTS_KEY, "/users/@me/billing/payments?limit=20"),
             (GIFTABLE_ENTITLEMENTS_KEY, "/users/@me/entitlements/gifts"),
-            (ENTITLEMENTS_KEY, "/users/@me/entitlements?exclude_ended=true"),
-            (BOOST_SLOTS_KEY, "/users/@me/guilds/premium/subscription-slots"),
+            (
+                ENTITLEMENTS_KEY,
+                "/users/@me/entitlements?exclude_ended=true",
+            ),
+            (
+                BOOST_SLOTS_KEY,
+                "/users/@me/guilds/premium/subscription-slots",
+            ),
             (BOOST_SUBS_KEY, "/users/@me/guilds/premium/subscriptions"),
             // Module 579245 (`589152.b`): Nitro friends / affinity social proof banner.
             ("nitro:affinity", "/users/@me/billing/nitro-affinity"),
@@ -944,9 +948,8 @@ impl Root {
             }
         } else if key == COUNTRY_CODE_KEY {
             if report["ok"] == true {
-                self.nitro.country_code = report["body"]["country_code"]
-                    .as_str()
-                    .map(str::to_owned);
+                self.nitro.country_code =
+                    report["body"]["country_code"].as_str().map(str::to_owned);
             }
         } else if key == SOURCES_KEY {
             if report["ok"] == true && !self.nitro.sources_injected {
@@ -2068,25 +2071,15 @@ impl Root {
         };
         let mut groups = div().flex().flex_col();
         for (group, items) in COMPARE {
-            let mut body = div()
-                .flex()
-                .flex_col()
-                .border_t_1()
-                .border_color(color("--border-strong"))
-                .child(
-                    div()
-                        .h(px(66.))
-                        .flex()
-                        .items_start()
-                        .pt(px(42.))
-                        .child(Self::nitro_text(
-                            dc_intl::tr(group),
-                            20.,
-                            24.,
-                            600.,
-                            "--text-strong",
-                        )),
-                );
+            let mut body =
+                div()
+                    .flex()
+                    .flex_col()
+                    .border_t_1()
+                    .border_color(color("--border-strong"))
+                    .child(div().h(px(66.)).flex().items_start().pt(px(42.)).child(
+                        Self::nitro_text(dc_intl::tr(group), 20., 24., 600., "--text-strong"),
+                    ));
             for (index, (name, basic_value, nitro_value)) in items.iter().enumerate() {
                 let shown_name = match *name {
                     "Longer messages up to 4000 characters" => dc_intl::t("Mb0cJJ"),
@@ -2634,12 +2627,9 @@ impl Root {
             .and_then(|current| self.stores.guilds.iter().find(|guild| guild.id == current))
             .is_some_and(|guild| guild.emojis.iter().any(|emoji| id == emoji.id));
         let channel_allows_external = self.guild.is_none()
-            || self
-                .autocomplete_channel()
-                .as_ref()
-                .is_none_or(|ch| {
-                    self.can_in_channel(ch, dc_state::permissions::USE_EXTERNAL_EMOJIS)
-                });
+            || self.autocomplete_channel().as_ref().is_none_or(|ch| {
+                self.can_in_channel(ch, dc_state::permissions::USE_EXTERNAL_EMOJIS)
+            });
         custom_lock(tier, own, channel_allows_external, animated)
     }
 
@@ -3295,4 +3285,3 @@ mod tests {
         assert_eq!(codes, ["b", "c"]);
     }
 }
-

@@ -607,9 +607,19 @@ impl Root {
     /// Zoom in or Zoom out: an `overlay-secondary` `sm` icon button (`button_F7qvhY`), disabled at its end.
     fn zoom_button(&self, zoom_in: bool, disabled: bool, cx: &mut Context<Self>) -> AnyElement {
         let (id, glyph, text, by) = if zoom_in {
-            ("vstream-zoom-in", "lb_zoom_in", dc_intl::tr("Zoom in"), STEP)
+            (
+                "vstream-zoom-in",
+                "lb_zoom_in",
+                dc_intl::tr("Zoom in"),
+                STEP,
+            )
         } else {
-            ("vstream-zoom-out", "lb_zoom_out", dc_intl::tr("Zoom out"), -STEP)
+            (
+                "vstream-zoom-out",
+                "lb_zoom_out",
+                dc_intl::tr("Zoom out"),
+                -STEP,
+            )
         };
         let button = div()
             .id(id)

@@ -105,7 +105,8 @@ impl Root {
     ) -> Option<AnyElement> {
         let cfg = config()?;
         let (key, url, is_local) = self.resolved_row_banner(user, guild, cfg.animate)?;
-        let has_nameplate = self.local_plate(user).is_some() && !super::declutter::hides_nameplate();
+        let has_nameplate =
+            self.local_plate(user).is_some() && !super::declutter::hides_nameplate();
         if !should_show_banner(true, has_nameplate, cfg.prefer_nameplate) {
             return None;
         }
@@ -138,11 +139,7 @@ impl Root {
                     .relative()
                     .size_full()
                     .opacity(if hovered || selected { 0.85 } else { 0.65 })
-                    .child(
-                        img(pic.clone())
-                            .size_full()
-                            .object_fit(ObjectFit::Cover),
-                    )
+                    .child(img(pic.clone()).size_full().object_fit(ObjectFit::Cover))
                     .child(self.gif_art_pixels(
                         &format!("banners-everywhere-loop:{key}:{}x{}", pixels.0, pixels.1),
                         pic,
@@ -221,7 +218,8 @@ mod tests {
         let mut gif_bytes = Vec::new();
         {
             let mut enc = image::codecs::gif::GifEncoder::new(&mut gif_bytes);
-            enc.set_repeat(image::codecs::gif::Repeat::Infinite).unwrap();
+            enc.set_repeat(image::codecs::gif::Repeat::Infinite)
+                .unwrap();
             let frames = [0u8, 255u8].into_iter().map(|shade| {
                 image::Frame::from_parts(
                     RgbaImage::from_pixel(2, 2, image::Rgba([shade, 0, 0, 255])),
@@ -240,49 +238,25 @@ mod tests {
 
         // Local/shared animated banners animate even when `BannersEverywhere.animate == false`.
         assert!(should_animate_row_banner(
-            true,
-            false,
-            false,
-            false,
-            &gif_bytes
+            true, false, false, false, &gif_bytes
         ));
         // Reduced motion still stops row animation.
         assert!(!should_animate_row_banner(
-            true,
-            false,
-            false,
-            true,
-            &gif_bytes
+            true, false, false, true, &gif_bytes
         ));
         // Static banners stay static even when local/shared.
         assert!(!should_animate_row_banner(
-            true,
-            true,
-            true,
-            false,
-            &png_bytes
+            true, true, true, false, &png_bytes
         ));
         // Non-local banners follow `cfg.animate` or `AlwaysAnimate::Icons`.
         assert!(!should_animate_row_banner(
-            false,
-            false,
-            false,
-            false,
-            &gif_bytes
+            false, false, false, false, &gif_bytes
         ));
         assert!(should_animate_row_banner(
-            false,
-            true,
-            false,
-            false,
-            &gif_bytes
+            false, true, false, false, &gif_bytes
         ));
         assert!(should_animate_row_banner(
-            false,
-            false,
-            true,
-            false,
-            &gif_bytes
+            false, false, true, false, &gif_bytes
         ));
     }
 }

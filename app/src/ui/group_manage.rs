@@ -910,21 +910,23 @@ impl Root {
                             .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
                                 this.group_member_hover(uid, *inside, cx)
                             }))
-                            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                                if event.modifiers().shift {
-                                    this.composer.update(cx, |editor, cx| {
-                                        editor.insert(&format!("<@{uid}> "), cx);
-                                    });
-                                    window.focus(&this.composer.read(cx).focus_handle(cx), cx);
-                                } else {
-                                    let pos = event.position();
-                                    let anchor = gpui::Bounds::new(
-                                        gpui::point(pos.x, pos.y),
-                                        gpui::size(px(1.), px(1.)),
-                                    );
-                                    this.open_profile(uid, anchor, true, cx);
-                                }
-                            }))
+                            .on_click(cx.listener(
+                                move |this, event: &gpui::ClickEvent, window, cx| {
+                                    if event.modifiers().shift {
+                                        this.composer.update(cx, |editor, cx| {
+                                            editor.insert(&format!("<@{uid}> "), cx);
+                                        });
+                                        window.focus(&this.composer.read(cx).focus_handle(cx), cx);
+                                    } else {
+                                        let pos = event.position();
+                                        let anchor = gpui::Bounds::new(
+                                            gpui::point(pos.x, pos.y),
+                                            gpui::size(px(1.), px(1.)),
+                                        );
+                                        this.open_profile(uid, anchor, true, cx);
+                                    }
+                                },
+                            ))
                             .on_mouse_up(
                                 gpui::MouseButton::Right,
                                 cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| {
@@ -1036,12 +1038,16 @@ impl Root {
                                                 .cursor_pointer()
                                                 .bg(color("--control-secondary-background-default"))
                                                 .hover(|style| {
-                                                    style.bg(color("--control-secondary-background-hover"))
+                                                    style.bg(color(
+                                                        "--control-secondary-background-hover",
+                                                    ))
                                                 })
                                                 .text_size(px(16.))
                                                 .line_height(px(20.))
                                                 .font_weight(FontWeight(500.))
-                                                .text_color(color("--control-secondary-text-default"))
+                                                .text_color(color(
+                                                    "--control-secondary-text-default",
+                                                ))
                                                 .child(icon(
                                                     "dm_add",
                                                     20.,

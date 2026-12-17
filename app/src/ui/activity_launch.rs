@@ -450,10 +450,7 @@ impl Root {
     }
 
     fn shelf_application(&self, app: &str) -> Option<(ShelfCard, u64, bool)> {
-        let guild = self
-            .activity_target()
-            .map(|(g, _)| g)
-            .filter(|g| *g != 0);
+        let guild = self.activity_target().map(|(g, _)| g).filter(|g| *g != 0);
         for key in [shelf_key(guild), shelf_key(None)] {
             if let Some(body) = self.fetched.get(&key)
                 && let Some(card) = parse_shelf(body, chrono::Utc::now())

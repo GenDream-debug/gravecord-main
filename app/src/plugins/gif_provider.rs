@@ -148,7 +148,9 @@ pub(crate) fn tenor_gif(item: &Value) -> Option<Value> {
 /// retaining full-resolution `original.url` in `gif_src`.
 pub(crate) fn giphy_gif(item: &Value) -> Option<Value> {
     let images = &item["images"];
-    let original = images["original"]["url"].as_str().filter(|u| !u.is_empty())?;
+    let original = images["original"]["url"]
+        .as_str()
+        .filter(|u| !u.is_empty())?;
     let fixed_width = &images["fixed_width"];
     let fixed_height = &images["fixed_height"];
     fn non_empty(v: &Value) -> Option<&str> {
@@ -169,7 +171,8 @@ pub(crate) fn giphy_gif(item: &Value) -> Option<Value> {
     };
     let dims = if sized["width"].as_str().is_some() && sized["height"].as_str().is_some() {
         sized
-    } else if fixed_height["width"].as_str().is_some() && fixed_height["height"].as_str().is_some() {
+    } else if fixed_height["width"].as_str().is_some() && fixed_height["height"].as_str().is_some()
+    {
         fixed_height
     } else {
         &images["original"]

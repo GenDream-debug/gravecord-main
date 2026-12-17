@@ -2706,8 +2706,8 @@ pub(crate) fn parse_server_shop_products(
                         )
                     })
                 });
-            let is_bundle = item["sku_type"].as_u64() == Some(3)
-                || (!attachments.is_empty() && role.is_some());
+            let is_bundle =
+                item["sku_type"].as_u64() == Some(3) || (!attachments.is_empty() && role.is_some());
             let image_url = item["image_url"]
                 .as_str()
                 .filter(|s| !s.is_empty())

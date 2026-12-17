@@ -40,7 +40,7 @@ pub(in crate::ui) mod phone_countries;
 pub(super) mod prefs;
 mod preview;
 mod privacy;
-mod render;
+pub(super) mod render;
 mod scroll_spring;
 mod search;
 mod search_terms;
@@ -2951,6 +2951,9 @@ impl Root {
             };
             if page == Page::Appearance {
                 body.insert(0, self.icon_set_picker(cx));
+                if !crate::storage::is_capture_run() {
+                    body.push(self.performance_gpu_section(cx));
+                }
             }
             let drag_spring = content_spring.clone();
             let abort_content: Rc<dyn Fn()> = Rc::new(move || drag_spring.borrow_mut().abort());

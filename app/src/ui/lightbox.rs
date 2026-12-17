@@ -1097,24 +1097,26 @@ impl Root {
                 ),
                 cx,
             ))
-            .children((!item.is_video && super::plugin_hooks::remix_revived::on()).then(|| {
-                let remix_url = item.url.clone();
-                self.with_tip(
-                    "lightbox-remix-tip",
-                    super::tooltip::Tip::text("Remix Image", super::tooltip::Side::Bottom),
-                    self.lightbox_button(
-                        "lightbox-remix",
-                        "clips_pencil",
-                        move |this, _, cx| {
-                            let url = remix_url.clone();
-                            this.close_lightbox(cx);
-                            this.open_remix_from_url(url, cx);
-                        },
+            .children(
+                (!item.is_video && super::plugin_hooks::remix_revived::on()).then(|| {
+                    let remix_url = item.url.clone();
+                    self.with_tip(
+                        "lightbox-remix-tip",
+                        super::tooltip::Tip::text("Remix Image", super::tooltip::Side::Bottom),
+                        self.lightbox_button(
+                            "lightbox-remix",
+                            "clips_pencil",
+                            move |this, _, cx| {
+                                let url = remix_url.clone();
+                                this.close_lightbox(cx);
+                                this.open_remix_from_url(url, cx);
+                            },
+                            cx,
+                        ),
                         cx,
-                    ),
-                    cx,
-                )
-            }))
+                    )
+                }),
+            )
             .child(self.with_tip(
                 "lightbox-open-tip",
                 super::tooltip::Tip::text(dc_intl::t("q5jLJB"), super::tooltip::Side::Bottom),
@@ -2014,7 +2016,9 @@ mod tests {
             filename: "clip.mp4".into(),
             animated: false,
             is_video: true,
-            video_src: Some("https://media.discordapp.net/attachments/2/9/clip.mp4?ex=1&is=2&hm=3".into()),
+            video_src: Some(
+                "https://media.discordapp.net/attachments/2/9/clip.mp4?ex=1&is=2&hm=3".into(),
+            ),
             gifv_src: None,
             favorite: None,
             details: None,
@@ -2126,7 +2130,10 @@ mod tests {
         assert_eq!(items.len(), 3);
         assert!(!items[0].is_video);
         assert!(items[1].is_video);
-        assert_eq!(items[1].video_src.as_deref(), Some("https://cdn.example/clip.mp4"));
+        assert_eq!(
+            items[1].video_src.as_deref(),
+            Some("https://cdn.example/clip.mp4")
+        );
         assert!(!items[2].is_video);
     }
 }

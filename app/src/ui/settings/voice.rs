@@ -2951,6 +2951,70 @@ impl Root {
                     .w(px(meter_width))
                     .h(px(28.)),
             );
+        let telem = dc_voice::prefs().processing.telemetry();
+        let raw_progress = if testing {
+            (telem.raw_db + 100.).clamp(0., 100.)
+        } else {
+            0.
+        };
+        let raw_shift = (to_eight(meter_width * (100. - raw_progress) / 100.) - meter_width).abs();
+        let meter: AnyElement = if testing {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .relative()
+                        .w(px(meter_width))
+                        .h(px(6.))
+                        .rounded(px(3.))
+                        .overflow_hidden()
+                        .bg(color("--background-mod-subtle"))
+                        .child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .h_full()
+                                .w(px((meter_width - raw_shift).max(0.)))
+                                .bg(color("--text-muted")),
+                        ),
+                )
+                .child(meter)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .text_size(px(11.))
+                        .text_color(color("--text-subtle"))
+                        .child(format!(
+                            "Raw {:.0} dB → Clean {:.0} dB · NR −{:.1} dB",
+                            telem.raw_db, telem.denoised_db, telem.reduction_db
+                        ))
+                        .child(
+                            div()
+                                .px(px(6.))
+                                .py(px(1.))
+                                .rounded(px(4.))
+                                .bg(if telem.vad_active {
+                                    color("--green-360")
+                                } else {
+                                    color("--background-mod-normal")
+                                })
+                                .text_color(if telem.vad_active {
+                                    gpui::white().into()
+                                } else {
+                                    color("--text-subtle")
+                                })
+                                .child(if telem.vad_active { "Speech" } else { "Quiet" }),
+                        ),
+                )
+                .into_any_element()
+        } else {
+            meter.into_any_element()
+        };
         let caption = if testing && detecting {
             div()
                 .child(dc_intl::tr("Playing back your beautiful voice"))

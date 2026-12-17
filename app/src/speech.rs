@@ -29,10 +29,7 @@ pub struct VoiceInfo {
 static VOICES: std::sync::Mutex<Vec<VoiceInfo>> = std::sync::Mutex::new(Vec::new());
 
 pub fn cached_voices() -> Vec<VoiceInfo> {
-    VOICES
-        .lock()
-        .map(|v| v.clone())
-        .unwrap_or_default()
+    VOICES.lock().map(|v| v.clone()).unwrap_or_default()
 }
 
 fn store_voices(voice: &tts::Tts) {

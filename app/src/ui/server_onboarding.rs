@@ -1666,7 +1666,10 @@ impl Root {
         }
     }
 
-    pub(super) fn onboarding_emoji_image(&self, emoji: &Emoji) -> Option<std::sync::Arc<gpui::Image>> {
+    pub(super) fn onboarding_emoji_image(
+        &self,
+        emoji: &Emoji,
+    ) -> Option<std::sync::Arc<gpui::Image>> {
         if let Some(id) = emoji.id.as_ref() {
             return self.images.get(&format!("custom:{id}")).cloned();
         }

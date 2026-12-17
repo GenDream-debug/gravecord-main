@@ -4,13 +4,14 @@
 //! currency picker, saved payment sources, legal fine print), Add Payment Method browser
 //! handoff, `100027` email verification, `100029`/3DS authentication, and confirmation modals.
 
-use super::data::{self, OtpInvoicePreview, Product, PurchaseError, SkuGiftInfoOptions, SkuPurchaseParams};
+use super::data::{
+    self, OtpInvoicePreview, Product, PurchaseError, SkuGiftInfoOptions, SkuPurchaseParams,
+};
+use super::text;
 use crate::editor::{Editor, EditorEvent};
 use crate::net::Request;
 use crate::parity::Parity;
-use crate::ui::nitro_purchase::{
-    GIFT_MESSAGE_LIMIT, GiftConfetti, GiftSound, characters_left,
-};
+use crate::ui::nitro_purchase::{GIFT_MESSAGE_LIMIT, GiftConfetti, GiftSound, characters_left};
 use crate::ui::settings::billing::purchase_token;
 use crate::ui::settings::payment_sources::{PaymentSource, kind as ps_kind, sources_of};
 use crate::ui::shop::checkout_review::{
@@ -18,7 +19,6 @@ use crate::ui::shop::checkout_review::{
     render_awaiting_authentication_body, render_purchase_legal_fine_print, review_cta_label,
     should_show_currency_select,
 };
-use super::text;
 use crate::ui::{Root, cdn, color, editor_style, icon};
 use dc_state::User;
 use gpui::{
@@ -242,15 +242,17 @@ impl Root {
                 editor.set_reports_all_edits(true);
                 editor
             });
-            let filter_sub = cx.subscribe(&filter_editor, |this, _, event: &EditorEvent, cx| {
-                match event {
-                    EditorEvent::Edited => cx.notify(),
-                    EditorEvent::Cancel => {
-                        this.shop_escape_checkout(cx);
-                    }
-                    EditorEvent::Submit(_) => {}
-                }
-            });
+            let filter_sub =
+                cx.subscribe(
+                    &filter_editor,
+                    |this, _, event: &EditorEvent, cx| match event {
+                        EditorEvent::Edited => cx.notify(),
+                        EditorEvent::Cancel => {
+                            this.shop_escape_checkout(cx);
+                        }
+                        EditorEvent::Submit(_) => {}
+                    },
+                );
             let msg_editor = cx.new(|cx| {
                 let mut style = editor_style();
                 style.text = "--text-strong".into();
@@ -260,15 +262,16 @@ impl Root {
                 editor.set_text(dc_intl::t("ZkOo1U"));
                 editor
             });
-            let msg_sub = cx.subscribe(&msg_editor, |this, _, event: &EditorEvent, cx| {
-                match event {
+            let msg_sub = cx.subscribe(
+                &msg_editor,
+                |this, _, event: &EditorEvent, cx| match event {
                     EditorEvent::Edited => cx.notify(),
                     EditorEvent::Cancel => {
                         this.shop_escape_checkout(cx);
                     }
                     EditorEvent::Submit(_) => {}
-                }
-            });
+                },
+            );
             checkout.recipient_filter = Some(filter_editor);
             checkout.recipient_filter_sub = Some(filter_sub);
             checkout.gift_message = Some(msg_editor);
@@ -412,7 +415,13 @@ impl Root {
                 price.currency.clone(),
             )
         } else {
-            (0, checkout.currency.clone().unwrap_or_else(|| "usd".to_owned()))
+            (
+                0,
+                checkout
+                    .currency
+                    .clone()
+                    .unwrap_or_else(|| "usd".to_owned()),
+            )
         };
 
         let gift_info = if checkout.gift {
@@ -741,17 +750,15 @@ impl Root {
         };
 
         match step {
-            FiatStep::GiftCustomization => {
-                Some(self.shop_checkout_gift_step(&product, window, cx))
-            }
+            FiatStep::GiftCustomization => Some(self.shop_checkout_gift_step(&product, window, cx)),
             FiatStep::Review => Some(self.shop_checkout_review_step(&product, window, cx)),
             FiatStep::AddPaymentHandoff => Some(self.shop_checkout_add_payment_step(cx)),
             FiatStep::AwaitingEmailAuth => Some(self.shop_checkout_email_auth_step(cx)),
-            FiatStep::AwaitingAuthentication => {
-                Some(self.shop_checkout_auth_step(cx))
-            }
+            FiatStep::AwaitingAuthentication => Some(self.shop_checkout_auth_step(cx)),
             FiatStep::ConfirmSelf => Some(self.shop_collected(&product, false, window, cx)),
-            FiatStep::ConfirmGift => Some(self.shop_checkout_confirm_gift_step(&product, window, cx)),
+            FiatStep::ConfirmGift => {
+                Some(self.shop_checkout_confirm_gift_step(&product, window, cx))
+            }
         }
     }
 
@@ -993,9 +1000,7 @@ impl Root {
                                     .overflow_hidden()
                                     .bg(holder_banner_fill)
                                     .children(holder_banner_img.map(|image| {
-                                        img(image)
-                                            .size_full()
-                                            .object_fit(gpui::ObjectFit::Cover)
+                                        img(image).size_full().object_fit(gpui::ObjectFit::Cover)
                                     }))
                                     .children(holder_banner_live),
                             )
@@ -1140,7 +1145,15 @@ impl Root {
                     .as_deref()
                     .and_then(|url| self.shop_img_box(url, 52., 52.));
                 let fallback = if art.is_none() {
-                    Some(self.shop_preview(&resolved, "checkout-gift-thumb", 52., false, false, window, cx))
+                    Some(self.shop_preview(
+                        &resolved,
+                        "checkout-gift-thumb",
+                        52.,
+                        false,
+                        false,
+                        window,
+                        cx,
+                    ))
                 } else {
                     None
                 };
@@ -1248,7 +1261,9 @@ impl Root {
                     return true;
                 }
                 user.username.to_ascii_lowercase().contains(&filter_query)
-                    || user_display(user).to_ascii_lowercase().contains(&filter_query)
+                    || user_display(user)
+                        .to_ascii_lowercase()
+                        .contains(&filter_query)
             })
             .collect();
 
@@ -1370,13 +1385,10 @@ impl Root {
                                     .gap(px(2.))
                                     .when(friend_rows.is_empty(), |list| {
                                         list.child(
-                                            div()
-                                                .px(px(8.))
-                                                .py(px(10.))
-                                                .child(
-                                                    text(13., 18., 400., "--text-muted")
-                                                        .child("No matching friends found."),
-                                                ),
+                                            div().px(px(8.)).py(px(10.)).child(
+                                                text(13., 18., 400., "--text-muted")
+                                                    .child("No matching friends found."),
+                                            ),
                                         )
                                     })
                                     .children(friend_rows.into_iter().map(
@@ -1476,24 +1488,26 @@ impl Root {
                     .justify_between()
                     .gap(px(8.))
                     .when(!locked_recipient, |trigger| {
-                        trigger.cursor_pointer().on_click(cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            let mut focus_filter = None;
-                            if let Some(checkout) = this.shop.fiat_checkout.as_mut() {
-                                checkout.recipient_dropdown_open =
-                                    !checkout.recipient_dropdown_open;
-                                if checkout.recipient_dropdown_open {
-                                    focus_filter = checkout.recipient_filter.clone();
+                        trigger
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                let mut focus_filter = None;
+                                if let Some(checkout) = this.shop.fiat_checkout.as_mut() {
+                                    checkout.recipient_dropdown_open =
+                                        !checkout.recipient_dropdown_open;
+                                    if checkout.recipient_dropdown_open {
+                                        focus_filter = checkout.recipient_filter.clone();
+                                    }
                                 }
-                            }
-                            if let Some(editor) = focus_filter {
-                                window.focus(
-                                    &gpui::Focusable::focus_handle(editor.read(cx), cx),
-                                    cx,
-                                );
-                            }
-                            cx.notify();
-                        }))
+                                if let Some(editor) = focus_filter {
+                                    window.focus(
+                                        &gpui::Focusable::focus_handle(editor.read(cx), cx),
+                                        cx,
+                                    );
+                                }
+                                cx.notify();
+                            }))
                     })
                     .child(self.anchor_probe("shop-gift-recipient-select"))
                     .child(match selected_badge {
@@ -1526,8 +1540,7 @@ impl Root {
             })
             .when(validity == RecipientValidity::Checking, |col| {
                 col.child(
-                    text(12., 16., 500., "--text-muted")
-                        .child("Checking recipient eligibility..."),
+                    text(12., 16., 500., "--text-muted").child("Checking recipient eligibility..."),
                 )
             });
 
@@ -1586,13 +1599,9 @@ impl Root {
         let sound_chip = sound
             .as_ref()
             .map(|s| format!("{} {}", s.emoji.as_deref().unwrap_or("🔊"), s.name));
-        let confetti_chip = confetti.as_ref().map(|c| {
-            format!(
-                "{} {}",
-                c.glyph.as_deref().unwrap_or("✨"),
-                c.name
-            )
-        });
+        let confetti_chip = confetti
+            .as_ref()
+            .map(|c| format!("{} {}", c.glyph.as_deref().unwrap_or("✨"), c.name));
         let wumpus = self.gift_box_animation(435., 338.3, window, cx);
         let left_col = div()
             .flex_1()
@@ -1600,20 +1609,16 @@ impl Root {
             .flex()
             .flex_col()
             .child(
-                div()
-                    .relative()
-                    .flex_none()
-                    .h(px(312.))
-                    .child(
-                        div()
-                            .absolute()
-                            .top(px(-29.3))
-                            .left_0()
-                            .right_0()
-                            .flex()
-                            .justify_center()
-                            .child(wumpus),
-                    ),
+                div().relative().flex_none().h(px(312.)).child(
+                    div()
+                        .absolute()
+                        .top(px(-29.3))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .child(wumpus),
+                ),
             )
             .child(
                 div()
@@ -1719,125 +1724,117 @@ impl Root {
                             )
                     })
                     .child(
-                        div()
-                            .absolute()
-                            .right(px(14.))
-                            .bottom(px(10.))
-                            .child(
-                                text(
-                                    14.,
-                                    18.,
-                                    600.,
-                                    if chars_left >= 0 {
-                                        "--text-default"
-                                    } else {
-                                        "--text-feedback-critical"
-                                    },
-                                )
-                                .child(format!("{chars_left}")),
-                            ),
+                        div().absolute().right(px(14.)).bottom(px(10.)).child(
+                            text(
+                                14.,
+                                18.,
+                                600.,
+                                if chars_left >= 0 {
+                                    "--text-default"
+                                } else {
+                                    "--text-feedback-critical"
+                                },
+                            )
+                            .child(format!("{chars_left}")),
+                        ),
                     ),
             );
 
         let shop_sku = product.sku_id.clone();
-        let your_gift_section = div()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .child(text(16., 20., 500., "--text-strong").child(dc_intl::t("PpoJzt")))
-            .child(
-                div()
-                    .rounded(px(12.))
-                    .border_1()
-                    .border_color(color(if recipient_owns {
-                        "--status-danger"
-                    } else {
-                        "--checkbox-border-default"
-                    }))
-                    .bg(color(if recipient_owns {
-                        "--background-feedback-mod-critical"
-                    } else {
-                        "--opacity-blurple-8"
-                    }))
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .px(px(16.))
-                            .py(px(12.))
-                            .flex()
-                            .items_center()
-                            .child(gift_thumb)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .pl(px(10.))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.))
-                                    .child(
-                                        text(16., 20., 600., "--text-strong")
-                                            .truncate()
-                                            .child(product.name.clone()),
-                                    )
-                                    .when_some(subtitle, |col, sub| {
-                                        col.child(
-                                            text(12., 16., 500., "--text-default")
-                                                .truncate()
-                                                .child(sub),
-                                        )
-                                    }),
-                            )
-                            .when(!price_text.is_empty(), |row| {
-                                row.child(
-                                    div()
-                                        .flex_none()
-                                        .pl(px(12.))
-                                        .child(
-                                            text(16., 20., 600., "--text-strong").child(price_text),
-                                        ),
-                                )
-                            }),
-                    )
-                    .when(recipient_owns, |card| {
-                        card.child(
+        let your_gift_section =
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(text(16., 20., 500., "--text-strong").child(dc_intl::t("PpoJzt")))
+                .child(
+                    div()
+                        .rounded(px(12.))
+                        .border_1()
+                        .border_color(color(if recipient_owns {
+                            "--status-danger"
+                        } else {
+                            "--checkbox-border-default"
+                        }))
+                        .bg(color(if recipient_owns {
+                            "--background-feedback-mod-critical"
+                        } else {
+                            "--opacity-blurple-8"
+                        }))
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .child(
                             div()
                                 .px(px(16.))
-                                .py(px(8.))
-                                .border_t_1()
-                                .border_color(color("--status-danger"))
-                                .bg(color("--background-feedback-mod-critical"))
+                                .py(px(12.))
+                                .flex()
+                                .items_center()
+                                .child(gift_thumb)
                                 .child(
-                                    text(12., 16., 500., "--text-feedback-critical")
-                                        .child(dc_intl::t("4kgVqQ")),
-                                ),
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .pl(px(10.))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.))
+                                        .child(
+                                            text(16., 20., 600., "--text-strong")
+                                                .truncate()
+                                                .child(product.name.clone()),
+                                        )
+                                        .when_some(subtitle, |col, sub| {
+                                            col.child(
+                                                text(12., 16., 500., "--text-default")
+                                                    .truncate()
+                                                    .child(sub),
+                                            )
+                                        }),
+                                )
+                                .when(!price_text.is_empty(), |row| {
+                                    row.child(div().flex_none().pl(px(12.)).child(
+                                        text(16., 20., 600., "--text-strong").child(price_text),
+                                    ))
+                                }),
                         )
-                    }),
-            )
-            .when(from_wishlist, |col| {
-                col.child(
-                    div()
-                        .id("shop-gift-view-in-shop")
-                        .mt(px(8.))
-                        .mb(px(4.))
-                        .self_start()
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.shop_checkout_close_pickers();
-                            this.shop.fiat_checkout = None;
-                            this.release_gift_box_if_unused(cx);
-                            this.shop_open_product(&shop_sku, cx);
-                        }))
-                        .child(
-                            text(14., 18., 500., "--text-brand")
-                                .hover(|s| s.underline())
-                                .child(dc_intl::t("J82mpK")),
-                        ),
+                        .when(recipient_owns, |card| {
+                            card.child(
+                                div()
+                                    .px(px(16.))
+                                    .py(px(8.))
+                                    .border_t_1()
+                                    .border_color(color("--status-danger"))
+                                    .bg(color("--background-feedback-mod-critical"))
+                                    .child(
+                                        text(12., 16., 500., "--text-feedback-critical")
+                                            .child(dc_intl::t("4kgVqQ")),
+                                    ),
+                            )
+                        }),
                 )
-            });
+                .when(from_wishlist, |col| {
+                    col.child(
+                        div()
+                            .id("shop-gift-view-in-shop")
+                            .mt(px(8.))
+                            .mb(px(4.))
+                            .self_start()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.shop_checkout_close_pickers();
+                                this.shop.fiat_checkout = None;
+                                this.release_gift_box_if_unused(cx);
+                                this.shop_open_product(&shop_sku, cx);
+                            }))
+                            .child(
+                                text(14., 18., 500., "--text-brand")
+                                    .hover(|s| s.underline())
+                                    .child(dc_intl::t("J82mpK")),
+                            ),
+                    )
+                });
 
         let right_col = div()
             .flex_1()
@@ -2032,7 +2029,8 @@ impl Root {
             .or_else(|| fallback_price.as_ref().map(|p| p.currency.clone()))
             .unwrap_or_else(|| "usd".to_owned());
 
-        let (subtotal_text, tax_text, total_text, total_cents) = if let Some(inv) = invoice.as_ref() {
+        let (subtotal_text, tax_text, total_text, total_cents) = if let Some(inv) = invoice.as_ref()
+        {
             (
                 data::format_minor_amount(inv.display_subtotal(), &inv.currency),
                 if inv.tax_inclusive {
@@ -2200,13 +2198,13 @@ impl Root {
                                                     .flex()
                                                     .items_start()
                                                     .gap(px(6.))
-                                                    .child(
-                                                        div().flex_none().mt(px(2.)).child(icon(
+                                                    .child(div().flex_none().mt(px(2.)).child(
+                                                        icon(
                                                             "nitro_wheel",
                                                             14.,
                                                             "--text-feedback-positive",
-                                                        )),
-                                                    )
+                                                        ),
+                                                    ))
                                                     .child(
                                                         text(
                                                             13.,
@@ -2237,8 +2235,7 @@ impl Root {
                                             .child(dc_intl::tr("Subtotal")),
                                     )
                                     .child(
-                                        text(13., 18., 500., "--text-default")
-                                            .child(subtotal_text),
+                                        text(13., 18., 500., "--text-default").child(subtotal_text),
                                     ),
                             )
                             .when_some(invoice_discount, |card, (label, amount)| {
@@ -2270,9 +2267,7 @@ impl Root {
                                         text(13., 18., 400., "--text-muted")
                                             .child(dc_intl::t("/I8zmP")),
                                     )
-                                    .child(
-                                        text(13., 18., 500., "--text-default").child(tax_text),
-                                    ),
+                                    .child(text(13., 18., 500., "--text-default").child(tax_text)),
                             )
                             .child(
                                 div()
@@ -2345,33 +2340,40 @@ impl Root {
                                             .p(px(4.))
                                             .flex()
                                             .flex_col()
-                                            .children(available_currencies.into_iter().map(|code| {
-                                                let label = format_currency_option(&code);
-                                                div()
-                                                    .id(SharedString::from(format!(
-                                                        "shop-checkout-curr-{code}"
-                                                    )))
-                                                    .px(px(8.))
-                                                    .py(px(6.))
-                                                    .rounded(px(6.))
-                                                    .cursor_pointer()
-                                                    .hover(|s| {
-                                                        s.bg(color("--background-mod-subtle"))
-                                                    })
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        if let Some(c) =
-                                                            this.shop.fiat_checkout.as_mut()
-                                                        {
-                                                            c.currency = Some(code.clone());
-                                                            c.currency_dropdown_open = false;
-                                                        }
-                                                        this.shop_checkout_fetch_preview(cx);
-                                                    }))
-                                                    .child(
-                                                        text(13., 18., 500., "--text-strong")
-                                                            .child(label),
-                                                    )
-                                            })),
+                                            .children(available_currencies.into_iter().map(
+                                                |code| {
+                                                    let label = format_currency_option(&code);
+                                                    div()
+                                                        .id(SharedString::from(format!(
+                                                            "shop-checkout-curr-{code}"
+                                                        )))
+                                                        .px(px(8.))
+                                                        .py(px(6.))
+                                                        .rounded(px(6.))
+                                                        .cursor_pointer()
+                                                        .hover(|s| {
+                                                            s.bg(color("--background-mod-subtle"))
+                                                        })
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                if let Some(c) =
+                                                                    this.shop.fiat_checkout.as_mut()
+                                                                {
+                                                                    c.currency = Some(code.clone());
+                                                                    c.currency_dropdown_open =
+                                                                        false;
+                                                                }
+                                                                this.shop_checkout_fetch_preview(
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                        .child(
+                                                            text(13., 18., 500., "--text-strong")
+                                                                .child(label),
+                                                        )
+                                                },
+                                            )),
                                     )
                                 }),
                         )
@@ -2744,13 +2746,7 @@ impl Root {
             .child(div().flex().gap(px(8.)).child(resend).child(confirm))
             .into_any_element();
 
-        self.checkout_shell(
-            480.,
-            dc_intl::t("Q03WWV").to_owned(),
-            body,
-            footer,
-            cx,
-        )
+        self.checkout_shell(480., dc_intl::t("Q03WWV").to_owned(), body, footer, cx)
     }
 
     fn shop_checkout_auth_step(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -2760,11 +2756,7 @@ impl Root {
             .as_ref()
             .map(|c| (c.sku.clone(), c.auth_redirect_url.clone(), c.error.clone()))
             .unwrap_or_default();
-        let inner = render_awaiting_authentication_body(
-            redirect.as_deref(),
-            error.as_deref(),
-            cx,
-        );
+        let inner = render_awaiting_authentication_body(redirect.as_deref(), error.as_deref(), cx);
         let body = div().px(px(24.)).child(inner).into_any_element();
         let back = small_button(
             "shop-checkout-auth-back",
@@ -2809,22 +2801,10 @@ impl Root {
             .items_center()
             .justify_between()
             .child(back)
-            .child(
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .children(open_browser)
-                    .child(done),
-            )
+            .child(div().flex().gap(px(8.)).children(open_browser).child(done))
             .into_any_element();
 
-        self.checkout_shell(
-            480.,
-            dc_intl::t("C4HYfy").to_owned(),
-            body,
-            footer,
-            cx,
-        )
+        self.checkout_shell(480., dc_intl::t("C4HYfy").to_owned(), body, footer, cx)
     }
 
     fn shop_checkout_confirm_gift_step(
@@ -2918,11 +2898,16 @@ impl Root {
                                         .child(dc_intl::t("/dG4NA")),
                                 )
                                 .child(
-                                    text(13., 18., 500., if streamer {
-                                        "--text-muted"
-                                    } else {
-                                        "--text-link"
-                                    })
+                                    text(
+                                        13.,
+                                        18.,
+                                        500.,
+                                        if streamer {
+                                            "--text-muted"
+                                        } else {
+                                            "--text-link"
+                                        },
+                                    )
                                     .child(displayed_url),
                                 ),
                         )
@@ -2993,13 +2978,7 @@ impl Root {
             .child(done)
             .into_any_element();
 
-        self.checkout_shell(
-            480.,
-            dc_intl::t("PpoJzt").to_owned(),
-            body,
-            footer,
-            cx,
-        )
+        self.checkout_shell(480., dc_intl::t("PpoJzt").to_owned(), body, footer, cx)
     }
 }
 
@@ -3024,10 +3003,22 @@ mod tests {
 
     #[test]
     fn checkout_method_for_kind_maps_known_types() {
-        assert_eq!(checkout_method_for_kind(kind::CARD), Some(CheckoutMethod::Card));
-        assert_eq!(checkout_method_for_kind(kind::PAYPAL), Some(CheckoutMethod::PayPal));
-        assert_eq!(checkout_method_for_kind(kind::SEPA_DEBIT), Some(CheckoutMethod::Sofort));
-        assert_eq!(checkout_method_for_kind(kind::PIX_AUTOMATICO), Some(CheckoutMethod::PixAutomatico));
+        assert_eq!(
+            checkout_method_for_kind(kind::CARD),
+            Some(CheckoutMethod::Card)
+        );
+        assert_eq!(
+            checkout_method_for_kind(kind::PAYPAL),
+            Some(CheckoutMethod::PayPal)
+        );
+        assert_eq!(
+            checkout_method_for_kind(kind::SEPA_DEBIT),
+            Some(CheckoutMethod::Sofort)
+        );
+        assert_eq!(
+            checkout_method_for_kind(kind::PIX_AUTOMATICO),
+            Some(CheckoutMethod::PixAutomatico)
+        );
         assert_eq!(checkout_method_for_kind(999), None);
     }
 

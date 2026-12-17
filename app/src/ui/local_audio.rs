@@ -223,7 +223,8 @@ struct Outbox {
 impl Outbox {
     /// Moves pending users into `in_flight` and takes the encoded PATCH ready to send.
     fn take_patch_in_flight(&mut self) -> Option<String> {
-        self.in_flight.extend(self.pending.drain().map(|(id, _)| id));
+        self.in_flight
+            .extend(self.pending.drain().map(|(id, _)| id));
         self.patch.take()
     }
 }
@@ -634,9 +635,9 @@ pub(super) fn proto_update_should_sync_audio(data: &Value) -> bool {
     if data["partial"] != true {
         return true;
     }
-    data["settings"]["proto"]
-        .as_str()
-        .is_some_and(|proto| dc_proto::settings::audio_context::present(&dc_proto::settings::decode(proto)))
+    data["settings"]["proto"].as_str().is_some_and(|proto| {
+        dc_proto::settings::audio_context::present(&dc_proto::settings::decode(proto))
+    })
 }
 
 /// The volume the voice engine takes: the VolumeBooster plugin's top, else 2 as the pinned client.
@@ -780,7 +781,9 @@ mod tests {
         let written = with_pending(AudioContextSettings::default(), &pending, 12345);
         let (_, encoded_settings) = dc_proto::settings::audio_context::write(&[], &written);
         let decoded = dc_proto::settings::audio_context::read(&encoded_settings);
-        let entry = decoded.get(AudioContext::User, 99).expect("0% entry retained");
+        let entry = decoded
+            .get(AudioContext::User, 99)
+            .expect("0% entry retained");
         assert_eq!(entry.volume, 0.0);
         assert!(!entry.muted);
 
@@ -794,10 +797,20 @@ mod tests {
             let mut outbox = sync.outbox.lock().unwrap();
             outbox.in_flight.insert(99);
         }
-        let protected = mix_with_account(&local, &AudioContextSettings::default(), &sync.pending(), true);
+        let protected = mix_with_account(
+            &local,
+            &AudioContextSettings::default(),
+            &sync.pending(),
+            true,
+        );
         assert_eq!(protected.get(&99), Some(&(0.0, false)));
         sync.settle_in_flight();
-        let pruned = mix_with_account(&local, &AudioContextSettings::default(), &sync.pending(), true);
+        let pruned = mix_with_account(
+            &local,
+            &AudioContextSettings::default(),
+            &sync.pending(),
+            true,
+        );
         assert_eq!(pruned.get(&99), None);
     }
 

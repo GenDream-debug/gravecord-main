@@ -251,13 +251,13 @@ impl Root {
         crate::inline::inline(pieces, px(line))
             .direction(crate::inline::Direction::AutoStart)
             .on_piece_click(move |piece, _, cx| {
-            if own_press.get(piece).copied().unwrap_or(false) {
-                TOPIC_PIECE_PRESSED.set(true);
-            }
-            if let Some(Some((url, label))) = links.get(piece).cloned() {
-                let _ = root.update(cx, |this, cx| this.follow_link(&url, &label, cx));
-            }
-        })
+                if own_press.get(piece).copied().unwrap_or(false) {
+                    TOPIC_PIECE_PRESSED.set(true);
+                }
+                if let Some(Some((url, label))) = links.get(piece).cloned() {
+                    let _ = root.update(cx, |this, cx| this.follow_link(&url, &label, cx));
+                }
+            })
     }
 
     /// The spoiler channel gating the channel or thread in view (`Uf` of module 288254), if any.

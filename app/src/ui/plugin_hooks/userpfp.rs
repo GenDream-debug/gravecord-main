@@ -223,7 +223,12 @@ struct DiskUrls {
 }
 
 impl DiskUrls {
-    fn write_from(path: &Path, source_url: &str, packed: &PackedUrls, seq: u64) -> io::Result<Self> {
+    fn write_from(
+        path: &Path,
+        source_url: &str,
+        packed: &PackedUrls,
+        seq: u64,
+    ) -> io::Result<Self> {
         let user_count = u32::try_from(packed.users.len())
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "too many userpfp users"))?;
         let data_len = u32::try_from(packed.data.len())

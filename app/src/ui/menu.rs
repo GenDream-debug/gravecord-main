@@ -670,9 +670,18 @@ fn saved_link_rows(saved: SavedState) -> Vec<Item> {
     let mut media = Vec::new();
     let (copy, open) = match saved.link {
         LinkKind::None => (None, None),
-        LinkKind::ImageLink => (Some(dc_intl::tr("Copy Image Link")), Some(dc_intl::tr("Open Image Link"))),
-        LinkKind::MediaLink => (Some(dc_intl::tr("Copy Media Link")), Some(dc_intl::tr("Open Media Link"))),
-        _ => (Some(dc_intl::tr("Copy Link")), Some(dc_intl::tr("Open Link"))),
+        LinkKind::ImageLink => (
+            Some(dc_intl::tr("Copy Image Link")),
+            Some(dc_intl::tr("Open Image Link")),
+        ),
+        LinkKind::MediaLink => (
+            Some(dc_intl::tr("Copy Media Link")),
+            Some(dc_intl::tr("Open Media Link")),
+        ),
+        _ => (
+            Some(dc_intl::tr("Copy Link")),
+            Some(dc_intl::tr("Open Link")),
+        ),
     };
     if let Some(copy) = copy {
         media.push(Item::Entry(
@@ -695,7 +704,12 @@ fn saved_link_rows(saved: SavedState) -> Vec<Item> {
                     Action::CopyContact,
                     false,
                 ));
-                media.push(Item::Entry(dc_intl::tr("Send Text Message"), "", Action::SendSms, false));
+                media.push(Item::Entry(
+                    dc_intl::tr("Send Text Message"),
+                    "",
+                    Action::SendSms,
+                    false,
+                ));
             }
             _ => {}
         }
@@ -1778,26 +1792,18 @@ impl Root {
             }
             Action::PluginFileUpload => {
                 let target_url = match self.menu_extra.hit.clone() {
-                    Some(Hit::Media { url, .. } | Hit::Video { url, .. } | Hit::Link { url, .. }) => {
-                        Some(url)
-                    }
+                    Some(
+                        Hit::Media { url, .. } | Hit::Video { url, .. } | Hit::Link { url, .. },
+                    ) => Some(url),
                     Some(Hit::Sticker { id }) => {
                         let format = self
                             .stores
                             .stickers
                             .sticker(id)
                             .map(|known| known.format_type)
-                            .or_else(|| {
-                                found
-                                    .sticker_items
-                                    .iter()
-                                    .find(|s| s.0 == id)
-                                    .map(|s| s.2)
-                            })
+                            .or_else(|| found.sticker_items.iter().find(|s| s.0 == id).map(|s| s.2))
                             .unwrap_or(1);
-                        Some(super::plugin_hooks::expression_sticker_url(
-                            id, format, 512,
-                        ))
+                        Some(super::plugin_hooks::expression_sticker_url(id, format, 512))
                     }
                     _ => None,
                 };
@@ -2992,7 +2998,11 @@ impl Root {
             && Self::hit_near(at, hit_at)
         {
             self.menu_hit = None;
-            self.open_context_menu(super::context_menu::Target::GameMention(game_id), hit_at, cx);
+            self.open_context_menu(
+                super::context_menu::Target::GameMention(game_id),
+                hit_at,
+                cx,
+            );
             return true;
         }
         // A right press on a channel mention opens the mention's menu (module 223998) in place of the message's.
@@ -3000,7 +3010,11 @@ impl Root {
             && Self::hit_near(at, hit_at)
         {
             self.menu_hit = None;
-            self.open_context_menu(super::context_menu::Target::ChannelMention(channel), hit_at, cx);
+            self.open_context_menu(
+                super::context_menu::Target::ChannelMention(channel),
+                hit_at,
+                cx,
+            );
             return true;
         }
         if let Some((hit_at, url, name)) = self.chat_extra.attachment_hit.take()

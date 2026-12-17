@@ -126,10 +126,7 @@ impl Accounts {
     }
 
     /// Updates cached switcher rows when fresher user metadata is present in `users`.
-    pub(super) fn sync_known_users(
-        &mut self,
-        users: &dc_state::users::Users,
-    ) -> bool {
+    pub(super) fn sync_known_users(&mut self, users: &dc_state::users::Users) -> bool {
         let mut changed = false;
         for account in &mut self.users {
             if let Some(known) = users.get(&account.id)
@@ -1036,8 +1033,7 @@ mod tests {
 
         let mut current = user(42, "activename");
         current.avatar = Some("activehash".into());
-        let resolved_current =
-            account_user_from(&accounts.users[0], Some(&current), Some(&known));
+        let resolved_current = account_user_from(&accounts.users[0], Some(&current), Some(&known));
         assert_eq!(resolved_current.username, "activename");
         assert_eq!(resolved_current.avatar.as_deref(), Some("activehash"));
     }

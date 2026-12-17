@@ -20,9 +20,15 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(clippy::enum_variant_names)]
 pub(super) enum CaptchaContext {
-    QuestClaim { quest_id: String },
-    QuestBountyClaim { bounty_id: String },
-    QuestEnroll { quest_id: String },
+    QuestClaim {
+        quest_id: String,
+    },
+    QuestBountyClaim {
+        bounty_id: String,
+    },
+    QuestEnroll {
+        quest_id: String,
+    },
     ShopPurchase,
     NitroPurchase,
     BoostPurchase,

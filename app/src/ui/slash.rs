@@ -751,7 +751,9 @@ pub(super) fn autocomplete_options(filled: &[Filled], focused: &Opt, query: &str
                 return out;
             }
             if !step.value.is_null() {
-                out.push(json!({"type": step.opt.kind, "name": step.opt.name, "value": step.value}));
+                out.push(
+                    json!({"type": step.opt.kind, "name": step.opt.name, "value": step.value}),
+                );
             }
         }
         out.push(json!({
@@ -809,7 +811,9 @@ pub(super) fn filter_channel_choices(
             }
         })
         .filter(|channel| {
-            me.is_none_or(|me| permissions::can_in_channel(guild, channel, me, permissions::VIEW_CHANNEL))
+            me.is_none_or(|me| {
+                permissions::can_in_channel(guild, channel, me, permissions::VIEW_CHANNEL)
+            })
         })
         .filter(|channel| keep(&channel.name))
         .collect();
@@ -1253,12 +1257,7 @@ impl Root {
             ROLE => out.extend(self.role_choices(&query)),
             CHANNEL => {
                 if let Some(guild) = self.current_guild() {
-                    out.extend(filter_channel_choices(
-                        guild,
-                        self.stores.me(),
-                        opt,
-                        &query,
-                    ));
+                    out.extend(filter_channel_choices(guild, self.stores.me(), opt, &query));
                 }
             }
             _ => {}
@@ -2762,13 +2761,19 @@ mod tests {
         let mut opt_any = Opt::new("ch", CHANNEL, "", false);
         let list_any = filter_channel_choices(guild, stores.me(), &opt_any, "");
         assert_eq!(
-            list_any.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(),
+            list_any
+                .iter()
+                .map(|c| c.label.as_str())
+                .collect::<Vec<_>>(),
             vec!["general", "voice-chat"]
         );
         opt_any.channel_types = vec![2];
         let list_voice = filter_channel_choices(guild, stores.me(), &opt_any, "");
         assert_eq!(
-            list_voice.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(),
+            list_voice
+                .iter()
+                .map(|c| c.label.as_str())
+                .collect::<Vec<_>>(),
             vec!["voice-chat"]
         );
     }

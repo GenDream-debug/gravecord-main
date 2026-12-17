@@ -439,13 +439,20 @@ impl Root {
                     .overflow_hidden()
                     .relative()
                     .bg(banner)
-                    .children(self.profile_banner_image(id).map(|image| {
-                        img(image)
-                            .size_full()
-                            .rounded_t(px(6.))
-                            .object_fit(gpui::ObjectFit::Cover)
-                    }))
-                    .children(self.live_banner(id, 300., 105., cx)),
+                    .children({
+                        let live = self.live_banner(id, 300., 105., cx);
+                        if let Some(live) = live {
+                            Some(live)
+                        } else {
+                            self.profile_banner_image(id).map(|image| {
+                                img(image)
+                                    .size_full()
+                                    .rounded_t(px(6.))
+                                    .object_fit(gpui::ObjectFit::Cover)
+                                    .into_any_element()
+                            })
+                        }
+                    }),
             )
             .child(
                 // `avatar_WRLIGC clickable`: "View Full Profile".
@@ -1092,7 +1099,11 @@ impl Root {
                 Some(super::friends::RELATIONSHIP_OUTGOING) if cancel => {
                     this.set_relationship(user, false, cx)
                 }
-                None | Some(0) => this.add_friend(user, super::relationship_write::location::profile(probe), cx),
+                None | Some(0) => this.add_friend(
+                    user,
+                    super::relationship_write::location::profile(probe),
+                    cx,
+                ),
                 Some(
                     super::friends::RELATIONSHIP_OUTGOING | super::blocked::RELATIONSHIP_BLOCKED,
                 ) => {}

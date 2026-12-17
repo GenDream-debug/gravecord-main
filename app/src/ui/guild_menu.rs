@@ -593,7 +593,10 @@ pub(super) fn leave_request(guild: Id) -> Request {
     }
 }
 
-fn leave_modal_copy(name: &str, is_hub: bool) -> (String, gpui::StyledText, &'static str, &'static str) {
+fn leave_modal_copy(
+    name: &str,
+    is_hub: bool,
+) -> (String, gpui::StyledText, &'static str, &'static str) {
     let args = [("name", dc_intl::Arg::Str(name.into()))];
     let title = dc_intl::format("1GX6P/", &args);
     let subtitle = crate::ui::bold_message(
@@ -668,7 +671,8 @@ mod leave_tests {
         assert_eq!(title, "Leave 'MINECRAFT'");
         assert_eq!(cancel, "Cancel");
         assert_eq!(confirm, "Leave Server");
-        let rendered = dc_intl::format("ZEXC0r", &[("name", dc_intl::Arg::Str("MINECRAFT".into()))]);
+        let rendered =
+            dc_intl::format("ZEXC0r", &[("name", dc_intl::Arg::Str("MINECRAFT".into()))]);
         assert!(!rendered.contains('\n'));
         assert!(rendered.contains("MINECRAFT?"));
 

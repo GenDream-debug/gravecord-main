@@ -1027,11 +1027,7 @@ impl Root {
         } else {
             "--interactive-text-default"
         };
-        let hovered = hub
-            .borrow()
-            .pills
-            .get(key)
-            .is_some_and(Pill::over);
+        let hovered = hub.borrow().pills.get(key).is_some_and(Pill::over);
         let hover_tone = if playing {
             "--white"
         } else {

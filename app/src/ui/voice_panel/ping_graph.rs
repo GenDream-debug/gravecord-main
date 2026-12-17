@@ -317,7 +317,8 @@ impl Frame {
         let bottom = self.plot - 1.;
         let span = self.axis.max - self.axis.min;
         let per_unit = if span > 0. { bottom / span } else { 0. };
-        let dot_y = (bottom - js_round((sample.value - self.axis.min) * per_unit)).clamp(1., bottom);
+        let dot_y =
+            (bottom - js_round((sample.value - self.axis.min) * per_unit)).clamp(1., bottom);
         Some((sample, dot_x, dot_y))
     }
 

@@ -39,10 +39,7 @@ pub(super) fn percent_of(loaded: u64, total: u64) -> u32 {
 /// Resolves `(display_total_bytes, percent)` for an active upload batch. Supports both aggregate
 /// progress ticks from parallel `upload_flow` (`current == 0 && reported_total == batch_total`)
 /// and sequential per-file progress ticks.
-pub(super) fn batch_progress(
-    sizes: &[u64],
-    progress: Option<(usize, u64, u64)>,
-) -> (u64, u32) {
+pub(super) fn batch_progress(sizes: &[u64], progress: Option<(usize, u64, u64)>) -> (u64, u32) {
     let batch_total: u64 = sizes.iter().sum();
     let Some((current, sent, reported_total)) = progress else {
         // Before the first progress tick (`UPLOAD_START`: `currentSize: 0, progress: 0`),
@@ -249,24 +246,31 @@ impl Root {
                                     .left(relative(fraction - 1.))
                                     .h_full()
                                     .w_full()
-                                    .child(canvas(
-                                        |_, _, _| (),
-                                        move |bounds, (), window, _| {
-                                            // GPUI's content mask is rectangular. Paint the intersection with the
-                                            // rounded track, retaining the translated element's layout bounds.
-                                            if fraction > 0. {
-                                                let width = bounds.size.width * fraction;
-                                                let visible = Bounds::new(
-                                                    point(bounds.origin.x + bounds.size.width - width, bounds.origin.y),
-                                                    size(width, bounds.size.height),
-                                                );
-                                                window.paint_quad(
-                                                    gpui::fill(visible, indicator_color)
-                                                        .corner_radii(px(4.)),
-                                                );
-                                            }
-                                        },
-                                    ).size_full()),
+                                    .child(
+                                        canvas(
+                                            |_, _, _| (),
+                                            move |bounds, (), window, _| {
+                                                // GPUI's content mask is rectangular. Paint the intersection with the
+                                                // rounded track, retaining the translated element's layout bounds.
+                                                if fraction > 0. {
+                                                    let width = bounds.size.width * fraction;
+                                                    let visible = Bounds::new(
+                                                        point(
+                                                            bounds.origin.x + bounds.size.width
+                                                                - width,
+                                                            bounds.origin.y,
+                                                        ),
+                                                        size(width, bounds.size.height),
+                                                    );
+                                                    window.paint_quad(
+                                                        gpui::fill(visible, indicator_color)
+                                                            .corner_radii(px(4.)),
+                                                    );
+                                                }
+                                            },
+                                        )
+                                        .size_full(),
+                                    ),
                             ),
                     )
             }));
@@ -407,9 +411,18 @@ mod tests {
         // Before first tick (`UPLOAD_START`): size note hidden (0) and 0%.
         assert_eq!(batch_progress(&[4_000, 6_000], None), (0, 0));
         // Parallel aggregate progress reports static total (10_000) and floored %.
-        assert_eq!(batch_progress(&[4_000, 6_000], Some((0, 2_550, 10_000))), (10_000, 25));
-        assert_eq!(batch_progress(&[4_000, 6_000], Some((0, 9_999, 10_000))), (10_000, 99));
-        assert_eq!(batch_progress(&[4_000, 6_000], Some((0, 10_000, 10_000))), (10_000, 100));
+        assert_eq!(
+            batch_progress(&[4_000, 6_000], Some((0, 2_550, 10_000))),
+            (10_000, 25)
+        );
+        assert_eq!(
+            batch_progress(&[4_000, 6_000], Some((0, 9_999, 10_000))),
+            (10_000, 99)
+        );
+        assert_eq!(
+            batch_progress(&[4_000, 6_000], Some((0, 10_000, 10_000))),
+            (10_000, 100)
+        );
     }
 
     #[test]

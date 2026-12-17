@@ -390,11 +390,7 @@ fn extract_claim_reward_code(payload: &serde_json::Value) -> Option<String> {
     payload["code"]
         .as_str()
         .filter(|s| !s.is_empty())
-        .or_else(|| {
-            payload["reward_code"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-        })
+        .or_else(|| payload["reward_code"].as_str().filter(|s| !s.is_empty()))
         .or_else(|| {
             payload["entitlements"].as_array().and_then(|list| {
                 list.iter().find_map(|ent| {
@@ -594,13 +590,8 @@ impl Root {
                     .iter()
                     .map(|q| q.id.clone())
                     .collect();
-                let prev_excluded: std::collections::HashSet<String> = self
-                    .quests
-                    .store
-                    .excluded_quests
-                    .iter()
-                    .cloned()
-                    .collect();
+                let prev_excluded: std::collections::HashSet<String> =
+                    self.quests.store.excluded_quests.iter().cloned().collect();
                 self.quests.store.apply_current(&body);
                 if !super::plugin_hooks::questify::active()
                     || super::plugin_hooks::questify::should_preload_assets()
@@ -714,12 +705,17 @@ impl Root {
                     } else if let Some((challenge, invalid_retry)) =
                         super::rest_captcha::parse_captcha_response(&body)
                     {
-                        let req = self.quests.pending_enrolls.get(qid).cloned().unwrap_or_else(|| {
-                            dc_state::quests::enroll_request(
-                                qid,
-                                dc_state::quests::QUEST_HOME_DESKTOP,
-                            )
-                        });
+                        let req = self
+                            .quests
+                            .pending_enrolls
+                            .get(qid)
+                            .cloned()
+                            .unwrap_or_else(|| {
+                                dc_state::quests::enroll_request(
+                                    qid,
+                                    dc_state::quests::QUEST_HOME_DESKTOP,
+                                )
+                            });
                         let retry_note = super::rest_captcha::invalid_retry_note(invalid_retry);
                         self.open_rest_captcha(
                             challenge,
@@ -743,12 +739,8 @@ impl Root {
                             body["status"],
                             body["body"]["code"]
                         );
-                        if let Some(quest) = self
-                            .quests
-                            .store
-                            .quests
-                            .iter_mut()
-                            .find(|q| q.id == qid)
+                        if let Some(quest) =
+                            self.quests.store.quests.iter_mut().find(|q| q.id == qid)
                             && let Some(status) = quest.user_status.as_mut()
                             && status.completed_at.is_none()
                         {
@@ -850,13 +842,12 @@ impl Root {
                             if let Some(quest) =
                                 self.quests.store.quests.iter_mut().find(|q| q.id == qid)
                             {
-                                let status =
-                                    quest
-                                        .user_status
-                                        .get_or_insert_with(|| dc_state::quests::UserStatus {
-                                            quest_id: qid.to_owned(),
-                                            ..Default::default()
-                                        });
+                                let status = quest.user_status.get_or_insert_with(|| {
+                                    dc_state::quests::UserStatus {
+                                        quest_id: qid.to_owned(),
+                                        ..Default::default()
+                                    }
+                                });
                                 if status.claimed_at.is_none() {
                                     status.claimed_at = Some(
                                         body["body"]["claimed_at"]
@@ -896,37 +887,42 @@ impl Root {
                     } else if let Some((challenge, invalid_retry)) =
                         super::rest_captcha::parse_captcha_response(&body)
                     {
-                        let req = self.quests.pending_claims.get(qid).cloned().unwrap_or_else(|| {
-                            let (platform, meta, traffic) = self
-                                .quests
-                                .store
-                                .quests
-                                .iter()
-                                .find(|q| q.id == qid)
-                                .or_else(|| {
-                                    self.quests
-                                        .bar
-                                        .decision
-                                        .as_ref()
-                                        .and_then(Option::as_ref)
-                                        .filter(|q| q.id == qid)
-                                })
-                                .map(|q| {
-                                    (
-                                        q.config.claim_platform(),
-                                        q.metadata_sealed.clone(),
-                                        q.traffic_metadata_sealed.clone(),
+                        let req =
+                            self.quests
+                                .pending_claims
+                                .get(qid)
+                                .cloned()
+                                .unwrap_or_else(|| {
+                                    let (platform, meta, traffic) = self
+                                        .quests
+                                        .store
+                                        .quests
+                                        .iter()
+                                        .find(|q| q.id == qid)
+                                        .or_else(|| {
+                                            self.quests
+                                                .bar
+                                                .decision
+                                                .as_ref()
+                                                .and_then(Option::as_ref)
+                                                .filter(|q| q.id == qid)
+                                        })
+                                        .map(|q| {
+                                            (
+                                                q.config.claim_platform(),
+                                                q.metadata_sealed.clone(),
+                                                q.traffic_metadata_sealed.clone(),
+                                            )
+                                        })
+                                        .unwrap_or((0, None, None));
+                                    dc_state::quests::claim_reward_request_with_metadata(
+                                        qid,
+                                        platform,
+                                        dc_state::quests::QUEST_HOME_DESKTOP,
+                                        meta.as_deref(),
+                                        traffic.as_deref(),
                                     )
-                                })
-                                .unwrap_or((0, None, None));
-                            dc_state::quests::claim_reward_request_with_metadata(
-                                qid,
-                                platform,
-                                dc_state::quests::QUEST_HOME_DESKTOP,
-                                meta.as_deref(),
-                                traffic.as_deref(),
-                            )
-                        });
+                                });
                         let retry_note = super::rest_captcha::invalid_retry_note(invalid_retry);
                         self.open_rest_captcha(
                             challenge,
@@ -1183,12 +1179,7 @@ impl Root {
         )
     }
 
-    fn schedule_quest_heartbeat(
-        &self,
-        quest_id: String,
-        generation: u64,
-        cx: &mut Context<Self>,
-    ) {
+    fn schedule_quest_heartbeat(&self, quest_id: String, generation: u64, cx: &mut Context<Self>) {
         let delay = self.heartbeat_delay_for(&quest_id);
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(delay).await;
@@ -3826,7 +3817,8 @@ pub(super) fn matching_quest_heartbeats(
             continue;
         }
         if quest.is_play_on_desktop() {
-            let app_ids = expand_linked_app_ids(quest.play_on_desktop_application_ids(), linked_apps);
+            let app_ids =
+                expand_linked_app_ids(quest.play_on_desktop_application_ids(), linked_apps);
             if !app_ids.is_empty()
                 && let Some((application_id, executable_path)) =
                     find_matching_app(&app_ids, running, non_games, rpc_activities)
@@ -4000,8 +3992,9 @@ impl Root {
                                     {
                                         finished = true;
                                         bounty_claim = is_bounty;
-                                        report_at = (!already_completed)
-                                            .then_some(f64::from(v.duration_secs.max(v.target_secs) + 1));
+                                        report_at = (!already_completed).then_some(f64::from(
+                                            v.duration_secs.max(v.target_secs) + 1,
+                                        ));
                                     }
                                 }
                                 _ => {
@@ -4010,7 +4003,8 @@ impl Root {
                                         let acc = fallback_accum
                                             .get_or_insert_with(|| f64::from(v.watch_secs));
                                         *acc = (*acc + dt).min(f64::from(v.duration_secs.max(1)));
-                                        let watch_u32 = (*acc).min(f64::from(u32::MAX)).floor() as u32;
+                                        let watch_u32 =
+                                            (*acc).min(f64::from(u32::MAX)).floor() as u32;
                                         if watch_u32 != v.watch_secs {
                                             v.watch_secs = watch_u32.min(v.duration_secs.max(1));
                                             v.dvp.current_secs = v.watch_secs;
@@ -4026,8 +4020,9 @@ impl Root {
                                         if watched >= f64::from(v.target_secs.max(1)) {
                                             finished = true;
                                             bounty_claim = is_bounty;
-                                            report_at = (!already_completed)
-                                                .then_some(f64::from(v.duration_secs.max(v.target_secs) + 1));
+                                            report_at = (!already_completed).then_some(f64::from(
+                                                v.duration_secs.max(v.target_secs) + 1,
+                                            ));
                                         }
                                     }
                                 }
@@ -4680,23 +4675,25 @@ impl Root {
                         ),
                     )
                     .when(
-                        modal.paused_away && !super::plugin_hooks::questify::prevents_video_pausing(),
+                        modal.paused_away
+                            && !super::plugin_hooks::questify::prevents_video_pausing(),
                         |col| {
-                        // Module 755372 / 579666 pause-on-unfocus notice (`w6PeBF`)
-                        col.child(
-                            div()
-                                .mb(px(8.))
-                                .px(px(12.))
-                                .py(px(8.))
-                                .rounded(px(8.))
-                                .bg(rgba(0x111214dd))
-                                .border_1()
-                                .border_color(rgba(0xffffff22))
-                                .text_size(px(12.))
-                                .text_color(color("--white"))
-                                .child(dc_intl::t("w6PeBF")),
-                        )
-                    })
+                            // Module 755372 / 579666 pause-on-unfocus notice (`w6PeBF`)
+                            col.child(
+                                div()
+                                    .mb(px(8.))
+                                    .px(px(12.))
+                                    .py(px(8.))
+                                    .rounded(px(8.))
+                                    .bg(rgba(0x111214dd))
+                                    .border_1()
+                                    .border_color(rgba(0xffffff22))
+                                    .text_size(px(12.))
+                                    .text_color(color("--white"))
+                                    .child(dc_intl::t("w6PeBF")),
+                            )
+                        },
+                    )
                     .when(modal.claim_error, |col| {
                         // Module 579666 claim failure banner (`uLjCfn`)
                         col.child(
@@ -4817,7 +4814,9 @@ impl Root {
                                                     .justify_center()
                                                     .cursor_pointer()
                                                     .hover(|s| {
-                                                        s.bg(color("--interactive-background-hover"))
+                                                        s.bg(color(
+                                                            "--interactive-background-hover",
+                                                        ))
                                                     })
                                                     .child(icon("close", 14., "--icon-default"))
                                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -5759,7 +5758,10 @@ mod tests {
             &empty_manual,
             now_ms,
         );
-        assert_eq!(broad.get("q_rpc").map(|t| t.application_id.as_str()), Some("222"));
+        assert_eq!(
+            broad.get("q_rpc").map(|t| t.application_id.as_str()),
+            Some("222")
+        );
         assert_eq!(
             broad.get("q_stream"),
             Some(&QuestHeartbeatTarget {
@@ -5792,24 +5794,26 @@ mod tests {
         .unwrap();
         quest.id = "q_claim_fail".to_owned();
         let mut quests = vec![quest];
-        let mut modal = Some(super::super::quest_reward_modal::QuestRewardModalState::Claimed {
-            quest_id: "q_claim_fail".to_owned(),
-            quest_name: "Q".to_owned(),
-            game_title: "Game".to_owned(),
-            publisher: "Pub".to_owned(),
-            reward_name: "Reward".to_owned(),
-            reward_code: None,
-            is_game_quest: true,
-            cta_label: String::new(),
-            cta_url: String::new(),
-            orbs_earned: None,
-            orbs_balance: None,
-            is_in_game_reward: false,
-            reward_asset_url: None,
-            collectible_sku_id: None,
-            collectible_applied: false,
-            collectible_expiry_copy: None,
-        });
+        let mut modal = Some(
+            super::super::quest_reward_modal::QuestRewardModalState::Claimed {
+                quest_id: "q_claim_fail".to_owned(),
+                quest_name: "Q".to_owned(),
+                game_title: "Game".to_owned(),
+                publisher: "Pub".to_owned(),
+                reward_name: "Reward".to_owned(),
+                reward_code: None,
+                is_game_quest: true,
+                cta_label: String::new(),
+                cta_url: String::new(),
+                orbs_earned: None,
+                orbs_balance: None,
+                is_in_game_reward: false,
+                reward_asset_url: None,
+                collectible_sku_id: None,
+                collectible_applied: false,
+                collectible_expiry_copy: None,
+            },
+        );
 
         rollback_quest_claim(
             &mut quests,
@@ -5826,9 +5830,11 @@ mod tests {
             }) if quest_id == "q_claim_fail" && detail.as_deref() == Some("Verification required")
         ));
 
-        let mut loading_modal = Some(super::super::quest_reward_modal::QuestRewardModalState::Loading {
-            quest_id: "q_claim_fail".to_owned(),
-        });
+        let mut loading_modal = Some(
+            super::super::quest_reward_modal::QuestRewardModalState::Loading {
+                quest_id: "q_claim_fail".to_owned(),
+            },
+        );
         rollback_quest_claim(&mut quests, &mut loading_modal, "q_claim_fail", None);
         assert!(matches!(
             loading_modal,
@@ -5995,7 +6001,10 @@ mod tests {
             &manual,
             now_ms,
         );
-        assert_eq!(before.get("q_act_auto").map(|t| t.application_id.as_str()), Some("9001"));
+        assert_eq!(
+            before.get("q_act_auto").map(|t| t.application_id.as_str()),
+            Some("9001")
+        );
         assert!(!before.contains_key("q_act_manual"));
         assert_eq!(
             before.get("q_act_any").map(|t| t.application_id.as_str()),
@@ -6015,6 +6024,9 @@ mod tests {
             &manual,
             now_ms,
         );
-        assert_eq!(after.get("q_act_manual").map(|t| t.application_id.as_str()), Some("9001"));
+        assert_eq!(
+            after.get("q_act_manual").map(|t| t.application_id.as_str()),
+            Some("9001")
+        );
     }
 }

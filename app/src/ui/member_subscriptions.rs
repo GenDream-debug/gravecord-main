@@ -54,7 +54,11 @@ impl Root {
             .spotify
             .syncing_with()
             .and_then(|sync| sync.host_guild_id)
-            .or_else(|| self.spotify_actions.subscribed_member.map(|(guild, _)| guild))
+            .or_else(|| {
+                self.spotify_actions
+                    .subscribed_member
+                    .map(|(guild, _)| guild)
+            })
     }
 
     /// The guilds a dropped or new connection keeps subscribed (661670 `w`): the open one, the voice call's

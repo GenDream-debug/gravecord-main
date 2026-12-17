@@ -533,12 +533,17 @@ impl Root {
                                     let join_disabled = join_host
                                         .zip(join_activity.as_ref())
                                         .is_some_and(|(uid, act)| {
-                                            self.stores.spotify.controls(me, uid, act).sync_disabled()
+                                            self.stores
+                                                .spotify
+                                                .controls(me, uid, act)
+                                                .sync_disabled()
                                         });
                                     div()
                                         .id(format!("act-spotify-join-{card_id}"))
                                         .when(!join_disabled, |d| d.cursor_pointer())
-                                        .when(join_disabled, |d| d.opacity(0.5).cursor_not_allowed())
+                                        .when(join_disabled, |d| {
+                                            d.opacity(0.5).cursor_not_allowed()
+                                        })
                                         .px(px(14.))
                                         .h(px(30.))
                                         .rounded(px(6.))

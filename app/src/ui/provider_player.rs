@@ -147,13 +147,7 @@ impl Root {
             } else {
                 dc_webhost::YoutubeEmbedPolicy::default()
             };
-            match WebHost::player_with_youtube(
-                window,
-                dir,
-                placement,
-                &player.url,
-                policy,
-            ) {
+            match WebHost::player_with_youtube(window, dir, placement, &player.url, policy) {
                 Ok(web) => {
                     web.set_visible(visible);
                     painted.borrow_mut().link(ANCHOR, web.placer(), placement);

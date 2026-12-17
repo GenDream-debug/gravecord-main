@@ -74,8 +74,7 @@ impl Root {
             _ => PauseSubStatus::Active,
         };
         let base_iso = sub.current_period_end.clone();
-        let (pause_date_label, resume_date_label, _) =
-            compute_pause_dates(base_iso.as_deref(), 30);
+        let (pause_date_label, resume_date_label, _) = compute_pause_dates(base_iso.as_deref(), 30);
         self.subscription_pause_modal = Some(SubscriptionPauseModal {
             subscription_id: sub.id.clone(),
             pause_base_iso: base_iso,
@@ -210,55 +209,57 @@ impl Root {
                             .flex_col()
                             .gap(px(8.))
                             .children(rows.into_iter().enumerate().map(
-                            |(i, (val, label, is_cancel))| {
-                                let active = selected_days == val;
-                                div()
-                                    .id(SharedString::from(format!("sub-pause-opt-{i}")))
-                                    .px(px(14.))
-                                    .py(px(12.))
-                                    .rounded(px(8.))
-                                    .border_1()
-                                    .border_color(if active {
-                                        if is_cancel {
-                                            color("--text-feedback-critical")
-                                        } else {
-                                            color("--control-primary-background-default")
-                                        }
-                                    } else {
-                                        color("--border-subtle")
-                                    })
-                                    .bg(if active {
-                                        color("--background-mod-subtle")
-                                    } else {
-                                        color("--background-base-lower")
-                                    })
-                                    .hover(|s| s.bg(color("--background-mod-subtle")))
-                                    .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(12.))
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .size(px(18.))
-                                            .rounded_full()
-                                            .border_2()
-                                            .border_color(if active {
-                                                if is_cancel {
-                                                    color("--text-feedback-critical")
-                                                } else {
-                                                    color("--control-primary-background-default")
-                                                }
-                                            } else if is_cancel {
+                                |(i, (val, label, is_cancel))| {
+                                    let active = selected_days == val;
+                                    div()
+                                        .id(SharedString::from(format!("sub-pause-opt-{i}")))
+                                        .px(px(14.))
+                                        .py(px(12.))
+                                        .rounded(px(8.))
+                                        .border_1()
+                                        .border_color(if active {
+                                            if is_cancel {
                                                 color("--text-feedback-critical")
                                             } else {
-                                                color("--border-strong")
-                                            })
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .when(active, |d| {
-                                                d.child(div().size(px(8.)).rounded_full().bg(
+                                                color("--control-primary-background-default")
+                                            }
+                                        } else {
+                                            color("--border-subtle")
+                                        })
+                                        .bg(if active {
+                                            color("--background-mod-subtle")
+                                        } else {
+                                            color("--background-base-lower")
+                                        })
+                                        .hover(|s| s.bg(color("--background-mod-subtle")))
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(12.))
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .size(px(18.))
+                                                .rounded_full()
+                                                .border_2()
+                                                .border_color(if active {
+                                                    if is_cancel {
+                                                        color("--text-feedback-critical")
+                                                    } else {
+                                                        color(
+                                                            "--control-primary-background-default",
+                                                        )
+                                                    }
+                                                } else if is_cancel {
+                                                    color("--text-feedback-critical")
+                                                } else {
+                                                    color("--border-strong")
+                                                })
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .when(active, |d| {
+                                                    d.child(div().size(px(8.)).rounded_full().bg(
                                                     if is_cancel {
                                                         color("--text-feedback-critical")
                                                     } else {
@@ -267,38 +268,39 @@ impl Root {
                                                         )
                                                     },
                                                 ))
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w(px(0.))
-                                            .text_size(px(14.))
-                                            .font_weight(FontWeight(500.))
-                                            .text_color(if is_cancel {
-                                                color("--text-feedback-critical")
-                                            } else {
-                                                color("--text-strong")
-                                            })
-                                            .child(label),
-                                    )
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(m) = this.subscription_pause_modal.as_mut() {
-                                            m.selected_days = val;
-                                            if val > 0 {
-                                                let (pause_lbl, resume_lbl, _) =
-                                                    compute_pause_dates(
-                                                        m.pause_base_iso.as_deref(),
-                                                        val,
-                                                    );
-                                                m.pause_date_label = pause_lbl;
-                                                m.resume_date_label = resume_lbl;
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w(px(0.))
+                                                .text_size(px(14.))
+                                                .font_weight(FontWeight(500.))
+                                                .text_color(if is_cancel {
+                                                    color("--text-feedback-critical")
+                                                } else {
+                                                    color("--text-strong")
+                                                })
+                                                .child(label),
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if let Some(m) = this.subscription_pause_modal.as_mut()
+                                            {
+                                                m.selected_days = val;
+                                                if val > 0 {
+                                                    let (pause_lbl, resume_lbl, _) =
+                                                        compute_pause_dates(
+                                                            m.pause_base_iso.as_deref(),
+                                                            val,
+                                                        );
+                                                    m.pause_date_label = pause_lbl;
+                                                    m.resume_date_label = resume_lbl;
+                                                }
                                             }
-                                        }
-                                        cx.notify();
-                                    }))
-                            },
-                        )),
+                                            cx.notify();
+                                        }))
+                                },
+                            )),
                     )
                     .child(
                         div()
@@ -503,7 +505,9 @@ impl Root {
                                     .bg(color("--control-critical-primary-background-default"))
                                     .when(!busy, |d| {
                                         d.hover(|s| {
-                                            s.bg(color("--control-critical-primary-background-hover"))
+                                            s.bg(color(
+                                                "--control-critical-primary-background-hover",
+                                            ))
                                         })
                                         .cursor_pointer()
                                     })

@@ -835,7 +835,11 @@ impl Root {
                 .text_size(px(16.))
                 .line_height(px(20.))
                 .text_color(color("--text-strong"))
-                .child(div().flex_1().child(dc_intl::tr(DELETE_HISTORY[dialog.delete].1)))
+                .child(
+                    div()
+                        .flex_1()
+                        .child(dc_intl::tr(DELETE_HISTORY[dialog.delete].1)),
+                )
                 .child(
                     // `.chevronButton_vWC4bk`: 36px wide with `padding-inline: 0 var(--space-4)`.
                     div().w(px(36.)).pr(px(4.)).flex().justify_center().child(

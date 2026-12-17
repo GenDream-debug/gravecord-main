@@ -307,10 +307,11 @@ pub(super) fn compute_guild_media_state(
             if ch.kind == ChannelKind::Other(20) {
                 return None;
             }
-            let has_visible_participant = instance
-                .participants
-                .iter()
-                .any(|p| p.user_id.parse::<Id>().is_ok_and(|u| !blocked_or_ignored(u)));
+            let has_visible_participant = instance.participants.iter().any(|p| {
+                p.user_id
+                    .parse::<Id>()
+                    .is_ok_and(|u| !blocked_or_ignored(u))
+            });
             if !has_visible_participant
                 || !can_view_guild_channel(stores, guild, ch)
                 || stores.guild_settings.channel_muted(guild_id, ch.id, now)

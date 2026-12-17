@@ -899,13 +899,8 @@ impl Root {
                     .child(icon("clips_auto", 8., "--white")),
                 cx,
             );
-            waveform_wrap = waveform_wrap.child(
-                div()
-                    .absolute()
-                    .left(px(mx))
-                    .bottom(px(2.))
-                    .child(marker),
-            );
+            waveform_wrap =
+                waveform_wrap.child(div().absolute().left(px(mx)).bottom(px(2.)).child(marker));
         }
         let body = div()
             .relative()
@@ -1177,12 +1172,7 @@ impl Root {
                     ),
             );
             if !voice_users.is_empty() {
-                audio = audio.child(
-                    div()
-                        .h(px(1.))
-                        .my(px(2.))
-                        .bg(color("--border-subtle")),
-                );
+                audio = audio.child(div().h(px(1.)).my(px(2.)).bg(color("--border-subtle")));
                 for uid_str in voice_users {
                     let (name, _) = self.clips_user(&uid_str);
                     let user_on = !editor.edit.muted_users.contains(&uid_str);
@@ -1227,9 +1217,11 @@ impl Root {
                                     Size::Sm,
                                     false,
                                 )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.clips_toggle_user_audio(toggle_uid.clone(), cx);
-                                })),
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.clips_toggle_user_audio(toggle_uid.clone(), cx);
+                                    },
+                                )),
                             ),
                     );
                 }

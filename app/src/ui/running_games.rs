@@ -947,10 +947,7 @@ impl Root {
         } else if game.last_focused != 0 {
             dc_intl::format(
                 "gGeOE+",
-                &[(
-                    "when",
-                    from_now(game.last_focused, now_ms() / 1000).into(),
-                )],
+                &[("when", from_now(game.last_focused, now_ms() / 1000).into())],
             )
         } else {
             " ".to_owned()

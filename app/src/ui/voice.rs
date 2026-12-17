@@ -1437,7 +1437,7 @@ impl Root {
                 Tip::body(
                     Body::Text(
                         format!(
-                            "Noise Suppression: {}",
+                            "Noise Suppression: {} (Right-click for modes)",
                             super::voice_panel::noise_label(mode)
                         )
                         .into(),

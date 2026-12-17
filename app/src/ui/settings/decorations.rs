@@ -20,6 +20,7 @@ const PAGE: usize = 32;
 const FIELD_SEARCH: usize = 0;
 const FIELD_MANUAL: usize = 1;
 const FIELD_IMPORT: usize = 2;
+const FIELD_PRESET: usize = 3;
 const TABS: [(Kind, &str); 4] = [
     (Kind::Decoration, "Avatars"),
     (Kind::Nameplate, "Nameplates"),
@@ -312,26 +313,62 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let user = self.preview_user_for(target_id);
-        let c = self
+        let is_self = Some(target_id) == self.local.owner;
+        let mut c = self
             .local_cosmetics_of_target(target_id)
             .cloned()
             .unwrap_or_default();
+        if is_self && let Some((h_kind, h_id)) = self.local.hover_preview {
+            let h_card = self.local.catalog.get(h_kind, h_id);
+            match h_kind {
+                Kind::Decoration => {
+                    c.avatar_decoration = Some(AvatarDecoration {
+                        sku_id: h_id,
+                        asset: h_card.and_then(|x| x.asset.clone()),
+                        expires_at: None,
+                    });
+                }
+                Kind::Nameplate => {
+                    c.nameplate_picture = Some(h_id.to_string());
+                    c.nameplate_palette = h_card.and_then(|x| x.palette.clone());
+                }
+                Kind::Effect => c.profile_effect_sku = Some(h_id),
+                Kind::Frame => c.profile_frame_sku = Some(h_id),
+            }
+        }
         let [a, b] = c.theme_colors.unwrap_or([0x343753, 0x191b25]);
-        let bg = self
-            .local_media(user.id, "banner")
-            .map(|(_, i)| i)
-            .or_else(|| self.local_media(user.id, "plate").map(|(_, i)| i))
-            .or_else(|| {
-                self.local_plate(&user)
-                    .and_then(|p| self.images.get(&format!("nameplate:{}", p.sku_id)).cloned())
-            })
-            .or_else(|| self.profile_banner_image_in(user.id, None));
         let height = 208.;
-        let (back, front) = self
-            .profile_frame_in(user.id, None)
-            .map(|f| self.frame_layers(&f, width, Some(height), FrameSurface::Preview, 1000.))
+        let live_banner = (c.banner.is_some() || c.nameplate_picture.is_none())
+            .then(|| self.live_banner_in(user.id, None, width, height, cx))
+            .flatten();
+        let bg = if live_banner.is_some() {
+            None
+        } else {
+            self.local_media(user.id, "banner")
+                .map(|(_, i)| i)
+                .or_else(|| self.local_media(user.id, "plate").map(|(_, i)| i))
+                .or_else(|| {
+                    self.local_plate(&user)
+                        .and_then(|p| self.images.get(&format!("nameplate:{}", p.sku_id)).cloned())
+                })
+                .or_else(|| self.profile_banner_image_in(user.id, None))
+        };
+        let eff_frame = c
+            .profile_frame_sku
+            .and_then(|id| self.local.catalog.frames.get(&id).cloned());
+        let (back, front) = eff_frame
+            .as_ref()
+            .map(|f| self.frame_layers(f, width, Some(height), FrameSurface::Preview, 1000.))
+            .or_else(|| {
+                self.profile_frame_in(user.id, None).map(|f| {
+                    self.frame_layers(&f, width, Some(height), FrameSurface::Preview, 1000.)
+                })
+            })
             .unwrap_or_default();
-        let fx = self.profile_effect_sku_in(user.id, None).and_then(|sku| {
+        let fx_sku = c
+            .profile_effect_sku
+            .or_else(|| self.profile_effect_sku_in(user.id, None));
+        let fx = fx_sku.and_then(|sku| {
             self.profile_effect_layer(
                 "local-preview",
                 sku,
@@ -362,18 +399,18 @@ impl Root {
                 linear_color_stop(rgba((a << 8) | 255), 0.),
                 linear_color_stop(rgba((b << 8) | 255), 1.),
             ))
-            .children(bg.map(|image| {
-                img(image)
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .object_fit(gpui::ObjectFit::Cover)
-            }))
-            .children(
-                (c.banner.is_some() || c.nameplate_picture.is_none())
-                    .then(|| self.live_banner_in(user.id, None, width, height, cx))
-                    .flatten(),
-            )
+            .children(if let Some(live) = live_banner {
+                Some(live)
+            } else {
+                bg.map(|image| {
+                    img(image)
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(gpui::ObjectFit::Cover)
+                        .into_any_element()
+                })
+            })
             .children(back)
             .child(div().absolute().inset_0().bg(linear_gradient(
                 180.,
@@ -438,11 +475,14 @@ impl Root {
         let Some(owner) = self.local.owner else {
             return vec![];
         };
-        if self.local.fields.is_empty() {
+        if self.local.fields.len() < 4 {
+            self.local.fields.clear();
+            self.local.events.clear();
             for (i, prompt) in [
                 "Search by name or SKU",
                 "SKU, asset hash or URL",
                 "Paste shared decoration code (gravecord-decor:v1:...) or JSON",
+                "New outfit / preset name",
             ]
             .into_iter()
             .enumerate()
@@ -648,8 +688,76 @@ impl Root {
                 ));
             }
 
+            let active_sync_target = self.guild.and_then(|gid| {
+                self.local
+                    .sync
+                    .channels_for_guild(gid)
+                    .first()
+                    .map(|c| (gid, c.channel_id))
+                    .or_else(|| {
+                        self.channel
+                            .filter(|&cid| self.guild_of_channel(cid) == Some(gid))
+                            .map(|cid| (gid, cid))
+                    })
+            });
+            let update_in_place = self.local.update_in_place;
+            let mut sync_row = row();
+            if let Some((gid, cid)) = active_sync_target {
+                sync_row = sync_row
+                    .child(button(
+                        "publish-sync-channel",
+                        "Publish to Sync Channel",
+                        true,
+                        move |this, cx| {
+                            this.publish_to_sync_channel(gid, cid, this.local.update_in_place, cx);
+                        },
+                        cx,
+                    ))
+                    .child(button(
+                        "toggle-update-in-place",
+                        if update_in_place {
+                            "Update Previous Post: ON"
+                        } else {
+                            "Update Previous Post: OFF"
+                        },
+                        update_in_place,
+                        |this, cx| {
+                            this.local.update_in_place = !this.local.update_in_place;
+                            cx.notify();
+                        },
+                        cx,
+                    ))
+                    .child(button(
+                        "sync-server-now",
+                        "Sync Server Decorations",
+                        false,
+                        move |this, cx| {
+                            this.sync_guild_decoration_channels(gid, true, cx);
+                            this.show_success_toast("Syncing server decorations…".to_owned(), cx);
+                        },
+                        cx,
+                    ));
+            }
+            let synced_count = self.local.shared.entries.len();
+            let drawer_open = self.local.show_synced_drawer;
+            sync_row = sync_row.child(button(
+                "toggle-synced-drawer",
+                if drawer_open {
+                    format!("Synced Members ({synced_count}) ▲")
+                } else {
+                    format!("Synced Members ({synced_count}) ▼")
+                },
+                drawer_open,
+                |this, cx| {
+                    this.local.show_synced_drawer = !this.local.show_synced_drawer;
+                    cx.notify();
+                },
+                cx,
+            ));
+
             sharing_box = sharing_box
                 .child(share_controls)
+                .child(sync_row)
                 .child(import_row)
                 .child(
                     div()
@@ -659,6 +767,169 @@ impl Root {
                         .child("Editing target:"),
                 )
                 .child(target_row);
+
+            if drawer_open {
+                let mut drawer = div()
+                    .p(px(10.))
+                    .rounded(px(8.))
+                    .bg(color("--background-surface-higher"))
+                    .border_1()
+                    .border_color(color("--border-subtle"))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.));
+
+                let sync_channels = self.local.sync.all_channels();
+                if !sync_channels.is_empty() {
+                    drawer = drawer.child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight(650.))
+                            .text_color(color("--text-strong"))
+                            .child("Registered Sync Channels"),
+                    );
+                    for (gid, cfg) in sync_channels {
+                        let cid = cfg.channel_id;
+                        let g_name = self
+                            .stores
+                            .guild(gid)
+                            .map(|g| g.name.clone())
+                            .unwrap_or_else(|| gid.to_string());
+                        let c_name = self
+                            .stores
+                            .guild(gid)
+                            .and_then(|g| g.channels.iter().find(|c| c.id == cid))
+                            .map(|c| format!("#{}", c.name))
+                            .unwrap_or_else(|| cid.to_string());
+                        drawer = drawer.child(
+                            row()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(color("--text-default"))
+                                        .child(format!("{g_name} · {c_name}")),
+                                )
+                                .child(
+                                    row()
+                                        .child(button(
+                                            SharedString::from(format!("sync-ch-{cid}")),
+                                            "Sync",
+                                            false,
+                                            move |this, cx| {
+                                                this.sync_guild_decoration_channels(gid, true, cx);
+                                            },
+                                            cx,
+                                        ))
+                                        .child(button(
+                                            SharedString::from(format!("unpin-ch-{cid}")),
+                                            "Remove",
+                                            false,
+                                            move |this, cx| this.toggle_sync_channel(gid, cid, cx),
+                                            cx,
+                                        )),
+                                ),
+                        );
+                    }
+                }
+
+                drawer = drawer.child(
+                    div()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight(650.))
+                        .text_color(color("--text-strong"))
+                        .child("Synced Members"),
+                );
+                if self.local.shared.entries.is_empty() {
+                    drawer = drawer.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(color("--text-muted"))
+                            .child("No synced members yet. Post or view a decoration code in any server channel."),
+                    );
+                } else {
+                    let items: Vec<_> = self
+                        .local
+                        .shared
+                        .entries
+                        .iter()
+                        .map(|(&uid, e)| (uid, e.clone()))
+                        .collect();
+                    for (uid, entry) in items {
+                        let name = self.local_user_label(uid);
+                        let src = entry
+                            .source_guild_id
+                            .and_then(|gid| self.stores.guild(gid).map(|g| g.name.clone()))
+                            .unwrap_or_else(|| "Manual / Chat".to_owned());
+                        let banner_state = match self.local.media_status.get(&(uid, "banner")) {
+                            Some(crate::ui::local_cosmetics::MediaHydration::Loading) => {
+                                "Banner: Loading…"
+                            }
+                            Some(crate::ui::local_cosmetics::MediaHydration::Ready {
+                                animated: true,
+                                ..
+                            }) => "Banner: Animated Ready",
+                            Some(crate::ui::local_cosmetics::MediaHydration::Ready {
+                                animated: false,
+                                ..
+                            }) => "Banner: Static Ready",
+                            Some(crate::ui::local_cosmetics::MediaHydration::Failed { .. }) => {
+                                "Banner: Failed"
+                            }
+                            None => "Banner: None",
+                        };
+                        let mut acts = row();
+                        if entry.cosmetics.banner.is_some() {
+                            acts = acts.child(button(
+                                SharedString::from(format!("sm-retry-{uid}")),
+                                "Retry",
+                                false,
+                                move |this, cx| this.retry_local_media(uid, "banner", cx),
+                                cx,
+                            ));
+                        }
+                        acts = acts
+                            .child(button(
+                                SharedString::from(format!("sm-mute-{uid}")),
+                                if entry.muted { "Show" } else { "Hide" },
+                                entry.muted,
+                                move |this, cx| this.toggle_mute_shared_user(uid, cx),
+                                cx,
+                            ))
+                            .when(entry.editable, |r| {
+                                r.child(button(
+                                    SharedString::from(format!("sm-edit-{uid}")),
+                                    "Edit",
+                                    false,
+                                    move |this, cx| this.select_local_target(uid, cx),
+                                    cx,
+                                ))
+                            })
+                            .child(button(
+                                SharedString::from(format!("sm-del-{uid}")),
+                                "Reset",
+                                false,
+                                move |this, cx| this.remove_shared_user(uid, cx),
+                                cx,
+                            ));
+                        drawer = drawer.child(
+                            row()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(color("--text-default"))
+                                        .child(format!(
+                                            "{name} · {src} · {} · {banner_state}",
+                                            entry.cosmetics.summary().join(", ")
+                                        )),
+                                )
+                                .child(acts),
+                        );
+                    }
+                }
+                sharing_box = sharing_box.child(drawer);
+            }
 
             if !is_self {
                 sharing_box = sharing_box.child(
@@ -780,41 +1051,236 @@ impl Root {
             );
         }
         page = page.child(tabs);
-        if target_editable {
-            page = page
-                .child(row().child(field(fields[FIELD_SEARCH].clone())).child(button(
-                    "real-profile",
-                    "None / Use Real Profile",
-                    false,
-                    move |this, cx| {
-                        this.local_clear(
-                            match kind {
-                                Kind::Decoration => "Avatar",
-                                Kind::Nameplate => "Nameplate",
-                                Kind::Effect => "Effect",
-                                Kind::Frame => "Frame",
+        if is_self {
+            let presets = self.local.qol.presets.clone();
+            let auto_pub = self.local.qol.auto_publish_presets;
+            let mut preset_box = div()
+                .p(px(12.))
+                .rounded(px(10.))
+                .bg(color("--background-base-lower"))
+                .border_1()
+                .border_color(color("--border-subtle"))
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(
+                    row()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight(650.))
+                                .text_color(color("--text-strong"))
+                                .child("Outfits & Presets"),
+                        )
+                        .child(button(
+                            "preset-auto-pub",
+                            if auto_pub {
+                                "Auto-Publish Switch: ON"
+                            } else {
+                                "Auto-Publish Switch: OFF"
+                            },
+                            auto_pub,
+                            |this, cx| {
+                                if let Some(owner) = this.local.owner {
+                                    this.local.qol.auto_publish_presets =
+                                        !this.local.qol.auto_publish_presets;
+                                    this.local.qol.save(owner);
+                                    cx.notify();
+                                }
                             },
                             cx,
-                        )
-                    },
-                    cx,
-                )))
-                .child(row().child(field(fields[FIELD_MANUAL].clone())).child(button(
-                    "manual",
-                    "Equip",
-                    true,
-                    |this, cx| this.local_manual(cx),
-                    cx,
-                )));
+                        )),
+                )
+                .child(
+                    row()
+                        .child(field(fields[FIELD_PRESET].clone()))
+                        .child(button(
+                            "save-preset",
+                            "Save Current Outfit",
+                            true,
+                            |this, cx| {
+                                let name =
+                                    this.local.fields[FIELD_PRESET].read(cx).text().to_owned();
+                                this.save_preset(name, cx);
+                                this.local.fields[FIELD_PRESET].update(cx, |e, _| e.set_text(""));
+                            },
+                            cx,
+                        )),
+                );
+            if !presets.is_empty() {
+                let mut chips = row();
+                for p in presets {
+                    let pid_apply = p.id.clone();
+                    let pid_del = p.id.clone();
+                    chips = chips.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(2.))
+                            .child(button(
+                                SharedString::from(format!("preset-apply-{}", p.id)),
+                                p.name.clone(),
+                                self.local.data == p.cosmetics,
+                                move |this, cx| this.apply_preset(&pid_apply, cx),
+                                cx,
+                            ))
+                            .child(button(
+                                SharedString::from(format!("preset-del-{}", p.id)),
+                                "×",
+                                false,
+                                move |this, cx| this.delete_preset(&pid_del, cx),
+                                cx,
+                            )),
+                    );
+                }
+                preset_box = preset_box.child(chips);
+            }
+            page = page.child(preset_box);
+        }
+
+        let c = self
+            .local_cosmetics_of_target(target_id)
+            .cloned()
+            .unwrap_or_default();
+        let selected = match kind {
+            Kind::Effect => c.profile_effect_sku,
+            Kind::Frame => c.profile_frame_sku,
+            Kind::Decoration => c.avatar_decoration.as_ref().map(|d| d.sku_id),
+            Kind::Nameplate => c.nameplate_picture.as_ref().and_then(|s| s.parse().ok()),
+        };
+        if target_editable {
+            let fav_only = self.local.filter_favorites;
+            let recent_cards: Vec<(Id, String)> = self
+                .local
+                .qol
+                .recents
+                .iter()
+                .filter_map(|k| {
+                    let (k_id, sku_s) = k.split_once(':')?;
+                    if k_id.parse::<i64>().ok() != Some(kind.item_kind()) {
+                        return None;
+                    }
+                    let sku = sku_s.parse::<Id>().ok()?;
+                    let label = self
+                        .local
+                        .catalog
+                        .get(kind, sku)
+                        .map(|card| card.label.clone())
+                        .unwrap_or_else(|| sku.to_string());
+                    Some((sku, label))
+                })
+                .take(6)
+                .collect();
+            page = page
+                .child(
+                    row()
+                        .child(field(fields[FIELD_SEARCH].clone()))
+                        .child(button(
+                            "filter-favorites",
+                            if fav_only {
+                                "★ Favorites: ON"
+                            } else {
+                                "★ Favorites"
+                            },
+                            fav_only,
+                            |this, cx| {
+                                this.local.filter_favorites = !this.local.filter_favorites;
+                                this.local.page = 0;
+                                cx.notify();
+                            },
+                            cx,
+                        ))
+                        .child(button(
+                            "shuffle-tab",
+                            "Shuffle",
+                            false,
+                            move |this, cx| this.shuffle_local_tab(kind, cx),
+                            cx,
+                        ))
+                        .when_some(selected, |r, eq_sku| {
+                            r.child(button(
+                                "jump-equipped",
+                                "Jump to Equipped",
+                                false,
+                                move |this, cx| {
+                                    this.local.filter_favorites = false;
+                                    this.local.fields[FIELD_SEARCH]
+                                        .update(cx, |e, _| e.set_text(""));
+                                    if let Some(pos) = this
+                                        .local
+                                        .catalog
+                                        .cards
+                                        .iter()
+                                        .filter(|c| c.kind == kind)
+                                        .position(|c| c.sku == eq_sku)
+                                    {
+                                        this.local.page = pos / PAGE;
+                                    }
+                                    cx.notify();
+                                },
+                                cx,
+                            ))
+                        })
+                        .child(button(
+                            "real-profile",
+                            "None / Use Real Profile",
+                            false,
+                            move |this, cx| {
+                                this.local_clear(
+                                    match kind {
+                                        Kind::Decoration => "Avatar",
+                                        Kind::Nameplate => "Nameplate",
+                                        Kind::Effect => "Effect",
+                                        Kind::Frame => "Frame",
+                                    },
+                                    cx,
+                                )
+                            },
+                            cx,
+                        )),
+                )
+                .when(!recent_cards.is_empty(), |p| {
+                    let mut strip = row().child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight(600.))
+                            .text_color(color("--text-muted"))
+                            .child("Recent:"),
+                    );
+                    for (sku, r_label) in recent_cards {
+                        strip = strip.child(button(
+                            SharedString::from(format!("recent-{sku}")),
+                            r_label,
+                            selected == Some(sku),
+                            move |this, cx| this.local_equip(kind, sku, cx),
+                            cx,
+                        ));
+                    }
+                    p.child(strip)
+                })
+                .child(
+                    row()
+                        .child(field(fields[FIELD_MANUAL].clone()))
+                        .child(button(
+                            "manual",
+                            "Equip",
+                            true,
+                            |this, cx| this.local_manual(cx),
+                            cx,
+                        )),
+                );
         }
 
         if !target_editable {
             return vec![page.into_any_element()];
         }
 
+        let fav_only = self.local.filter_favorites;
         let matches = || {
             self.local.catalog.cards.iter().filter(|c| {
                 c.kind == kind
+                    && (!fav_only || self.local.qol.is_favorite(kind.item_kind(), c.sku))
                     && (query.is_empty()
                         || c.label.to_lowercase().contains(&query)
                         || c.sku.to_string().contains(&query))
@@ -886,6 +1352,8 @@ impl Root {
             } else {
                 tile * 0.8
             };
+            let is_fav = self.local.qol.is_favorite(kind.item_kind(), id);
+            let is_equipped = selected == Some(id);
             let mut item = div()
                 .id(SharedString::from(format!("local-card-{id}")))
                 .w(px(tile))
@@ -896,7 +1364,7 @@ impl Root {
                 .rounded(px(10.))
                 .overflow_hidden()
                 .border_2()
-                .border_color(if selected == Some(id) {
+                .border_color(if is_equipped {
                     rgba(0x8795ffff).into()
                 } else {
                     color("--border-subtle")
@@ -904,6 +1372,13 @@ impl Root {
                 .bg(color("--background-base-lower"))
                 .cursor_pointer()
                 .hover(|s| s.bg(color("--interactive-background-hover")))
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    let next = hovered.then_some((kind, id));
+                    if this.local.hover_preview != next {
+                        this.local.hover_preview = next;
+                        cx.notify();
+                    }
+                }))
                 .on_click(cx.listener(move |this, _, _, cx| this.local_equip(kind, id, cx)));
             let mut visual = div()
                 .w_full()
@@ -988,9 +1463,40 @@ impl Root {
                     )
                 };
             }
-            item = item
-                .child(visual)
-                .child(div().truncate().text_size(px(12.)).child(card.label));
+            item = item.child(visual).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .text_size(px(12.))
+                            .child(card.label),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("local-fav-{id}")))
+                            .flex_none()
+                            .px(px(4.))
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .text_color(if is_fav {
+                                rgba(0xfee75cff).into()
+                            } else {
+                                color("--text-subtle")
+                            })
+                            .child(if is_fav { "★" } else { "☆" })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.toggle_favorite_item(kind, id, cx);
+                            })),
+                    ),
+            );
             grid = grid.child(item);
         }
         if total == 0 {

@@ -396,10 +396,9 @@ impl VideoHub {
             );
             self.entries.insert(key.to_owned(), entry);
         }
-        let need_swap = self
-            .entries
-            .get(key)
-            .is_some_and(|entry| super::shop::art_cache::canonical_url(&entry.src) != canonical_src);
+        let need_swap = self.entries.get(key).is_some_and(|entry| {
+            super::shop::art_cache::canonical_url(&entry.src) != canonical_src
+        });
         if need_swap {
             if auto_play {
                 self.pause_others(key);
@@ -727,7 +726,10 @@ impl VideoHub {
     /// Ticks every player for the frame being drawn. Returns the pictures and NV12 surface ids to free, the next time
     /// the page must be drawn for a timed change, and whether a video plays (its frames are followed at the display's
     /// refresh).
-    fn prepare(&mut self, now: Instant) -> (Vec<Arc<RenderImage>>, Vec<u64>, Option<Instant>, bool) {
+    fn prepare(
+        &mut self,
+        now: Instant,
+    ) -> (Vec<Arc<RenderImage>>, Vec<u64>, Option<Instant>, bool) {
         self.epoch = self.epoch.wrapping_add(1);
         self.prepared_at = now;
         let mut retired = std::mem::take(&mut self.pending_retired);
@@ -832,11 +834,7 @@ impl VideoHub {
             .cloned()
             .collect();
         for key in keys {
-            if self
-                .scrub_drag
-                .as_ref()
-                .is_some_and(|drag| drag.key == key)
-            {
+            if self.scrub_drag.as_ref().is_some_and(|drag| drag.key == key) {
                 self.scrub_drag = None;
             }
             if self.volume_drag.as_deref() == Some(key.as_str()) {
@@ -1175,7 +1173,11 @@ impl Root {
     /// Suspends idle paused VOD workers (immediately under hide/pressure, or after [`IDLE_PAUSED_RELEASE`] on the
     /// periodic trim tick), releases retired lookahead images and demoted NV12 surfaces, and trims conversion scratch
     /// and GPU/heap pools when any worker stopped.
-    pub(super) fn release_idle_paused_videos(&mut self, immediate: bool, cx: &mut gpui::App) -> usize {
+    pub(super) fn release_idle_paused_videos(
+        &mut self,
+        immediate: bool,
+        cx: &mut gpui::App,
+    ) -> usize {
         let min_idle = if immediate {
             Duration::ZERO
         } else {
@@ -1242,7 +1244,10 @@ impl Root {
     }
 
     /// Reads the live playback state for `key`: `(position_secs, duration_secs, playing, ended, failed)`.
-    pub(super) fn video_entry_snapshot(&self, key: &str) -> Option<(f64, Option<f64>, bool, bool, bool)> {
+    pub(super) fn video_entry_snapshot(
+        &self,
+        key: &str,
+    ) -> Option<(f64, Option<f64>, bool, bool, bool)> {
         let hub = self.video_hub.borrow();
         let entry = hub.entries.get(key)?;
         Some((
@@ -1378,12 +1383,7 @@ impl Root {
         }
     }
 
-    pub(super) fn resume_from_video_pip(
-        &mut self,
-        key: &str,
-        pos: f64,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn resume_from_video_pip(&mut self, key: &str, pos: f64, cx: &mut Context<Self>) {
         let mut hub = self.video_hub.borrow_mut();
         let (vol, muted) = hub.audio_settings();
         let luid = hub.gpu_adapter_luid;
@@ -2363,7 +2363,10 @@ impl Root {
                         video_key: key.clone(),
                         src: spec.src.clone(),
                         aspect_size: spec.aspect_size,
-                        mime_type: spec.actions.as_ref().and_then(|a| a.attachment.content_type.clone()),
+                        mime_type: spec
+                            .actions
+                            .as_ref()
+                            .and_then(|a| a.attachment.content_type.clone()),
                         icon_size: 18.0,
                         btn_size: CONTROL_BAR_HEIGHT,
                         white_tint: true,
@@ -4143,7 +4146,10 @@ mod tests {
         );
         assert_eq!(early, 0);
         assert!(hub.entries["att:idle"].player.has_worker());
-        assert!(!hub.preloaded.contains_key("https://example.test/orphan.mp4"));
+        assert!(
+            !hub.preloaded
+                .contains_key("https://example.test/orphan.mp4")
+        );
 
         // After IDLE_PAUSED_RELEASE, only `att:idle` suspends while preserving its frame & position.
         let (suspended, _, _) = hub.release_idle_paused(

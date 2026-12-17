@@ -108,8 +108,7 @@ impl Root {
             cx.notify();
             return true;
         }
-        if let Some((challenge, invalid_retry)) =
-            super::rest_captcha::parse_captcha_response(body)
+        if let Some((challenge, invalid_retry)) = super::rest_captcha::parse_captcha_response(body)
             && !code.is_empty()
         {
             let channel_id = self
@@ -302,7 +301,8 @@ impl Root {
                                     .cursor_pointer()
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let action = {
-                                            let Some(m) = this.game_gift_redeem_modal.as_mut() else {
+                                            let Some(m) = this.game_gift_redeem_modal.as_mut()
+                                            else {
                                                 return;
                                             };
                                             if m.busy {
@@ -334,7 +334,9 @@ impl Root {
                                             let _ = this.requests.send(Request::Rest {
                                                 key: Some(GAME_GIFT_REDEEM_KEY.to_owned()),
                                                 method: reqwest::Method::POST,
-                                                route: format!("/entitlements/gift-codes/{code}/redeem"),
+                                                route: format!(
+                                                    "/entitlements/gift-codes/{code}/redeem"
+                                                ),
                                                 body: Some(
                                                     super::settings::gift_redeem::redeem_body(
                                                         channel_id,
@@ -350,14 +352,20 @@ impl Root {
                             .justify_center()
                             .gap(px(8.))
                             .when(!modal.busy, |btn| {
-                                btn.when_some(cta_icon, |btn, ic| btn.child(icon(ic, 16., "--white")))
+                                btn.when_some(cta_icon, |btn, ic| {
+                                    btn.child(icon(ic, 16., "--white"))
+                                })
                             })
                             .child(
                                 div()
                                     .text_size(px(14.))
                                     .font_weight(FontWeight(600.))
                                     .text_color(color("--white"))
-                                    .child(if modal.busy { "Redeeming..." } else { cta_label }),
+                                    .child(if modal.busy {
+                                        "Redeeming..."
+                                    } else {
+                                        cta_label
+                                    }),
                             ),
                     )
                     .into_any_element()

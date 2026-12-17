@@ -555,18 +555,28 @@ impl Root {
     }
 
     pub(super) fn edit_server_emoji(
-        &mut self, guild: Id, original: Id, name: String, animated: bool, cx: &mut Context<Self>,
+        &mut self,
+        guild: Id,
+        original: Id,
+        name: String,
+        animated: bool,
+        cx: &mut Context<Self>,
     ) {
         let ext = if animated { "gif" } else { "png" };
-        let url = format!("https://cdn.discordapp.com/emojis/{original}.{ext}?size=4096&quality=lossless");
-        let task = cx.background_executor().spawn(async move {
-            crate::sounds::fetch_url_typed(&url, 8 * 1024 * 1024)
-        });
+        let url = format!(
+            "https://cdn.discordapp.com/emojis/{original}.{ext}?size=4096&quality=lossless"
+        );
+        let task = cx
+            .background_executor()
+            .spawn(async move { crate::sounds::fetch_url_typed(&url, 8 * 1024 * 1024) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 if this.emoji_studio.is_some()
-                    || this.server_settings.as_ref().is_none_or(|open| open.guild != guild || open.emoji.is_none())
+                    || this
+                        .server_settings
+                        .as_ref()
+                        .is_none_or(|open| open.guild != guild || open.emoji.is_none())
                 {
                     return;
                 }
@@ -579,7 +589,8 @@ impl Root {
                     studio.original = Some(original);
                 }
             });
-        }).detach();
+        })
+        .detach();
     }
 
     /// Opens Emoji Studio from raw image bytes (decodes and crops off the UI thread).
@@ -815,13 +826,19 @@ impl Root {
             return;
         };
         let answer = self.fetched.remove(key).unwrap_or(Value::Null);
-        if self.emoji_studio.as_ref().is_none_or(|s| s.pending_key.as_deref() != Some(key)) {
+        if self
+            .emoji_studio
+            .as_ref()
+            .is_none_or(|s| s.pending_key.as_deref() != Some(key))
+        {
             return;
         }
         let Some((guild_str, suffix)) = rest.split_once(':') else {
             return;
         };
-        let Some((generation, fallback_name)) = suffix.split_once(':') else { return };
+        let Some((generation, fallback_name)) = suffix.split_once(':') else {
+            return;
+        };
         let guild_id = guild_str.parse::<Id>().ok();
         if let Some(guild) = guild_id
             && let Some(studio) = self.emoji_studio.as_mut()
@@ -843,10 +860,14 @@ impl Root {
                 let Some(new_id) = replacement_id(original, &answer) else {
                     self.emoji_studio = None;
                     self.request_emojis(guild);
-                    self.put_critical_toast("Could not verify the new emoji. The original was kept.".to_owned(), cx);
+                    self.put_critical_toast(
+                        "Could not verify the new emoji. The original was kept.".to_owned(),
+                        cx,
+                    );
                     return;
                 };
-                let next = format!("{STUDIO_UPLOAD_PREFIX}{guild}:{generation}:replace:{fallback_name}");
+                let next =
+                    format!("{STUDIO_UPLOAD_PREFIX}{guild}:{generation}:replace:{fallback_name}");
                 studio.pending_key = Some(next.clone());
                 let _ = self.requests.send(Request::Rest {
                     key: Some(next),
@@ -1859,38 +1880,40 @@ impl Root {
 
         // Backdrop + modal container (`modalRoot_emg1jO`).
         Some(
-            gpui::deferred(div()
-                .id("emoji-studio-backdrop")
-                .occlude()
-                .track_focus(&studio.focus)
-                .absolute()
-                .inset_0()
-                .bg(gpui::rgba(0x000000b3))
-                .flex()
-                .items_center()
-                .justify_center()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| this.close_emoji_studio(cx)),
-                )
-                .child(
-                    div()
-                        .id("emoji-studio-modal")
-                        .w(px(modal_w))
-                        .h(px(modal_h))
-                        .rounded(px(12.))
-                        .overflow_hidden()
-                        .bg(color("--background-surface-high"))
-                        .border_1()
-                        .border_color(color("--border-subtle"))
-                        .shadow_2xl()
-                        .flex()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(editor_canvas)
-                        .child(aside),
-                ))
-                .with_priority(95)
-                .into_any_element(),
+            gpui::deferred(
+                div()
+                    .id("emoji-studio-backdrop")
+                    .occlude()
+                    .track_focus(&studio.focus)
+                    .absolute()
+                    .inset_0()
+                    .bg(gpui::rgba(0x000000b3))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.close_emoji_studio(cx)),
+                    )
+                    .child(
+                        div()
+                            .id("emoji-studio-modal")
+                            .w(px(modal_w))
+                            .h(px(modal_h))
+                            .rounded(px(12.))
+                            .overflow_hidden()
+                            .bg(color("--background-surface-high"))
+                            .border_1()
+                            .border_color(color("--border-subtle"))
+                            .shadow_2xl()
+                            .flex()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(editor_canvas)
+                            .child(aside),
+                    ),
+            )
+            .with_priority(95)
+            .into_any_element(),
         )
     }
 }
@@ -1920,9 +1943,18 @@ mod tests {
 
     #[test]
     fn replace_only_after_a_distinct_upload_succeeds() {
-        assert_eq!(replacement_id(1, &json!({"ok": true, "body":{"id":"2"}})), Some(2));
-        assert_eq!(replacement_id(1, &json!({"ok": false, "body":{"id":"2"}})), None);
-        assert_eq!(replacement_id(1, &json!({"ok": true, "body":{"id":"1"}})), None);
+        assert_eq!(
+            replacement_id(1, &json!({"ok": true, "body":{"id":"2"}})),
+            Some(2)
+        );
+        assert_eq!(
+            replacement_id(1, &json!({"ok": false, "body":{"id":"2"}})),
+            None
+        );
+        assert_eq!(
+            replacement_id(1, &json!({"ok": true, "body":{"id":"1"}})),
+            None
+        );
         assert_eq!(replacement_id(1, &json!({"ok": true})), None);
     }
 

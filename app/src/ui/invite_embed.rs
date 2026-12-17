@@ -806,8 +806,10 @@ impl Root {
                 .and_then(|id| id.parse::<Id>().ok())
                 .or_else(|| body["profile"]["id"].as_u64())
         {
-            self.fetched
-                .insert(super::message_header::profile_key(gid), body["profile"].clone());
+            self.fetched.insert(
+                super::message_header::profile_key(gid),
+                body["profile"].clone(),
+            );
         }
         if let Some(profile) = invite_profile_from_body(&body) {
             let id = profile.id;
@@ -963,7 +965,12 @@ impl Root {
             if picture.is_none() {
                 self.images.want(key, icon_url.clone());
             }
-            known_games.push((game_id.as_str(), game.name.as_str(), icon_url.clone(), picture));
+            known_games.push((
+                game_id.as_str(),
+                game.name.as_str(),
+                icon_url.clone(),
+                picture,
+            ));
         }
         known_games.sort_by_key(|(id, _, _, _)| {
             std::cmp::Reverse(profile.activity.get(*id).map_or(0, |(_, score)| *score))
@@ -1610,7 +1617,8 @@ impl Root {
                         if this.pre_join_age_gate(nsfw_level, joined) {
                             // `qC` of module 963055: an age-restricted server warns before joining (module 656 `DO`); adults
                             // can continue into the guild cap check and `POST /invites/{code}`.
-                            let group = account_age_group(this.stores.account.age_verification_status);
+                            let group =
+                                account_age_group(this.stores.account.age_verification_status);
                             let context =
                                 this.card_accept_context(&code_owned, message_channel, message_id);
                             this.chat_extra.alert = Some(age_restricted_alert(
@@ -1832,11 +1840,8 @@ impl Root {
             .as_ref()
             .map(|p| p.boosts > 0 || p.tier > 0)
             .unwrap_or_else(|| known.premium());
-        let badge = super::tooltip::badge_image_for(
-            dc_state::Badge::from_features(features),
-            premium,
-            18,
-        );
+        let badge =
+            super::tooltip::badge_image_for(dc_state::Badge::from_features(features), premium, 18);
         let tag_chip = cached_profile
             .as_ref()
             .and_then(|p| {
@@ -2229,7 +2234,10 @@ mod tests {
             guild_banner_cdn_url(77, &discoverable, None, Some("bn_hash"), 1.0).as_deref(),
             Some("https://cdn.discordapp.com/banners/77/bn_hash.webp?size=512")
         );
-        assert_eq!(guild_banner_cdn_url(77, &discoverable, None, None, 1.0), None);
+        assert_eq!(
+            guild_banner_cdn_url(77, &discoverable, None, None, 1.0),
+            None
+        );
         // Non-discoverable stays radial gradient.
         let community = vec!["COMMUNITY".to_owned()];
         assert_eq!(

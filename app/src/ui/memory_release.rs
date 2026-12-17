@@ -332,10 +332,19 @@ pub(crate) fn window_effectively_visible(window: &Window) -> bool {
     if window.visibility() == WindowVisibility::Hidden {
         return false;
     }
+    #[cfg(windows)]
+    {
+        let raw = hwnd_of(window);
+        if raw != 0 {
+            let hwnd = windows::Win32::Foundation::HWND(raw as *mut _);
+            // SAFETY: read-only Win32 check on a valid window handle.
+            if unsafe { windows::Win32::UI::WindowsAndMessaging::IsIconic(hwnd) }.as_bool() {
+                return false;
+            }
+        }
+    }
     let main_id = MAIN_WINDOW_ID.get();
-    !(OCCLUDED.get()
-        && main_id != 0
-        && window.window_handle().window_id().as_u64() == main_id)
+    !(OCCLUDED.get() && main_id != 0 && window.window_handle().window_id().as_u64() == main_id)
 }
 
 #[cfg(windows)]
@@ -450,7 +459,8 @@ fn is_hwnd_occluded(mine: windows::Win32::Foundation::HWND) -> bool {
                 continue;
             }
             let class_len = GetClassNameW(cur, &mut class_buf) as usize;
-            if class_len > 0 && is_ignored_shell_class_utf16(&class_buf[..class_len.min(class_buf.len())])
+            if class_len > 0
+                && is_ignored_shell_class_utf16(&class_buf[..class_len.min(class_buf.len())])
             {
                 continue;
             }
@@ -760,12 +770,7 @@ pub(crate) fn watch_window(root: &Entity<Root>, window: &mut Window) {
                 root.release_memory(Hidden, cx);
                 root.game_mode_active()
             });
-            schedule_hidden_purge(
-                root.downgrade(),
-                hide,
-                hidden_purge_after(game_running),
-                cx,
-            );
+            schedule_hidden_purge(root.downgrade(), hide, hidden_purge_after(game_running), cx);
         })
         .detach();
 }
@@ -1050,9 +1055,18 @@ mod tests {
 
     #[test]
     fn restoring_from_hidden_requests_immediate_notify() {
-        assert!(should_notify_on_visibility(false, WindowVisibility::Visible));
-        assert!(!should_notify_on_visibility(false, WindowVisibility::Hidden));
-        assert!(!should_notify_on_visibility(true, WindowVisibility::Visible));
+        assert!(should_notify_on_visibility(
+            false,
+            WindowVisibility::Visible
+        ));
+        assert!(!should_notify_on_visibility(
+            false,
+            WindowVisibility::Hidden
+        ));
+        assert!(!should_notify_on_visibility(
+            true,
+            WindowVisibility::Visible
+        ));
         assert!(!should_notify_on_visibility(true, WindowVisibility::Hidden));
     }
 
@@ -1196,9 +1210,21 @@ mod tests {
         const LWA_ALPHA: u32 = 0x2;
 
         // Ordinary non-layered window is opaque.
-        assert!(is_window_strictly_opaque(0, TRANSPARENT, LAYERED, None, LWA_ALPHA));
+        assert!(is_window_strictly_opaque(
+            0,
+            TRANSPARENT,
+            LAYERED,
+            None,
+            LWA_ALPHA
+        ));
         // WS_EX_TRANSPARENT is always non-opaque (e.g. click-through overlays).
-        assert!(!is_window_strictly_opaque(TRANSPARENT, TRANSPARENT, LAYERED, None, LWA_ALPHA));
+        assert!(!is_window_strictly_opaque(
+            TRANSPARENT,
+            TRANSPARENT,
+            LAYERED,
+            None,
+            LWA_ALPHA
+        ));
         assert!(!is_window_strictly_opaque(
             TRANSPARENT | LAYERED,
             TRANSPARENT,
@@ -1243,7 +1269,13 @@ mod tests {
             LWA_ALPHA
         ));
         // UpdateLayeredWindow per-pixel alpha (`GetLayeredWindowAttributes` failed -> `None`) is non-opaque.
-        assert!(!is_window_strictly_opaque(LAYERED, TRANSPARENT, LAYERED, None, LWA_ALPHA));
+        assert!(!is_window_strictly_opaque(
+            LAYERED,
+            TRANSPARENT,
+            LAYERED,
+            None,
+            LWA_ALPHA
+        ));
 
         // Ignored Windows desktop shell classes.
         assert!(is_ignored_shell_class("Progman"));

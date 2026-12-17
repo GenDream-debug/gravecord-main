@@ -1,10 +1,12 @@
 //! Device-local overrides and opt-in shared decoration packs. Keep account data separate from plugin backups and Discord's profile JSON.
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use dc_state::{Id, collectibles::AvatarDecoration, display_name_styles::DisplayNameStyles};
+use dc_state::{
+    Id, Message, collectibles::AvatarDecoration, display_name_styles::DisplayNameStyles,
+};
 use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{Read as _, Write as _},
 };
 
@@ -261,12 +263,18 @@ fn deserialize_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Id, D::E
             .trim()
             .parse::<u64>()
             .map_err(|_| serde::de::Error::custom("invalid string user id")),
-        _ => Err(serde::de::Error::custom("expected string or integer user id")),
+        _ => Err(serde::de::Error::custom(
+            "expected string or integer user id",
+        )),
     }
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -279,6 +287,11 @@ pub(crate) struct SharedEntry {
     pub cosmetics: UserCosmetics,
     pub updated_at: u64,
     pub source_message_id: Option<Id>,
+    pub source_guild_id: Option<Id>,
+    pub source_channel_id: Option<Id>,
+    pub banner_source_channel_id: Option<Id>,
+    pub banner_source_message_id: Option<Id>,
+    pub muted: bool,
 }
 
 impl Default for SharedEntry {
@@ -290,7 +303,232 @@ impl Default for SharedEntry {
             cosmetics: UserCosmetics::default(),
             updated_at: 0,
             source_message_id: None,
+            source_guild_id: None,
+            source_channel_id: None,
+            banner_source_channel_id: None,
+            banner_source_message_id: None,
+            muted: false,
         }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct SyncChannelConfig {
+    #[serde(serialize_with = "serialize_id", deserialize_with = "deserialize_id")]
+    pub channel_id: Id,
+    pub pinned: bool,
+    pub last_seen_message_id: Option<Id>,
+    pub last_synced_ms: u64,
+    pub my_last_post_id: Option<Id>,
+    pub my_last_post_ms: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct SyncRegistry {
+    pub guilds: BTreeMap<Id, Vec<SyncChannelConfig>>,
+}
+
+impl SyncRegistry {
+    fn key(owner: Id) -> String {
+        format!("local_sync_channels:{owner}")
+    }
+
+    pub fn load(owner: Id) -> Self {
+        let Some(raw) = crate::storage::get(&Self::key(owner)) else {
+            return Self::default();
+        };
+        serde_json::from_value(raw).unwrap_or_default()
+    }
+
+    pub fn save(&self, owner: Id) {
+        if self.guilds.is_empty() {
+            crate::storage::remove(&Self::key(owner));
+        } else if let Ok(val) = serde_json::to_value(self) {
+            crate::storage::set(&Self::key(owner), val);
+        }
+    }
+
+    pub fn register(&mut self, guild_id: Id, channel_id: Id, pinned: bool) -> bool {
+        if guild_id == 0 || channel_id == 0 {
+            return false;
+        }
+        let list = self.guilds.entry(guild_id).or_default();
+        if let Some(existing) = list.iter_mut().find(|c| c.channel_id == channel_id) {
+            if pinned && !existing.pinned {
+                existing.pinned = true;
+                return true;
+            }
+            return false;
+        }
+        list.push(SyncChannelConfig {
+            channel_id,
+            pinned,
+            ..Default::default()
+        });
+        true
+    }
+
+    pub fn unregister(&mut self, guild_id: Id, channel_id: Id) -> bool {
+        let Some(list) = self.guilds.get_mut(&guild_id) else {
+            return false;
+        };
+        let before = list.len();
+        list.retain(|c| c.channel_id != channel_id);
+        let changed = list.len() != before;
+        if list.is_empty() {
+            self.guilds.remove(&guild_id);
+        }
+        changed
+    }
+
+    pub fn is_registered(&self, guild_id: Id, channel_id: Id) -> bool {
+        self.guilds
+            .get(&guild_id)
+            .is_some_and(|list| list.iter().any(|c| c.channel_id == channel_id))
+    }
+
+    pub fn guild_of_channel(&self, channel_id: Id) -> Option<Id> {
+        self.guilds.iter().find_map(|(&gid, list)| {
+            list.iter()
+                .any(|c| c.channel_id == channel_id)
+                .then_some(gid)
+        })
+    }
+
+    pub fn channels_for_guild(&self, guild_id: Id) -> &[SyncChannelConfig] {
+        self.guilds.get(&guild_id).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn all_channels(&self) -> Vec<(Id, SyncChannelConfig)> {
+        let mut out = Vec::new();
+        for (&gid, list) in &self.guilds {
+            for cfg in list {
+                out.push((gid, cfg.clone()));
+            }
+        }
+        out
+    }
+
+    pub fn record_watermark(
+        &mut self,
+        guild_id: Id,
+        channel_id: Id,
+        last_msg_id: Option<Id>,
+        now_ms: u64,
+    ) {
+        if let Some(list) = self.guilds.get_mut(&guild_id)
+            && let Some(cfg) = list.iter_mut().find(|c| c.channel_id == channel_id)
+        {
+            if let Some(msg_id) = last_msg_id {
+                cfg.last_seen_message_id = Some(
+                    cfg.last_seen_message_id
+                        .map_or(msg_id, |prev| prev.max(msg_id)),
+                );
+            }
+            cfg.last_synced_ms = now_ms;
+        }
+    }
+
+    pub fn record_my_post(&mut self, guild_id: Id, channel_id: Id, msg_id: Id, now_ms: u64) {
+        let list = self.guilds.entry(guild_id).or_default();
+        if let Some(cfg) = list.iter_mut().find(|c| c.channel_id == channel_id) {
+            if cfg.my_last_post_id.is_none_or(|prev| msg_id >= prev) {
+                cfg.my_last_post_id = Some(msg_id);
+                cfg.my_last_post_ms = now_ms;
+            }
+        } else {
+            list.push(SyncChannelConfig {
+                channel_id,
+                pinned: false,
+                last_seen_message_id: Some(msg_id),
+                last_synced_ms: now_ms,
+                my_last_post_id: Some(msg_id),
+                my_last_post_ms: now_ms,
+            });
+        }
+    }
+
+    pub fn clear_deleted_post(&mut self, channel_id: Id, msg_id: Id) -> bool {
+        let mut changed = false;
+        for list in self.guilds.values_mut() {
+            for cfg in list.iter_mut() {
+                if cfg.channel_id == channel_id && cfg.my_last_post_id == Some(msg_id) {
+                    cfg.my_last_post_id = None;
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct CosmeticPreset {
+    pub id: String,
+    pub name: String,
+    pub cosmetics: UserCosmetics,
+    pub updated_at: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct PersonalQolStore {
+    pub presets: Vec<CosmeticPreset>,
+    pub favorites: BTreeSet<String>,
+    pub recents: Vec<String>,
+    pub auto_publish_presets: bool,
+}
+
+impl PersonalQolStore {
+    fn key(owner: Id) -> String {
+        format!("local_qol:{owner}")
+    }
+
+    pub fn load(owner: Id) -> Self {
+        let Some(raw) = crate::storage::get(&Self::key(owner)) else {
+            return Self::default();
+        };
+        serde_json::from_value(raw).unwrap_or_default()
+    }
+
+    pub fn save(&self, owner: Id) {
+        if self.presets.is_empty()
+            && self.favorites.is_empty()
+            && self.recents.is_empty()
+            && !self.auto_publish_presets
+        {
+            crate::storage::remove(&Self::key(owner));
+        } else if let Ok(val) = serde_json::to_value(self) {
+            crate::storage::set(&Self::key(owner), val);
+        }
+    }
+
+    pub fn item_key(kind_id: i64, sku: Id) -> String {
+        format!("{kind_id}:{sku}")
+    }
+
+    pub fn is_favorite(&self, kind_id: i64, sku: Id) -> bool {
+        self.favorites.contains(&Self::item_key(kind_id, sku))
+    }
+
+    pub fn toggle_favorite(&mut self, kind_id: i64, sku: Id) -> bool {
+        let k = Self::item_key(kind_id, sku);
+        if !self.favorites.remove(&k) {
+            self.favorites.insert(k);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn push_recent(&mut self, kind_id: i64, sku: Id) {
+        let k = Self::item_key(kind_id, sku);
+        self.recents.retain(|x| x != &k);
+        self.recents.insert(0, k);
+        self.recents.truncate(16);
     }
 }
 
@@ -356,6 +594,40 @@ pub(crate) struct ShareItem {
     pub updated_at: u64,
     #[serde(default)]
     pub cosmetics: UserCosmetics,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub banner_from_attachment: bool,
+}
+
+/// Extracts the first image/GIF/WebP/APNG attachment URL from a Discord message carrying a decoration share.
+pub(crate) fn resolve_message_banner_attachment(message: &Message) -> Option<String> {
+    const MAX_BANNER_ATT_BYTES: u64 = 12 * 1024 * 1024;
+    for att in &message.attachments {
+        if att.size > MAX_BANNER_ATT_BYTES {
+            continue;
+        }
+        let ct_ok = att
+            .content_type
+            .as_deref()
+            .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("image/"));
+        let lower_name = att.filename.to_ascii_lowercase();
+        let ext_ok = lower_name.ends_with(".gif")
+            || lower_name.ends_with(".webp")
+            || lower_name.ends_with(".png")
+            || lower_name.ends_with(".jpg")
+            || lower_name.ends_with(".jpeg")
+            || lower_name.ends_with(".apng");
+        if ct_ok || ext_ok {
+            let url = if !att.url.is_empty() {
+                &att.url
+            } else {
+                &att.proxy_url
+            };
+            if is_safe_http_url(url) {
+                return Some(url.clone());
+            }
+        }
+    }
+    None
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -386,6 +658,7 @@ pub(crate) fn encode_share(items: &[ShareItem]) -> Result<String, &'static str> 
                 editable: item.editable,
                 updated_at: item.updated_at,
                 cosmetics,
+                banner_from_attachment: item.banner_from_attachment,
             }
         })
         .collect();
@@ -444,6 +717,7 @@ fn validate_payload(payload: SharePayload) -> Option<SharePayload> {
             editable: item.editable,
             updated_at: item.updated_at,
             cosmetics: item.cosmetics.sanitized_from_share(),
+            banner_from_attachment: item.banner_from_attachment,
         };
         by_user.insert(clean.user_id, clean);
     }
@@ -460,7 +734,8 @@ pub(crate) fn decode_share(input: &str) -> Option<SharePayload> {
     if let Some(token) = extract_share_token(input) {
         let encoded = &token[SHARE_PREFIX.len()..];
         let compressed = URL_SAFE_NO_PAD.decode(encoded).ok()?;
-        let mut decoder = DeflateDecoder::new(compressed.as_slice()).take(MAX_SHARE_JSON_LEN as u64 + 1);
+        let mut decoder =
+            DeflateDecoder::new(compressed.as_slice()).take(MAX_SHARE_JSON_LEN as u64 + 1);
         let mut json = Vec::new();
         decoder.read_to_end(&mut json).ok()?;
         if json.len() > MAX_SHARE_JSON_LEN {
@@ -525,10 +800,7 @@ mod tests {
             serde_json::from_str(r#"{"theme_colors":[1,2],"profile_frame_sku":30}"#).unwrap();
         assert_eq!(c.profile_effect_sku, None);
         assert_ne!(UserCosmetics::key(2), UserCosmetics::key(3));
-        assert_ne!(
-            SharedCosmeticsStore::key(2),
-            SharedCosmeticsStore::key(3)
-        );
+        assert_ne!(SharedCosmeticsStore::key(2), SharedCosmeticsStore::key(3));
         assert_eq!(
             serde_json::from_value::<UserCosmetics>(serde_json::to_value(&c).unwrap()).unwrap(),
             c
@@ -542,6 +814,7 @@ mod tests {
             label: Some("Alice".into()),
             editable: true,
             updated_at: 1_700_000_000,
+            banner_from_attachment: false,
             cosmetics: UserCosmetics {
                 avatar_decoration: Some(AvatarDecoration {
                     sku_id: 42,
@@ -613,7 +886,10 @@ mod tests {
         assert!(parse_message_share("hello world").is_none());
 
         // Oversized deflated JSON should be rejected by the decompression cap.
-        let huge = format!(r#"{{"v":1,"entries":[{{"user_id":"1","label":"{}","cosmetics":{{}}}}]}}"#, "a".repeat(MAX_SHARE_JSON_LEN + 1024));
+        let huge = format!(
+            r#"{{"v":1,"entries":[{{"user_id":"1","label":"{}","cosmetics":{{}}}}]}}"#,
+            "a".repeat(MAX_SHARE_JSON_LEN + 1024)
+        );
         let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
         encoder.write_all(huge.as_bytes()).unwrap();
         let compressed = encoder.finish().unwrap();
@@ -629,6 +905,7 @@ mod tests {
             editable: true,
             updated_at: 500,
             cosmetics: UserCosmetics::default(),
+            banner_from_attachment: false,
         };
         // Spoofed user_id (author 300 posting for user 200) must NOT auto-import.
         assert!(!should_auto_import(100, 300, 10, &item, None));
@@ -644,6 +921,7 @@ mod tests {
             cosmetics: UserCosmetics::default(),
             updated_at: 500,
             source_message_id: Some(10),
+            ..SharedEntry::default()
         };
         assert!(!should_auto_import(100, 200, 9, &item, Some(&existing)));
         assert!(!should_auto_import(100, 200, 10, &item, Some(&existing)));
@@ -674,6 +952,7 @@ mod tests {
             editable: false,
             updated_at: 1234,
             cosmetics: mine.clone(),
+            banner_from_attachment: false,
         };
         let code = encode_share(&[item]).unwrap();
         let msg = format!("Check my look: {code}");
@@ -719,5 +998,62 @@ mod tests {
         assert_eq!(legacy.entries.len(), 1);
         assert_eq!(legacy.entries[0].cosmetics.banner, None);
         assert_eq!(legacy.entries[0].cosmetics.profile_effect_sku, Some(9001));
+    }
+
+    #[test]
+    fn sync_registry_discovers_pins_watermarks_and_clears_deleted_posts() {
+        let mut reg = SyncRegistry::default();
+        assert!(reg.register(10, 100, false));
+        assert!(!reg.register(10, 100, false));
+        assert!(reg.register(10, 100, true));
+        assert!(reg.is_registered(10, 100));
+        assert_eq!(reg.guild_of_channel(100), Some(10));
+
+        reg.record_watermark(10, 100, Some(500), 1_700_000_000);
+        reg.record_watermark(10, 100, Some(400), 1_700_000_010);
+        assert_eq!(
+            reg.channels_for_guild(10)[0].last_seen_message_id,
+            Some(500)
+        );
+
+        reg.record_my_post(10, 100, 999, 1_700_000_020);
+        assert_eq!(reg.channels_for_guild(10)[0].my_last_post_id, Some(999));
+        assert!(reg.clear_deleted_post(100, 999));
+        assert_eq!(reg.channels_for_guild(10)[0].my_last_post_id, None);
+        assert!(reg.unregister(10, 100));
+        assert!(!reg.is_registered(10, 100));
+    }
+
+    #[test]
+    fn attachment_banner_extraction_and_qol_store_work() {
+        let msg = Message::from_value(&serde_json::json!({
+            "id": "10",
+            "channel_id": "20",
+            "author": {"id": "30", "username": "alice"},
+            "content": "look",
+            "timestamp": "2026-01-01T00:00:00.000000+00:00",
+            "attachments": [{
+                "id": "1",
+                "filename": "banner.gif",
+                "size": 1200000,
+                "url": "https://cdn.discordapp.com/attachments/1/2/banner.gif",
+                "proxy_url": "",
+                "content_type": "image/gif"
+            }]
+        }))
+        .unwrap();
+        assert_eq!(
+            resolve_message_banner_attachment(&msg).as_deref(),
+            Some("https://cdn.discordapp.com/attachments/1/2/banner.gif")
+        );
+
+        let mut qol = PersonalQolStore::default();
+        assert!(qol.toggle_favorite(0, 42));
+        assert!(qol.is_favorite(0, 42));
+        assert!(!qol.toggle_favorite(0, 42));
+        qol.push_recent(2, 100);
+        qol.push_recent(2, 200);
+        qol.push_recent(2, 100);
+        assert_eq!(qol.recents, vec!["2:100", "2:200"]);
     }
 }

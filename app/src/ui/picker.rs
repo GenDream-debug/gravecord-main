@@ -3295,7 +3295,7 @@ mod toggle_tests {
                 "sprite:1".to_owned(), // already loaded
                 "sprite:0".to_owned(), // duplicate in same batch
                 "dsprite:2".to_owned(),
-                "emoji:😀".to_owned(), // non-cell key ignored
+                "emoji:😀".to_owned(),  // non-cell key ignored
                 "custom:42".to_owned(), // non-cell key ignored
             ],
             |k| loaded.contains(k),
@@ -3345,17 +3345,57 @@ mod toggle_tests {
         assert_eq!(super::visible_row_range(&[], 0, 0., 340.), 0..0);
         let rows = vec![
             super::Row::Heading(0), // 32
-            super::Row::Cells { section: 0, start: 0, last: false }, // 48
-            super::Row::Cells { section: 0, start: 9, last: true },  // 60
+            super::Row::Cells {
+                section: 0,
+                start: 0,
+                last: false,
+            }, // 48
+            super::Row::Cells {
+                section: 0,
+                start: 9,
+                last: true,
+            }, // 60
             super::Row::Heading(1), // 32
-            super::Row::Cells { section: 1, start: 0, last: false }, // 48
-            super::Row::Cells { section: 1, start: 9, last: false }, // 48
-            super::Row::Cells { section: 1, start: 18, last: false }, // 48
-            super::Row::Cells { section: 1, start: 27, last: false }, // 48
-            super::Row::Cells { section: 1, start: 36, last: false }, // 48
-            super::Row::Cells { section: 1, start: 45, last: false }, // 48
-            super::Row::Cells { section: 1, start: 54, last: false }, // 48
-            super::Row::Cells { section: 1, start: 63, last: true },  // 60
+            super::Row::Cells {
+                section: 1,
+                start: 0,
+                last: false,
+            }, // 48
+            super::Row::Cells {
+                section: 1,
+                start: 9,
+                last: false,
+            }, // 48
+            super::Row::Cells {
+                section: 1,
+                start: 18,
+                last: false,
+            }, // 48
+            super::Row::Cells {
+                section: 1,
+                start: 27,
+                last: false,
+            }, // 48
+            super::Row::Cells {
+                section: 1,
+                start: 36,
+                last: false,
+            }, // 48
+            super::Row::Cells {
+                section: 1,
+                start: 45,
+                last: false,
+            }, // 48
+            super::Row::Cells {
+                section: 1,
+                start: 54,
+                last: false,
+            }, // 48
+            super::Row::Cells {
+                section: 1,
+                start: 63,
+                last: true,
+            }, // 60
         ];
         // Viewport 150px at top covers rows 0..4 (32+48+60+32 = 172 >= 150), plus 2 lookahead -> 0..6.
         assert_eq!(super::visible_row_range(&rows, 0, 0., 150.), 0..6);

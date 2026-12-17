@@ -37,7 +37,10 @@ pub(crate) fn top_boxes(bytes: &[u8], base: usize, total: Option<usize>) -> Vec<
     while let Some(header) = bytes.get(at..at.saturating_add(8)) {
         let size32 = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
         let kind = [header[4], header[5], header[6], header[7]];
-        if !kind.iter().all(|byte| byte.is_ascii_graphic() || *byte == b' ') {
+        if !kind
+            .iter()
+            .all(|byte| byte.is_ascii_graphic() || *byte == b' ')
+        {
             break;
         }
         let len = match size32 {
@@ -95,7 +98,12 @@ pub(crate) fn moov_place(head: &[u8], total: Option<usize>) -> MoovPlace {
     let mut end = 0usize;
     for top in top_boxes(head, 0, total) {
         match (&top.kind, top.len) {
-            (b"moov", Some(len)) => return MoovPlace::At { offset: top.offset, len },
+            (b"moov", Some(len)) => {
+                return MoovPlace::At {
+                    offset: top.offset,
+                    len,
+                };
+            }
             (b"moov", None) => {
                 return match total {
                     Some(total) => MoovPlace::At {
@@ -249,8 +257,9 @@ impl State {
                 {
                     for top in top_boxes(from_tail, from, self.total) {
                         if &top.kind == b"moov"
-                            && let Some(len) =
-                                top.len.or_else(|| self.total.map(|total| total - top.offset))
+                            && let Some(len) = top
+                                .len
+                                .or_else(|| self.total.map(|total| total - top.offset))
                             && self.has(top.offset, len)
                         {
                             let header = self.header(top.offset, len, true)?;
@@ -344,11 +353,17 @@ impl Source {
 
     /// Why the download failed, if it did.
     pub(crate) fn failure(&self) -> Option<String> {
-        self.state.lock().ok().and_then(|state| state.failed.clone())
+        self.state
+            .lock()
+            .ok()
+            .and_then(|state| state.failed.clone())
     }
 
     /// The whole file, waiting for the rest of it to arrive.
-    pub(crate) fn whole_when_in(&self, cancel: &dyn Fn() -> bool) -> Result<Arc<Vec<u8>>, ReadError> {
+    pub(crate) fn whole_when_in(
+        &self,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Arc<Vec<u8>>, ReadError> {
         self.wait_for(cancel, |state| {
             state.complete.then(|| Ok(Arc::clone(&state.front)))
         })
@@ -407,9 +422,9 @@ impl Source {
                 let bytes = state.slice(offset, len)?;
                 return read.take().map(|read| Ok(read(bytes)));
             }
-            state.past_end(offset.saturating_add(len).saturating_sub(1)).then(|| {
-                Err(ReadError::Failed("sample outside file".to_owned()))
-            })
+            state
+                .past_end(offset.saturating_add(len).saturating_sub(1))
+                .then(|| Err(ReadError::Failed("sample outside file".to_owned())))
         })
     }
 
@@ -520,7 +535,8 @@ impl Source {
         let Ok(mut state) = self.state.lock() else {
             return false;
         };
-        let usable = head.partial && head.start as usize == from && !state.closed && !state.complete;
+        let usable =
+            head.partial && head.start as usize == from && !state.closed && !state.complete;
         if !usable {
             state.tail = None;
         }
@@ -855,10 +871,7 @@ mod tests {
         assert_eq!(tail, Some((start, bytes.len() - 1)));
         let never = || false;
         // The index is not there yet; a cancelled wait says so.
-        assert_eq!(
-            source.index(&|| true).err(),
-            Some(ReadError::Cancelled)
-        );
+        assert_eq!(source.index(&|| true).err(), Some(ReadError::Cancelled));
         let tail_head = dc_http::download::Head {
             start: start as u64,
             ..head.clone()
@@ -991,7 +1004,12 @@ mod tests {
             &AV1_AAC[top.offset..top.offset + top.len.unwrap()]
         };
         let (ftyp, mut moov, mdat) = (part(b"ftyp"), part(b"moov").to_vec(), part(b"mdat"));
-        let old_payload = boxes.iter().find(|top| &top.kind == b"mdat").unwrap().offset + 8;
+        let old_payload = boxes
+            .iter()
+            .find(|top| &top.kind == b"mdat")
+            .unwrap()
+            .offset
+            + 8;
         let new_payload = ftyp.len() + 8 + pad;
         let mut at = 0;
         while let Some(found) = moov[at..].windows(4).position(|window| window == b"stco") {

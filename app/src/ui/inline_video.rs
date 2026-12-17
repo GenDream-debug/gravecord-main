@@ -537,11 +537,10 @@ impl Root {
             super::plugin_hooks::always_animate_enabled()
                 && !super::voice_video::is_fake_unfocused(),
         );
-        let work = self.inline_videos.borrow_mut().prepare_with_reused(
-            focused,
-            autoplay,
-            &reused,
-        );
+        let work = self
+            .inline_videos
+            .borrow_mut()
+            .prepare_with_reused(focused, autoplay, &reused);
         for image in work.retired {
             cx.drop_image(image, Some(window));
         }

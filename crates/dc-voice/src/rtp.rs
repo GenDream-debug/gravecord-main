@@ -229,12 +229,13 @@ pub(crate) fn sender_report(
     let mut header = [0x80, 200, 0, 6, 0, 0, 0, 0];
     header[4..8].copy_from_slice(&ssrc.to_be_bytes());
     let mut body = [0u8; 20];
-    for (dst, word) in body
-        .as_chunks_mut::<4>()
-        .0
-        .iter_mut()
-        .zip([ntp_sec, ntp_frac, rtp_timestamp, packets, octets])
-    {
+    for (dst, word) in body.as_chunks_mut::<4>().0.iter_mut().zip([
+        ntp_sec,
+        ntp_frac,
+        rtp_timestamp,
+        packets,
+        octets,
+    ]) {
         dst.copy_from_slice(&word.to_be_bytes());
     }
     (header, body)

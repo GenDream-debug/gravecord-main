@@ -148,7 +148,11 @@ impl Root {
     /// Called each frame from `Root::render`: drives remote CSS/font/wallpaper fetches,
     /// registers newly downloaded `@font-face` fonts into GPUI, and hot-reloads local `.theme.css`
     /// files when the Themes page is open.
-    pub(in crate::ui) fn themes_sync_runtime(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn themes_sync_runtime(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Hot-reload local `.theme.css` files every 1.5s while the Themes settings page is open.
         let on_themes_page = self
             .settings
@@ -199,7 +203,8 @@ impl Root {
             let Some(family) = maybe_family else {
                 continue;
             };
-            let already_reg = UI_STATE.with(|s| s.borrow().fallback_fonts_registered.contains(&family));
+            let already_reg =
+                UI_STATE.with(|s| s.borrow().fallback_fonts_registered.contains(&family));
             if already_reg {
                 continue;
             }
@@ -265,7 +270,11 @@ impl Root {
                     }
                 },
                 Err(_) => {
-                    self.put_app_toast("Downloaded theme is not valid UTF-8 CSS.".to_owned(), false, cx);
+                    self.put_app_toast(
+                        "Downloaded theme is not valid UTF-8 CSS.".to_owned(),
+                        false,
+                        cx,
+                    );
                 }
             }
             cx.notify();
@@ -338,43 +347,44 @@ impl Root {
             )
             .child(master);
 
-        let tab_bar = div()
-            .flex()
-            .flex_wrap()
-            .gap(px(8.))
-            .children(ThemesTab::ALL.iter().copied().map(|tab| {
-                let selected = tab == active_tab;
-                div()
-                    .id(SharedString::from(format!("themes-tab-{tab:?}")))
-                    .px(px(12.))
-                    .py(px(7.))
-                    .rounded(px(8.))
-                    .cursor_pointer()
-                    .bg(if selected {
-                        color("--background-brand")
-                    } else {
-                        color("--background-mod-subtle")
-                    })
-                    .text_size(px(14.))
-                    .line_height(px(18.))
-                    .font_weight(FontWeight(500.))
-                    .text_color(if selected {
-                        color("--white")
-                    } else {
-                        color("--interactive-text-default")
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        UI_STATE.with(|s| s.borrow_mut().tab = tab);
-                        if tab == ThemesTab::Store && themes::mark_store_loading() {
-                            let _ = this.requests.send(Request::PluginFetchBytes {
-                                key: STORE_FETCH_KEY.to_owned(),
-                                url: themes::BETTERDISCORD_STORE_URL.to_owned(),
-                            });
-                        }
-                        cx.notify();
-                    }))
-                    .child(tab.label())
-            }));
+        let tab_bar =
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(8.))
+                .children(ThemesTab::ALL.iter().copied().map(|tab| {
+                    let selected = tab == active_tab;
+                    div()
+                        .id(SharedString::from(format!("themes-tab-{tab:?}")))
+                        .px(px(12.))
+                        .py(px(7.))
+                        .rounded(px(8.))
+                        .cursor_pointer()
+                        .bg(if selected {
+                            color("--background-brand")
+                        } else {
+                            color("--background-mod-subtle")
+                        })
+                        .text_size(px(14.))
+                        .line_height(px(18.))
+                        .font_weight(FontWeight(500.))
+                        .text_color(if selected {
+                            color("--white")
+                        } else {
+                            color("--interactive-text-default")
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            UI_STATE.with(|s| s.borrow_mut().tab = tab);
+                            if tab == ThemesTab::Store && themes::mark_store_loading() {
+                                let _ = this.requests.send(Request::PluginFetchBytes {
+                                    key: STORE_FETCH_KEY.to_owned(),
+                                    url: themes::BETTERDISCORD_STORE_URL.to_owned(),
+                                });
+                            }
+                            cx.notify();
+                        }))
+                        .child(tab.label())
+                }));
 
         let mut out = vec![
             heading("Themes"),
@@ -416,26 +426,38 @@ impl Root {
             .items_center()
             .gap(px(8.))
             .child(
-                small_btn("themes-open-folder", "Open Themes Folder", ButtonKind::Primary)
-                    .on_click(cx.listener(|_, _, _, _| {
-                        open_themes_folder();
-                    })),
+                small_btn(
+                    "themes-open-folder",
+                    "Open Themes Folder",
+                    ButtonKind::Primary,
+                )
+                .on_click(cx.listener(|_, _, _, _| {
+                    open_themes_folder();
+                })),
             )
             .child(
-                small_btn("themes-reload-local", "Reload Themes", ButtonKind::Secondary)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        themes::check_hot_reload();
-                        this.show_success_toast("Reloaded local themes".to_owned(), cx);
-                        cx.notify();
-                    })),
+                small_btn(
+                    "themes-reload-local",
+                    "Reload Themes",
+                    ButtonKind::Secondary,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    themes::check_hot_reload();
+                    this.show_success_toast("Reloaded local themes".to_owned(), cx);
+                    cx.notify();
+                })),
             )
             .child(
-                small_btn("themes-refresh-cache", "Refresh Imports", ButtonKind::Secondary)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        themes::refresh_remote_cache();
-                        this.show_success_toast("Refreshing remote @import cache...".to_owned(), cx);
-                        cx.notify();
-                    })),
+                small_btn(
+                    "themes-refresh-cache",
+                    "Refresh Imports",
+                    ButtonKind::Secondary,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    themes::refresh_remote_cache();
+                    this.show_success_toast("Refreshing remote @import cache...".to_owned(), cx);
+                    cx.notify();
+                })),
             );
 
         let mut out = vec![
@@ -559,20 +581,26 @@ impl Root {
                                 "Delete",
                                 ButtonKind::Secondary,
                             )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                match themes::delete_local_theme(&fname_del) {
-                                    Ok(()) => {
-                                        this.show_success_toast(
-                                            format!("Deleted {fname_del}"),
-                                            cx,
-                                        );
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    match themes::delete_local_theme(&fname_del) {
+                                        Ok(()) => {
+                                            this.show_success_toast(
+                                                format!("Deleted {fname_del}"),
+                                                cx,
+                                            );
+                                        }
+                                        Err(err) => {
+                                            this.put_app_toast(
+                                                format!("Delete failed: {err}"),
+                                                false,
+                                                cx,
+                                            );
+                                        }
                                     }
-                                    Err(err) => {
-                                        this.put_app_toast(format!("Delete failed: {err}"), false, cx);
-                                    }
-                                }
-                                cx.notify();
-                            })),
+                                    cx.notify();
+                                },
+                            )),
                         )
                         .child(toggle),
                 );
@@ -592,7 +620,9 @@ impl Root {
                 let mut e = Editor::new(editor_style(), cx);
                 e.set_single_line(true);
                 e.set_spellcheck(false);
-                e.set_placeholder("Search themes (Catppuccin, Midnight, ClearVision, Nord...)".to_owned());
+                e.set_placeholder(
+                    "Search themes (Catppuccin, Midnight, ClearVision, Nord...)".to_owned(),
+                );
                 e
             });
             cx.subscribe(&ed, |_, _, event: &EditorEvent, cx| {
@@ -645,7 +675,11 @@ impl Root {
             .child(
                 small_btn(
                     "themes-store-refresh",
-                    if loading { "Loading..." } else { "Load BetterDiscord Store" },
+                    if loading {
+                        "Loading..."
+                    } else {
+                        "Load BetterDiscord Store"
+                    },
                     ButtonKind::Secondary,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -674,7 +708,9 @@ impl Root {
                     .bg(color("--background-feedback-mod-warning"))
                     .text_size(px(13.))
                     .text_color(color("--text-default"))
-                    .child(format!("BetterDiscord API notice: {err} (Curated catalog is still ready below.)"))
+                    .child(format!(
+                        "BetterDiscord API notice: {err} (Curated catalog is still ready below.)"
+                    ))
                     .into_any_element(),
             );
         }
@@ -764,7 +800,8 @@ impl Root {
                         btn_kind,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        let already = UI_STATE.with(|s| !s.borrow_mut().installing_ids.insert(slug.clone()));
+                        let already =
+                            UI_STATE.with(|s| !s.borrow_mut().installing_ids.insert(slug.clone()));
                         if already {
                             return;
                         }
@@ -813,21 +850,29 @@ impl Root {
             .flex()
             .gap(px(8.))
             .child(
-                small_btn("themes-online-apply", "Apply Online Themes", ButtonKind::Primary)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let text = ed_apply.read(cx).text().to_owned();
-                        themes::set_online_urls_text(&text);
-                        this.show_success_toast("Saved online theme links".to_owned(), cx);
-                        cx.notify();
-                    })),
+                small_btn(
+                    "themes-online-apply",
+                    "Apply Online Themes",
+                    ButtonKind::Primary,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let text = ed_apply.read(cx).text().to_owned();
+                    themes::set_online_urls_text(&text);
+                    this.show_success_toast("Saved online theme links".to_owned(), cx);
+                    cx.notify();
+                })),
             )
             .child(
-                small_btn("themes-online-refresh", "Refresh Cache", ButtonKind::Secondary)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        themes::refresh_remote_cache();
-                        this.show_success_toast("Re-downloading online themes...".to_owned(), cx);
-                        cx.notify();
-                    })),
+                small_btn(
+                    "themes-online-refresh",
+                    "Refresh Cache",
+                    ButtonKind::Secondary,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    themes::refresh_remote_cache();
+                    this.show_success_toast("Re-downloading online themes...".to_owned(), cx);
+                    cx.notify();
+                })),
             )
             .child(
                 small_btn("themes-online-clear", "Clear All", ButtonKind::Secondary).on_click(
@@ -918,17 +963,18 @@ impl Root {
             )
             .child(toggle);
 
-        let actions = div()
-            .flex()
-            .gap(px(8.))
-            .child(
-                small_btn("themes-quickcss-clear", "Clear QuickCSS", ButtonKind::Secondary)
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        ed_clear.update(cx, |e, _| e.set_text(""));
-                        themes::set_quick_css(String::new());
-                        cx.notify();
-                    })),
-            );
+        let actions = div().flex().gap(px(8.)).child(
+            small_btn(
+                "themes-quickcss-clear",
+                "Clear QuickCSS",
+                ButtonKind::Secondary,
+            )
+            .on_click(cx.listener(move |_, _, _, cx| {
+                ed_clear.update(cx, |e, _| e.set_text(""));
+                themes::set_quick_css(String::new());
+                cx.notify();
+            })),
+        );
 
         vec![
             header_row.into_any_element(),
@@ -951,8 +997,10 @@ impl Root {
         base_theme: dc_tokens::Theme,
         diag: &dc_themes::ThemeDiagnostics,
     ) -> AnyElement {
-        let ui_font = themes::active_ui_font(base_theme).unwrap_or_else(|| "Default (gg sans)".to_owned());
-        let code_font = themes::active_code_font(base_theme).unwrap_or_else(|| "Default (gg mono)".to_owned());
+        let ui_font =
+            themes::active_ui_font(base_theme).unwrap_or_else(|| "Default (gg sans)".to_owned());
+        let code_font =
+            themes::active_code_font(base_theme).unwrap_or_else(|| "Default (gg mono)".to_owned());
         let bg_label = match themes::active_background(base_theme) {
             Some(bg) if bg.image_url.is_some() => {
                 if bg.blur_px > 0.5 {

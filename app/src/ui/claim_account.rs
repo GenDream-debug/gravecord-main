@@ -898,7 +898,10 @@ mod tests {
             "status": 200,
             "body": {"id": "123", "email": "a@b.co"}
         });
-        assert_eq!(resolve_claim_account_response(&ok), Ok(Some("a@b.co".into())));
+        assert_eq!(
+            resolve_claim_account_response(&ok),
+            Ok(Some("a@b.co".into()))
+        );
 
         let field_err = json!({
             "ok": false,

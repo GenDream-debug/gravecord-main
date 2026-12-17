@@ -259,7 +259,11 @@ pub(in crate::ui) fn picked(
 
 /// A tag's remove (`eh` of 873200), refused by `handleSelectionChange` when it would leave a required field empty.
 pub(in crate::ui) fn removed(selected: &[Id], option: Id, required: bool) -> Option<Vec<Id>> {
-    let next: Vec<Id> = selected.iter().copied().filter(|id| *id != option).collect();
+    let next: Vec<Id> = selected
+        .iter()
+        .copied()
+        .filter(|id| *id != option)
+        .collect();
     if required && next.is_empty() {
         return None;
     }
@@ -753,18 +757,20 @@ impl Root {
             .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                 this.combobox_key(&key_model, event, cx);
             }))
-            .on_mouse_down_out(cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                let anchors = anchors.borrow();
-                let inside = [&field_out, &list_out].into_iter().any(|key| {
-                    anchors
-                        .get(key)
-                        .is_some_and(|bounds| bounds.contains(&event.position))
-                });
-                drop(anchors);
-                if !inside {
-                    this.combobox_blur(&out_key, cx);
-                }
-            }))
+            .on_mouse_down_out(
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                    let anchors = anchors.borrow();
+                    let inside = [&field_out, &list_out].into_iter().any(|key| {
+                        anchors
+                            .get(key)
+                            .is_some_and(|bounds| bounds.contains(&event.position))
+                    });
+                    drop(anchors);
+                    if !inside {
+                        this.combobox_blur(&out_key, cx);
+                    }
+                }),
+            )
             // `comboBoxInputScroller_vWC4bk`: a press anywhere on it opens the list and focuses the input.
             .child(
                 div()
@@ -1100,8 +1106,17 @@ mod tests {
     fn the_keys_follow_873200() {
         let mut nav = Nav::default();
         // Down on a closed list only opens it; then it walks down without wrapping.
-        assert_eq!(navigate(&mut nav, Key::Down, 3, false, true, false), Outcome::Moved);
-        assert_eq!(nav, Nav { open: true, active: None });
+        assert_eq!(
+            navigate(&mut nav, Key::Down, 3, false, true, false),
+            Outcome::Moved
+        );
+        assert_eq!(
+            nav,
+            Nav {
+                open: true,
+                active: None
+            }
+        );
         navigate(&mut nav, Key::Down, 3, false, true, false);
         assert_eq!(nav.active, Some(0));
         navigate(&mut nav, Key::PageDown, 3, false, true, false);
@@ -1114,28 +1129,58 @@ mod tests {
         assert_eq!(nav.active, Some(2));
         navigate(&mut nav, Key::Home, 3, false, true, false);
         assert_eq!(nav.active, Some(0));
-        assert_eq!(navigate(&mut nav, Key::Enter, 3, false, true, false), Outcome::Pick(0));
+        assert_eq!(
+            navigate(&mut nav, Key::Enter, 3, false, true, false),
+            Outcome::Pick(0)
+        );
         // Alt+Down opens without moving.
-        let mut nav = Nav { open: true, active: Some(1) };
+        let mut nav = Nav {
+            open: true,
+            active: Some(1),
+        };
         navigate(&mut nav, Key::Down, 3, true, true, false);
         assert_eq!(nav.active, Some(1));
         // Up opens a closed list and starts at the top.
         let mut nav = Nav::default();
         navigate(&mut nav, Key::Up, 3, false, true, false);
-        assert_eq!(nav, Nav { open: true, active: Some(0) });
+        assert_eq!(
+            nav,
+            Nav {
+                open: true,
+                active: Some(0)
+            }
+        );
         // Enter on a closed list opens it; with nothing to show, arrows do nothing.
         let mut nav = Nav::default();
-        assert_eq!(navigate(&mut nav, Key::Down, 0, false, true, false), Outcome::Pass);
+        assert_eq!(
+            navigate(&mut nav, Key::Down, 0, false, true, false),
+            Outcome::Pass
+        );
         assert!(!nav.open);
         navigate(&mut nav, Key::Enter, 2, false, true, false);
         assert!(nav.open);
-        assert_eq!(navigate(&mut nav, Key::Enter, 2, false, true, false), Outcome::Moved);
+        assert_eq!(
+            navigate(&mut nav, Key::Enter, 2, false, true, false),
+            Outcome::Moved
+        );
         // Backspace in an empty input goes to the last tag; Escape closes an open list, then passes.
-        assert_eq!(navigate(&mut nav, Key::Backspace, 2, false, true, true), Outcome::LastTag);
-        assert_eq!(navigate(&mut nav, Key::Backspace, 2, false, false, true), Outcome::Pass);
-        assert_eq!(navigate(&mut nav, Key::Escape, 2, false, true, true), Outcome::Moved);
+        assert_eq!(
+            navigate(&mut nav, Key::Backspace, 2, false, true, true),
+            Outcome::LastTag
+        );
+        assert_eq!(
+            navigate(&mut nav, Key::Backspace, 2, false, false, true),
+            Outcome::Pass
+        );
+        assert_eq!(
+            navigate(&mut nav, Key::Escape, 2, false, true, true),
+            Outcome::Moved
+        );
         assert!(!nav.open);
-        assert_eq!(navigate(&mut nav, Key::Escape, 2, false, true, true), Outcome::Pass);
+        assert_eq!(
+            navigate(&mut nav, Key::Escape, 2, false, true, true),
+            Outcome::Pass
+        );
     }
 
     #[test]

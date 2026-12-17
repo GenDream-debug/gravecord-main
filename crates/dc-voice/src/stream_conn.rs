@@ -276,9 +276,7 @@ impl Capture {
     }
     fn take_codec_failure(&self) -> Option<VideoCodec> {
         match self {
-            Self::Screen(worker) => worker
-                .take_codec_failure()
-                .and_then(VideoCodec::from_media),
+            Self::Screen(worker) => worker.take_codec_failure().and_then(VideoCodec::from_media),
             Self::Synthetic(..) => None,
             #[cfg(feature = "sim")]
             Self::Sim(_) => None,

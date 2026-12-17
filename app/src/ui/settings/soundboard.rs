@@ -238,55 +238,55 @@ impl Root {
                             .flex()
                             .flex_col()
                             .children(filtered.into_iter().map(|(idx, gid, name)| {
-                        let is_selected = idx == chosen_index;
-                        div()
-                            .id(("entrance-sounds-server-row", idx))
-                            .flex_none()
-                            .h(px(44.))
-                            .px(px(12.))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.))
-                            .cursor_pointer()
-                            .when(is_selected, |row| row.bg(color("--background-mod-subtle")))
-                            .hover(|s| s.bg(color("--interactive-background-hover")))
-                            .child(
+                                let is_selected = idx == chosen_index;
                                 div()
-                                    .flex_1()
-                                    .min_w(px(0.))
+                                    .id(("entrance-sounds-server-row", idx))
+                                    .flex_none()
+                                    .h(px(44.))
+                                    .px(px(12.))
                                     .flex()
                                     .items_center()
-                                    .gap(px(10.))
-                                    .child(guild_badge(gid, &name))
+                                    .justify_between()
+                                    .gap(px(8.))
+                                    .cursor_pointer()
+                                    .when(is_selected, |row| {
+                                        row.bg(color("--background-mod-subtle"))
+                                    })
+                                    .hover(|s| s.bg(color("--interactive-background-hover")))
                                     .child(
                                         div()
-                                            .truncate()
-                                            .text_size(px(14.))
-                                            .line_height(px(20.))
-                                            .font_weight(FontWeight(if is_selected {
-                                                600.
-                                            } else {
-                                                500.
-                                            }))
-                                            .text_color(color("--text-strong"))
-                                            .child(name),
-                                    ),
-                            )
-                            .when(is_selected, |row| {
-                                row.child(icon("circle_check", 18., "--background-brand"))
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.setting_choices
-                                    .insert(ENTRANCE_SOUNDS, Choice::Index(idx));
-                                this.setting_choices.insert(OPEN, Choice::On(false));
-                                cx.notify();
-                            }))
-                    })),
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(10.))
+                                            .child(guild_badge(gid, &name))
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .text_size(px(14.))
+                                                    .line_height(px(20.))
+                                                    .font_weight(FontWeight(if is_selected {
+                                                        600.
+                                                    } else {
+                                                        500.
+                                                    }))
+                                                    .text_color(color("--text-strong"))
+                                                    .child(name),
+                                            ),
+                                    )
+                                    .when(is_selected, |row| {
+                                        row.child(icon("circle_check", 18., "--background-brand"))
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.setting_choices
+                                            .insert(ENTRANCE_SOUNDS, Choice::Index(idx));
+                                        this.setting_choices.insert(OPEN, Choice::On(false));
+                                        cx.notify();
+                                    }))
+                            })),
                     )
-                    .when(scrollable, |box_| {
-                        box_.child(super::auto_scrollbar(scroll))
-                    })
+                    .when(scrollable, |box_| box_.child(super::auto_scrollbar(scroll)))
                     .into_any_element()
             };
 

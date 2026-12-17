@@ -671,7 +671,10 @@ mod tests {
                 message: Some(99)
             }
         );
-        assert!(matches!(link("discord:///invite-proxy/bad"), Route::Other(_)));
+        assert!(matches!(
+            link("discord:///invite-proxy/bad"),
+            Route::Other(_)
+        ));
     }
 
     #[test]

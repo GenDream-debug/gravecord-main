@@ -238,11 +238,7 @@ impl Root {
                 if img.is_none() || (animated_known && animate && !has_animated) {
                     self.images.want(
                         key.clone(),
-                        super::media_image::custom_reaction_emoji_url(
-                            *id,
-                            animated_known,
-                            animate,
-                        ),
+                        super::media_image::custom_reaction_emoji_url(*id, animated_known, animate),
                     );
                 }
                 (key, img)

@@ -935,7 +935,8 @@ fn packetize_av1(
             if obu.extension.is_some() {
                 header |= 0x04;
             }
-            let mut elem = Vec::with_capacity(1 + usize::from(obu.extension.is_some()) + obu.payload.len());
+            let mut elem =
+                Vec::with_capacity(1 + usize::from(obu.extension.is_some()) + obu.payload.len());
             elem.push(header);
             if let Some(ext) = obu.extension {
                 elem.push(ext);
@@ -1150,7 +1151,12 @@ mod tests {
         assert!(!history.request(&[42], start));
         assert!(
             history
-                .repair(11, crate::rtp::H264_RTX_PAYLOAD_TYPE, &mut repair_sequence, start)
+                .repair(
+                    11,
+                    crate::rtp::H264_RTX_PAYLOAD_TYPE,
+                    &mut repair_sequence,
+                    start
+                )
                 .is_some()
         );
 
@@ -1171,7 +1177,12 @@ mod tests {
         assert!(!history.request(&[42], at_rtt));
         assert!(
             history
-                .repair(11, crate::rtp::H264_RTX_PAYLOAD_TYPE, &mut repair_sequence, at_rtt)
+                .repair(
+                    11,
+                    crate::rtp::H264_RTX_PAYLOAD_TYPE,
+                    &mut repair_sequence,
+                    at_rtt
+                )
                 .is_none(),
             "cooldown is base + rtt so a retry at rtt alone is still suppressed"
         );

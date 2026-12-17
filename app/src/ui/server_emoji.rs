@@ -552,10 +552,17 @@ impl Root {
         let edit = id.clone();
         let animated = emoji["animated"] == true;
         let original = id.parse::<Id>().ok().filter(|_| {
-            let Some(me) = self.stores.me() else { return false };
-            let Some(server) = self.stores.guild(guild) else { return false };
-            use dc_state::permissions::{can_in_guild, CREATE_GUILD_EXPRESSIONS, MANAGE_GUILD_EXPRESSIONS};
-            emoji["managed"] != true && emoji["available"] != false
+            let Some(me) = self.stores.me() else {
+                return false;
+            };
+            let Some(server) = self.stores.guild(guild) else {
+                return false;
+            };
+            use dc_state::permissions::{
+                CREATE_GUILD_EXPRESSIONS, MANAGE_GUILD_EXPRESSIONS, can_in_guild,
+            };
+            emoji["managed"] != true
+                && emoji["available"] != false
                 && can_in_guild(server, me, CREATE_GUILD_EXPRESSIONS)
                 && (can_in_guild(server, me, MANAGE_GUILD_EXPRESSIONS)
                     || user.as_ref().is_some_and(|u| u.id == me.id))
@@ -669,7 +676,13 @@ impl Root {
                             .justify_center()
                             .child(icon("settings_edit_pencil", 16., "--text-strong"))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.edit_server_emoji(guild, original, original_name.clone(), animated, cx);
+                                this.edit_server_emoji(
+                                    guild,
+                                    original,
+                                    original_name.clone(),
+                                    animated,
+                                    cx,
+                                );
                             }))
                     }))
                     .child(

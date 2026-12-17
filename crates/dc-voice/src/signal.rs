@@ -801,7 +801,9 @@ pub(crate) fn keyframe_interval(data: &Value) -> Option<u64> {
 
 /// `video_codec` of op 4 (`SelectProtocolAck`) or op 14 (`SessionUpdate`): the outbound codec Discord's SFU selected.
 pub(crate) fn video_codec(data: &Value) -> Option<VideoCodec> {
-    data["video_codec"].as_str().and_then(VideoCodec::parse_wire)
+    data["video_codec"]
+        .as_str()
+        .and_then(VideoCodec::parse_wire)
 }
 
 /// Op 11: `user_ids`, bounded to the 64-participant limit of an end-to-end encrypted call. A Stage channel at DAVE

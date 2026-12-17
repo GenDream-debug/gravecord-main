@@ -469,28 +469,32 @@ impl Root {
             editor.set_placeholder(gif_search_placeholder());
             editor
         });
-        let events = cx.subscribe_in(&search, window, move |this, editor, event: &EditorEvent, window, cx| {
-            match event {
-                EditorEvent::Edited => {
-                    let query = editor.read(cx).text().trim().to_owned();
-                    if query.is_empty() {
-                        this.show_gif_view_for(target, GifView::Categories, cx);
-                    } else {
-                        this.type_gif_search_for(target, query, cx);
+        let events = cx.subscribe_in(
+            &search,
+            window,
+            move |this, editor, event: &EditorEvent, window, cx| {
+                match event {
+                    EditorEvent::Edited => {
+                        let query = editor.read(cx).text().trim().to_owned();
+                        if query.is_empty() {
+                            this.show_gif_view_for(target, GifView::Categories, cx);
+                        } else {
+                            this.type_gif_search_for(target, query, cx);
+                        }
                     }
-                }
-                EditorEvent::Submit(text) => {
-                    editor.update(cx, |editor, _| editor.set_text(text));
-                }
-                EditorEvent::Cancel => match target {
-                    GifPickerTarget::SendToChat => this.picker = None,
-                    GifPickerTarget::PickForCrop => {
-                        this.image_crop_escape(window, cx);
+                    EditorEvent::Submit(text) => {
+                        editor.update(cx, |editor, _| editor.set_text(text));
                     }
-                },
-            }
-            cx.notify();
-        });
+                    EditorEvent::Cancel => match target {
+                        GifPickerTarget::SendToChat => this.picker = None,
+                        GifPickerTarget::PickForCrop => {
+                            this.image_crop_escape(window, cx);
+                        }
+                    },
+                }
+                cx.notify();
+            },
+        );
         let favorites_search = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
             editor.set_placeholder(dc_intl::t("+Kakw+").to_owned());
@@ -551,7 +555,8 @@ impl Root {
                 gifs.provider_menu_open = false;
                 gifs.shown_search = None;
                 gifs.search_edits += 1;
-                gifs.categories_scroll.set_offset(gpui::point(px(0.), px(0.)));
+                gifs.categories_scroll
+                    .set_offset(gpui::point(px(0.), px(0.)));
                 gifs.results_scroll.set_offset(gpui::point(px(0.), px(0.)));
                 let search = gifs.search.clone();
                 let placeholder = placeholder.clone();
@@ -1137,7 +1142,12 @@ impl Root {
         cx.notify();
     }
 
-    fn show_gif_view_for(&mut self, target: GifPickerTarget, view: GifView, cx: &mut Context<Self>) {
+    fn show_gif_view_for(
+        &mut self,
+        target: GifPickerTarget,
+        view: GifView,
+        cx: &mut Context<Self>,
+    ) {
         #[cfg(feature = "capture")]
         if target == GifPickerTarget::SendToChat
             && let Ok(mut at) = VIEW_CHANGED.lock()
@@ -1726,9 +1736,7 @@ impl Root {
                             skeleton_placed.into_iter().enumerate().map(
                                 |(idx, (column, top, h))| {
                                     div()
-                                        .id(SharedString::from(format!(
-                                            "{prefix}-skeleton-{idx}"
-                                        )))
+                                        .id(SharedString::from(format!("{prefix}-skeleton-{idx}")))
                                         .absolute()
                                         .left(px(column as f32 * (tile_width + GAP)))
                                         .top(px(top))
@@ -1941,13 +1949,7 @@ impl Root {
                     .track_scroll(&scroll)
                     .overflow_y_scroll()
                     .p(px(12.))
-                    .child(
-                        div()
-                            .relative()
-                            .w(px(grid_w))
-                            .h(px(height))
-                            .children(tiles),
-                    ),
+                    .child(div().relative().w(px(grid_w)).h(px(height)).children(tiles)),
             )
             .child(super::scrollbar::thin_vertical_fade(scroll))
             .into_any_element()
@@ -1966,13 +1968,14 @@ impl Root {
             .picker
             .as_ref()
             .map_or(super::picker::PICKER_WIDTH, |picker| picker.width);
-        let border = if self.picker.as_ref().is_some_and(|picker| {
-            matches!(picker.target, super::picker::Target::InventoryReply(_))
-        }) {
-            0.
-        } else {
-            2.
-        };
+        let border =
+            if self.picker.as_ref().is_some_and(|picker| {
+                matches!(picker.target, super::picker::Target::InventoryReply(_))
+            }) {
+                0.
+            } else {
+                2.
+            };
         let config = GifPickerConfig {
             id_prefix: "gif",
             panel_width: (outer_width - border).max(1.),
@@ -2010,8 +2013,7 @@ impl Root {
         let provider_dropdown = |height: f32, cx: &mut Context<Self>| -> AnyElement {
             let active_key = super::plugin_hooks::gif_provider_key();
             let active_label = super::plugin_hooks::gif_provider_label();
-            let menu_surface =
-                super::settings::client_theme::solid("--background-surface-higher");
+            let menu_surface = super::settings::client_theme::solid("--background-surface-higher");
             div()
                 .relative()
                 .flex_none()
@@ -2103,9 +2105,7 @@ impl Root {
                                             .when(selected, |row| {
                                                 row.bg(color("--background-mod-subtle"))
                                             })
-                                            .hover(|row| {
-                                                row.bg(color("--background-mod-normal"))
-                                            })
+                                            .hover(|row| row.bg(color("--background-mod-normal")))
                                             .cursor_pointer()
                                             .flex()
                                             .items_center()
@@ -2138,7 +2138,9 @@ impl Root {
                                                     div()
                                                         .size(px(18.))
                                                         .rounded_full()
-                                                        .bg(color("--control-primary-background-default"))
+                                                        .bg(color(
+                                                            "--control-primary-background-default",
+                                                        ))
                                                         .flex()
                                                         .items_center()
                                                         .justify_center()
@@ -2239,10 +2241,12 @@ impl Root {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(icon("circle_x_small", 16., "--icon-subtle").group_hover(
-                                clear_group,
-                                |style| style.text_color(color("--icon-strong")),
-                            ))
+                            .child(
+                                icon("circle_x_small", 16., "--icon-subtle")
+                                    .group_hover(clear_group, |style| {
+                                        style.text_color(color("--icon-strong"))
+                                    }),
+                            )
                             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                                 cx.stop_propagation();
                             })
@@ -2323,9 +2327,7 @@ impl Root {
                                     .min_w(px(0.)),
                                 )
                             })
-                            .when(with_provider, |this| {
-                                this.child(provider_dropdown(32., cx))
-                            })
+                            .when(with_provider, |this| this.child(provider_dropdown(32., cx)))
                             .when(
                                 view == GifView::Favorites
                                     && has_favorites
@@ -2603,10 +2605,7 @@ mod tests {
         );
         assert_eq!(list[0].url, "https://klipy.com/gifs/life-saturday");
         // Decodable image `gif_src` is preferred over `.mp4` `src`.
-        assert_eq!(
-            list[1].picture,
-            "https://media.giphy.com/media/a/giphy.gif"
-        );
+        assert_eq!(list[1].picture, "https://media.giphy.com/media/a/giphy.gif");
         assert_eq!(list[1].full_picture, None);
         // MP4-only entry is retained for inline clip fallback; webm-only entry is dropped.
         assert_eq!(list[2].id, "mp4-only");

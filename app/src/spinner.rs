@@ -734,11 +734,21 @@ mod cache_tests {
         for (idx, frame) in clip.frames.iter().enumerate() {
             assert_eq!(frame.len(), w * h * 4);
             let alpha_at = |x: usize, y: usize| frame[(y * w + x) * 4 + 3];
-            peak_lit = peak_lit.max(frame.as_chunks::<4>().0.iter().filter(|px| px[3] > 128).count());
+            peak_lit = peak_lit.max(
+                frame
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .filter(|px| px[3] > 128)
+                    .count(),
+            );
             // Perimeter stays clean (no edge clipping during emergence, clod bursts, or sink).
             for x in 0..w {
                 assert!(alpha_at(x, 0) <= 4, "top edge clipped on frame {idx}");
-                assert!(alpha_at(x, h - 1) <= 4, "bottom edge clipped on frame {idx}");
+                assert!(
+                    alpha_at(x, h - 1) <= 4,
+                    "bottom edge clipped on frame {idx}"
+                );
             }
             for y in 0..h {
                 assert!(alpha_at(0, y) <= 4, "left edge clipped on frame {idx}");

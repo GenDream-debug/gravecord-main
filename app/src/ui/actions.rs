@@ -348,11 +348,7 @@ impl Root {
         }
     }
 
-    fn finish_copy_decoded(
-        &mut self,
-        decoded: Option<image::RgbaImage>,
-        cx: &mut Context<Self>,
-    ) {
+    fn finish_copy_decoded(&mut self, decoded: Option<image::RgbaImage>, cx: &mut Context<Self>) {
         #[cfg(windows)]
         let written = decoded
             .ok_or("the picture could not be decoded")
@@ -361,9 +357,7 @@ impl Root {
         #[cfg(not(windows))]
         let written = decoded
             .ok_or("the picture could not be decoded")
-            .and_then(|picture| {
-                crate::clipboard_image::png(&picture).ok_or("PNG encoding failed")
-            })
+            .and_then(|picture| crate::clipboard_image::png(&picture).ok_or("PNG encoding failed"))
             .map(|png| {
                 if !crate::inert::on() {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_image(
@@ -564,8 +558,7 @@ fn image_save_name(url: &str) -> String {
 
 fn read_cached_image_bytes(url: &str, is_shop: bool) -> Option<Vec<u8>> {
     let cached = if is_shop {
-        super::shop::art_cache::read(url, None)
-            .or_else(|| super::shop::art_cache::read_raw(url))
+        super::shop::art_cache::read(url, None).or_else(|| super::shop::art_cache::read_raw(url))
     } else {
         super::shop::art_cache::read_raw(url)
     }?;

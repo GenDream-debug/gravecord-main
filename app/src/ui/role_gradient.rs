@@ -9,8 +9,8 @@
 
 use dc_state::RoleColors;
 use gpui::{
-    App, EntityId, Font, IntoElement, RenderImage, Rgba, SharedString, StyledText, TextRun,
-    Window, prelude::*, rgb,
+    App, EntityId, Font, IntoElement, RenderImage, Rgba, SharedString, StyledText, TextRun, Window,
+    prelude::*, rgb,
 };
 use image::Frame;
 use std::cell::{Cell, RefCell};
@@ -71,8 +71,9 @@ pub(super) fn name(text: impl Into<SharedString>, colors: RoleColors) -> Gradien
         text: text.into(),
         colors,
         // Not in the pinned client: AlwaysAnimate's `roleGradients` (`plugin_hooks/always_animate.rs`).
-        animate: super::plugin_hooks::always_animate(super::plugin_hooks::AnimatePart::RoleGradients)
-            && !super::motion::reduced(),
+        animate: super::plugin_hooks::always_animate(
+            super::plugin_hooks::AnimatePart::RoleGradients,
+        ) && !super::motion::reduced(),
     }
 }
 
@@ -133,11 +134,7 @@ thread_local! {
     static TICK_ARMED: Cell<bool> = const { Cell::new(false) };
 }
 
-fn char_centers(
-    text: &SharedString,
-    style: &gpui::TextStyle,
-    window: &mut Window,
-) -> CharCenters {
+fn char_centers(text: &SharedString, style: &gpui::TextStyle, window: &mut Window) -> CharCenters {
     let size = style.font_size.to_pixels(window.rem_size());
     let key = CenterKey {
         text: text.clone(),
@@ -148,17 +145,16 @@ fn char_centers(
         return cached;
     }
     let whole = style.to_run(text.len());
-    let line = window.text_system().shape_line(
-        text.clone(),
-        size,
-        std::slice::from_ref(&whole),
-        None,
-    );
+    let line =
+        window
+            .text_system()
+            .shape_line(text.clone(), size, std::slice::from_ref(&whole), None);
     let centers: Arc<[(u8, f32)]> = text
         .char_indices()
         .map(|(at, ch)| {
             let len = ch.len_utf8();
-            let middle = (f32::from(line.x_for_index(at)) + f32::from(line.x_for_index(at + len))) / 2.;
+            let middle =
+                (f32::from(line.x_for_index(at)) + f32::from(line.x_for_index(at + len))) / 2.;
             (len as u8, middle)
         })
         .collect::<Vec<_>>()
@@ -218,12 +214,13 @@ impl RenderOnce for GradientName {
         let whole = style.to_run(self.text.len());
         let centers = char_centers(&self.text, &style, window);
         let visible = super::memory_release::window_effectively_visible(window);
-        let always = (super::plugin_hooks::always_animate(
-            super::plugin_hooks::AnimatePart::RoleGradients,
-        ) || super::plugin_hooks::always_animate(
-            super::plugin_hooks::AnimatePart::ChatAndMemberGradients,
-        ) || super::plugin_hooks::show_me_your_name::always_animate_effects())
-            && !super::voice_video::is_fake_unfocused();
+        let always =
+            (super::plugin_hooks::always_animate(super::plugin_hooks::AnimatePart::RoleGradients)
+                || super::plugin_hooks::always_animate(
+                    super::plugin_hooks::AnimatePart::ChatAndMemberGradients,
+                )
+                || super::plugin_hooks::show_me_your_name::always_animate_effects())
+                && !super::voice_video::is_fake_unfocused();
         let active_anim = should_animate_gradient(
             self.animate,
             window.is_window_active(),

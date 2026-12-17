@@ -1127,8 +1127,11 @@ impl Root {
             }
             let wake = instance.wake;
             cache.instances.insert(key.to_owned(), instance);
-            if let Some(wake) = wake {
-                let deadline = now + wake;
+            let pace = super::perf::min_frame_interval(window.is_window_active(), visible);
+            if let Some(wake) = wake
+                && let Some(min_step) = pace
+            {
+                let deadline = now + wake.max(min_step);
                 if super::gif_tiles::should_reschedule_deadline(cache.deadline, deadline, now) {
                     cache.generation += 1;
                     cache.deadline = Some(deadline);

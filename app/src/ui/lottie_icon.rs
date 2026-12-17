@@ -822,15 +822,16 @@ impl Store {
             playing.contains(anim) || now.saturating_duration_since(cached.last_used) < ART_IDLE
         });
         let retired = &mut self.retired;
-        self.images.retain(|&(anim, _, frame, _, _), (image, _, last_used)| {
-            let keep = playing.contains(&anim)
-                || resting.contains(&(anim, frame))
-                || now.saturating_duration_since(*last_used) < FRAME_IDLE;
-            if !keep {
-                retired.push(image.clone());
-            }
-            keep
-        });
+        self.images
+            .retain(|&(anim, _, frame, _, _), (image, _, last_used)| {
+                let keep = playing.contains(&anim)
+                    || resting.contains(&(anim, frame))
+                    || now.saturating_duration_since(*last_used) < FRAME_IDLE;
+                if !keep {
+                    retired.push(image.clone());
+                }
+                keep
+            });
         self.masks.retain(|&(anim, _, frame), mask| {
             playing.contains(&anim)
                 || resting.contains(&(anim, frame))
@@ -846,15 +847,17 @@ impl Store {
         let (playing, resting) = self.active_frames();
         self.arts.retain(|anim, _| playing.contains(anim));
         let retired = &mut self.retired;
-        self.images.retain(|&(anim, _, frame, _, _), (image, _, _)| {
-            let keep = playing.contains(&anim) || resting.contains(&(anim, frame));
-            if !keep {
-                retired.push(image.clone());
-            }
-            keep
+        self.images
+            .retain(|&(anim, _, frame, _, _), (image, _, _)| {
+                let keep = playing.contains(&anim) || resting.contains(&(anim, frame));
+                if !keep {
+                    retired.push(image.clone());
+                }
+                keep
+            });
+        self.masks.retain(|&(anim, _, frame), _| {
+            playing.contains(&anim) || resting.contains(&(anim, frame))
         });
-        self.masks
-            .retain(|&(anim, _, frame), _| playing.contains(&anim) || resting.contains(&(anim, frame)));
         self.shrink_sparse();
         std::mem::take(&mut self.retired)
     }
@@ -1679,10 +1682,16 @@ mod tests {
         );
         let retired = store.trim_idle(now + ART_IDLE + std::time::Duration::from_secs(1));
         assert!(store.arts.is_empty());
-        assert!(retired.is_empty(), "intermediate frames within FRAME_IDLE stay warm");
+        assert!(
+            retired.is_empty(),
+            "intermediate frames within FRAME_IDLE stay warm"
+        );
 
         let retired = store.trim_idle(now + FRAME_IDLE + std::time::Duration::from_secs(1));
-        assert!(!retired.is_empty(), "intermediate frame 5 and unmounted frame 0 retire");
+        assert!(
+            !retired.is_empty(),
+            "intermediate frame 5 and unmounted frame 0 retire"
+        );
         assert!(
             store
                 .images

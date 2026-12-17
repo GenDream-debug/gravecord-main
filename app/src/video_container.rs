@@ -1539,8 +1539,14 @@ mod tests {
 
     #[test]
     fn a_moov_box_alone_indexes_the_same_samples_as_the_whole_file() {
-        let file = crate::video_vod::synthetic_mp4(64, 48, 30, &[[255, 0, 0], [0, 255, 0], [0, 0, 255]], 2)
-            .expect("synthetic mp4");
+        let file = crate::video_vod::synthetic_mp4(
+            64,
+            48,
+            30,
+            &[[255, 0, 0], [0, 255, 0], [0, 0, 255]],
+            2,
+        )
+        .expect("synthetic mp4");
         let whole = VideoTrack::read(&file).expect("whole file");
         let tops = crate::video_source::top_boxes(&file, 0, Some(file.len()));
         let moov = tops
@@ -1557,7 +1563,11 @@ mod tests {
             let unit = alone
                 .unit_from(index, &file[offset..offset + len])
                 .expect("unit");
-            assert_eq!(unit, whole.vod_sample(index).expect("whole unit"), "sample {index}");
+            assert_eq!(
+                unit,
+                whole.vod_sample(index).expect("whole unit"),
+                "sample {index}"
+            );
         }
     }
 
@@ -1786,7 +1796,10 @@ mod tests {
         let (samples, total_100ns, _) =
             mp4_vod_timing(&stts, Some(&ctts), 6_000_000, &[true, false]).unwrap();
         assert_eq!(samples.len(), 2);
-        assert!(total_100ns < 10_000_000, "unexpected duration: {total_100ns}");
+        assert!(
+            total_100ns < 10_000_000,
+            "unexpected duration: {total_100ns}"
+        );
         assert_eq!(samples[0].pts_100ns, 0);
         assert_eq!(samples[1].pts_100ns, 1_000_000);
     }

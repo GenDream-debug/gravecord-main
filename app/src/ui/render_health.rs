@@ -484,9 +484,6 @@ mod tests {
             assert_eq!(watchdog.look(start + WATCH * look, &quiet, occluded), None);
         }
         // Immediately upon uncovering, stale `since_request` from occlusion gets one grace window.
-        assert_eq!(
-            watchdog.look(start + WATCH * 6, &quiet, shown(true)),
-            None
-        );
+        assert_eq!(watchdog.look(start + WATCH * 6, &quiet, shown(true)), None);
     }
 }

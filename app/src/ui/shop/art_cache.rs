@@ -539,7 +539,10 @@ mod tests {
         std::fs::write(&path, &static_png).unwrap();
         assert!(path.exists());
         assert!(read_from(&dir, url, None).is_none());
-        assert!(!path.exists(), "flattened static PNG under /animated should be removed");
+        assert!(
+            !path.exists(),
+            "flattened static PNG under /animated should be removed"
+        );
 
         // Write minimal APNG bytes (PNG signature + acTL chunk): read_from must keep & return it.
         let mut apng = Vec::new();

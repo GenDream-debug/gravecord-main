@@ -411,7 +411,11 @@ fn parse_bytes(bytes: &[u8]) -> Option<Badges> {
         }
 
         fn push_badge(&mut self, image: &str, tooltip: &str, module: &str) {
-            let key = (self.intern(image), self.intern(tooltip), self.intern(module));
+            let key = (
+                self.intern(image),
+                self.intern(tooltip),
+                self.intern(module),
+            );
             let idx = if let Some(&idx) = self.palette_ids.get(&key) {
                 idx
             } else {

@@ -1378,7 +1378,9 @@ impl Root {
                     cx,
                 );
                 if let Some(host) = self.activities.host.as_mut() {
-                    let action = host.bridge.answer("OPEN_INVITE_DIALOG", &nonce, Ok(Value::Null));
+                    let action = host
+                        .bridge
+                        .answer("OPEN_INVITE_DIALOG", &nonce, Ok(Value::Null));
                     self.activity_actions(vec![action], cx);
                 }
             }
@@ -1924,11 +1926,8 @@ impl Root {
                                                 .bg(gpui::rgba(0xffffff1f))
                                                 .overflow_hidden()
                                                 .child(
-                                                    div()
-                                                        .h_full()
-                                                        .w(px(fill_w))
-                                                        .rounded_full()
-                                                        .bg(gpui::linear_gradient(
+                                                    div().h_full().w(px(fill_w)).rounded_full().bg(
+                                                        gpui::linear_gradient(
                                                             90.,
                                                             gpui::linear_color_stop(
                                                                 gpui::rgba(0x5865f2ff),
@@ -1938,7 +1937,8 @@ impl Root {
                                                                 gpui::rgba(0x44fc7eff),
                                                                 1.,
                                                             ),
-                                                        )),
+                                                        ),
+                                                    ),
                                                 ),
                                         )
                                 }))
@@ -2006,7 +2006,10 @@ impl Root {
         if running.channel != current_channel
             || self.activities.text_stage_minimized
             || self.activities.pip_hidden
-            || self.call.as_ref().is_some_and(|c| c.channel == running.channel)
+            || self
+                .call
+                .as_ref()
+                .is_some_and(|c| c.channel == running.channel)
         {
             return None;
         }

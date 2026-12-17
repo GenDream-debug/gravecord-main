@@ -270,11 +270,7 @@ impl Assembler {
         let mut at = 1usize;
         let mut index = 0u8;
         while at < payload.len() {
-            let is_last_in_pkt = if w == 0 {
-                false
-            } else {
-                index + 1 >= w
-            };
+            let is_last_in_pkt = if w == 0 { false } else { index + 1 >= w };
             let chunk = if is_last_in_pkt {
                 let slice = &payload[at..];
                 at = payload.len();
@@ -448,7 +444,8 @@ mod tests {
         let mut out = None;
         for pkt in &packets {
             let s = u16::from_be_bytes([pkt.header[2], pkt.header[3]]);
-            let ts = u32::from_be_bytes([pkt.header[4], pkt.header[5], pkt.header[6], pkt.header[7]]);
+            let ts =
+                u32::from_be_bytes([pkt.header[4], pkt.header[5], pkt.header[6], pkt.header[7]]);
             let marker = pkt.header[1] & 0x80 != 0;
             assert_eq!(pkt.header[1] & 0x7f, 103);
             out = assembler.push(s, ts, marker, &pkt.payload);
@@ -466,7 +463,23 @@ mod tests {
         let rebuilt = ap_asm.push(1, 100, true, &ap).unwrap();
         assert_eq!(
             rebuilt,
-            [0, 0, 0, 1, 32 << 1, 0x01, 0xaa, 0, 0, 0, 1, 33 << 1, 0x01, 0xbb, 0xcc]
+            [
+                0,
+                0,
+                0,
+                1,
+                32 << 1,
+                0x01,
+                0xaa,
+                0,
+                0,
+                0,
+                1,
+                33 << 1,
+                0x01,
+                0xbb,
+                0xcc
+            ]
         );
     }
 
@@ -501,7 +514,8 @@ mod tests {
         let mut out = None;
         for pkt in &packets {
             let s = u16::from_be_bytes([pkt.header[2], pkt.header[3]]);
-            let ts = u32::from_be_bytes([pkt.header[4], pkt.header[5], pkt.header[6], pkt.header[7]]);
+            let ts =
+                u32::from_be_bytes([pkt.header[4], pkt.header[5], pkt.header[6], pkt.header[7]]);
             let marker = pkt.header[1] & 0x80 != 0;
             assert_eq!(pkt.header[1] & 0x7f, 101);
             out = assembler.push(s, ts, marker, &pkt.payload);
@@ -527,7 +541,10 @@ mod tests {
         assert!(parsed[0].has_size_field);
         assert!(parsed[1].has_size_field);
         assert!(parsed[2].has_size_field);
-        assert!(!parsed[3].has_size_field, "final OBU stays unsized for DAVE");
+        assert!(
+            !parsed[3].has_size_field,
+            "final OBU stays unsized for DAVE"
+        );
         assert_eq!(parsed[3].payload, &[6, 7, 8]);
     }
 
@@ -543,8 +560,35 @@ mod tests {
         h264_frame.extend((0..2400u32).map(|i| ((i * 29 + 11) & 0xff) as u8));
 
         let mut h265_frame = vec![
-            0, 0, 0, 1, 32 << 1, 0x01, 0x10, 0x11, 0, 0, 0, 1, 33 << 1, 0x01, 0x20, 0x21, 0, 0, 0,
-            1, 34 << 1, 0x01, 0x30, 0, 0, 0, 1, 19 << 1, 0x01,
+            0,
+            0,
+            0,
+            1,
+            32 << 1,
+            0x01,
+            0x10,
+            0x11,
+            0,
+            0,
+            0,
+            1,
+            33 << 1,
+            0x01,
+            0x20,
+            0x21,
+            0,
+            0,
+            0,
+            1,
+            34 << 1,
+            0x01,
+            0x30,
+            0,
+            0,
+            0,
+            1,
+            19 << 1,
+            0x01,
         ];
         h265_frame.extend((0..2400u32).map(|i| ((i * 37 + 13) & 0xff) as u8));
 
@@ -584,8 +628,12 @@ mod tests {
             let mut assembled = None;
             for pkt in &pkts {
                 let s = u16::from_be_bytes([pkt.header[2], pkt.header[3]]);
-                let ts =
-                    u32::from_be_bytes([pkt.header[4], pkt.header[5], pkt.header[6], pkt.header[7]]);
+                let ts = u32::from_be_bytes([
+                    pkt.header[4],
+                    pkt.header[5],
+                    pkt.header[6],
+                    pkt.header[7],
+                ]);
                 let m = pkt.header[1] & 0x80 != 0;
                 assembled = asm.push(s, ts, m, &pkt.payload);
             }

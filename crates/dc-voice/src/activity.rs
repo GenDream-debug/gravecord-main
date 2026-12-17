@@ -152,9 +152,15 @@ mod tests {
         assert_eq!(local_hold(None, false, 10), 0);
         // Alone in a call with voice activity: lights immediately on the very first open-gate frame (even quiet
         // speech below -45 dBFS), holds briefly across single-tick jitter, and clears cleanly once the gate closes.
-        assert_eq!(local_hold(Some(&quiet_speech), true, 0), LOCAL_GATE_HOLD_TICKS);
+        assert_eq!(
+            local_hold(Some(&quiet_speech), true, 0),
+            LOCAL_GATE_HOLD_TICKS
+        );
         assert_eq!(local_hold(Some(&loud), true, 0), LOCAL_GATE_HOLD_TICKS);
-        assert_eq!(local_hold(None, true, LOCAL_GATE_HOLD_TICKS), LOCAL_GATE_HOLD_TICKS - 1);
+        assert_eq!(
+            local_hold(None, true, LOCAL_GATE_HOLD_TICKS),
+            LOCAL_GATE_HOLD_TICKS - 1
+        );
         assert_eq!(local_hold(None, true, 1), 0);
     }
 
@@ -172,7 +178,11 @@ mod tests {
 
         // 5 closing OPUS_SILENCE_PACKET frames at 20 ms cadence must NOT extend past the original hold.
         for i in 1..=5u64 {
-            tracker.on_audio_packet(42, &davey::OPUS_SILENCE_PACKET, t0 + Duration::from_millis(i * 20));
+            tracker.on_audio_packet(
+                42,
+                &davey::OPUS_SILENCE_PACKET,
+                t0 + Duration::from_millis(i * 20),
+            );
         }
         active.clear();
         tracker.collect_active(t0 + REMOTE_PACKET_HOLD, &mut active);
@@ -188,14 +198,22 @@ mod tests {
         // Explicit op 5 speaking=1 lights the ring immediately; continuous 20 ms silence (>5 frames, e.g. Krisp on PTT) keeps it lit.
         tracker.on_speaking_op(99, true, t0);
         for i in 0..12u64 {
-            tracker.on_audio_packet(99, &davey::OPUS_SILENCE_PACKET, t0 + Duration::from_millis(i * 20));
+            tracker.on_audio_packet(
+                99,
+                &davey::OPUS_SILENCE_PACKET,
+                t0 + Duration::from_millis(i * 20),
+            );
         }
         tracker.collect_active(t0 + Duration::from_millis(240), &mut active);
         assert!(active.contains(&99));
 
         // Explicit op 5 speaking=0 clears immediately, and trailing silence frames do not re-light it.
         tracker.on_speaking_op(99, false, t0 + Duration::from_millis(240));
-        tracker.on_audio_packet(99, &davey::OPUS_SILENCE_PACKET, t0 + Duration::from_millis(260));
+        tracker.on_audio_packet(
+            99,
+            &davey::OPUS_SILENCE_PACKET,
+            t0 + Duration::from_millis(260),
+        );
         active.clear();
         tracker.collect_active(t0 + Duration::from_millis(260), &mut active);
         assert!(!active.contains(&99));

@@ -1430,11 +1430,7 @@ impl Root {
         });
     }
 
-    pub(super) fn profile_editor_apply_banner_url(
-        &mut self,
-        raw: String,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn profile_editor_apply_banner_url(&mut self, raw: String, cx: &mut Context<Self>) {
         let url = raw.trim().to_owned();
         if !crate::plugins::local_cosmetics::is_safe_http_url(&url) {
             if let Some(open) = self.profile_editor.as_mut() {
@@ -1455,12 +1451,14 @@ impl Root {
         let expected_url = url.clone();
         let task = cx
             .background_executor()
-            .spawn(async move { super::local_cosmetics::assets::read(&url) });
+            .spawn(async move { super::local_cosmetics::assets::read_detailed(&url) });
         cx.spawn(async move |this, cx| {
             let data = task.await;
             let _ = this.update(cx, |this, cx| {
                 match data {
-                    Some(bytes) => {
+                    Ok(bytes) => {
+                        let info_msg = super::local_cosmetics::assets::inspect(&bytes)
+                            .map(|info| info.badge_text());
                         let format = super::image_format(&expected_url, &bytes);
                         let image = std::sync::Arc::new(gpui::Image::from_bytes(format, bytes));
                         if let Some(uid) = owner {
@@ -1475,16 +1473,16 @@ impl Root {
                             && open.pending.local_banner.as_deref() == Some(expected_url.as_str())
                         {
                             open.banner_image = Some(image);
+                            if let Some(msg) = info_msg {
+                                this.show_success_toast(msg, cx);
+                            }
                         }
                     }
-                    None => {
+                    Err(err) => {
                         if let Some(open) = this.profile_editor.as_mut()
                             && open.pending.local_banner.as_deref() == Some(expected_url.as_str())
                         {
-                            open.error = Some(
-                                "Could not load banner URL (must be a valid image up to 8 MiB)."
-                                    .to_owned(),
-                            );
+                            open.error = Some(err.short_message());
                         }
                     }
                 }
@@ -1623,8 +1621,7 @@ impl Root {
                                 .child("Paste & Apply")
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
-                                    let Some(raw) =
-                                        cx.read_from_clipboard().and_then(|c| c.text())
+                                    let Some(raw) = cx.read_from_clipboard().and_then(|c| c.text())
                                     else {
                                         if let Some(open) = this.profile_editor.as_mut() {
                                             open.error = Some("Clipboard has no text.".to_owned());

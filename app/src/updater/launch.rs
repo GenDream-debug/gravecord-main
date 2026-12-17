@@ -280,6 +280,11 @@ pub(super) fn verify_staged(
             sha256,
             prerelease: record.prerelease,
             appimage: None,
+            kind: super::Asset::Setup,
+            notes: String::new(),
+            html_url: None,
+            checksum_url: None,
+            has_digest: true,
         },
         path,
     })
@@ -583,9 +588,7 @@ pub enum Start {
     /// window).
     Installed,
     /// The feed is being asked silently in the background: surface the splash only if an update is offered.
-    Checking {
-        progress: Arc<Progress>,
-    },
+    Checking { progress: Arc<Progress> },
 }
 
 /// How long a launch with a staged setup waits to check whether an even newer build has already been published.
@@ -916,9 +919,8 @@ async fn checked(
     };
     let hidden = carried.minimized;
     let inactive = carried.inactive;
-    let run_setup = |path: &Path, args: &[OsString]| {
-        super::spawn_detached_launch(path, args, hidden, inactive)
-    };
+    let run_setup =
+        |path: &Path, args: &[OsString]| super::spawn_detached_launch(path, args, hidden, inactive);
     let env = Env {
         dir,
         install_dir,
@@ -984,10 +986,9 @@ pub(super) async fn run_check(
         let now = Instant::now();
         let should_send = done == 0
             || done >= total
-            || last_report
-                .lock()
-                .ok()
-                .is_none_or(|guard| guard.is_none_or(|prev| now.duration_since(prev) >= Duration::from_millis(50)));
+            || last_report.lock().ok().is_none_or(|guard| {
+                guard.is_none_or(|prev| now.duration_since(prev) >= Duration::from_millis(50))
+            });
         if should_send {
             if let Ok(mut guard) = last_report.lock() {
                 *guard = Some(now);
@@ -1100,17 +1101,8 @@ mod brief_tests {
         let before = progress.wait_brief(Instant::now() + Duration::from_millis(10));
         assert_eq!(before, Phase::Checking);
         // Unlike `wait_decided`, `wait_brief` must NOT abort an in-flight check to `Start`.
-        assert!(progress.advance(Phase::Downloading {
-            done: 5,
-            total: 10,
-        }));
-        assert_eq!(
-            progress.phase(),
-            Phase::Downloading {
-                done: 5,
-                total: 10
-            }
-        );
+        assert!(progress.advance(Phase::Downloading { done: 5, total: 10 }));
+        assert_eq!(progress.phase(), Phase::Downloading { done: 5, total: 10 });
         progress.skip();
         assert!(progress.is_skipped());
         assert!(!progress.advance(Phase::Installing));

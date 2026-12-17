@@ -566,16 +566,12 @@ impl VodPlayer {
     }
 
     pub(crate) fn live_bytes(&self) -> Option<Arc<Vec<u8>>> {
-        self.sync
-            .shared
-            .lock()
-            .ok()
-            .and_then(|shared| {
-                shared
-                    .live_bytes
-                    .upgrade()
-                    .or_else(|| shared.source.as_ref()?.whole())
-            })
+        self.sync.shared.lock().ok().and_then(|shared| {
+            shared
+                .live_bytes
+                .upgrade()
+                .or_else(|| shared.source.as_ref()?.whole())
+        })
     }
 
     /// Shuts down an idle paused `dc-video-vod` worker, its decoder, decoded lookahead ring, and decoded audio clip
@@ -750,7 +746,9 @@ impl VodPlayer {
             let engine = self.audio_engine();
             let status = engine.status();
             let still_ours = status.key.as_deref() == Some(&self.key)
-                || self.engine_asked.is_some_and(|(seq, _)| status.play_seq < seq);
+                || self
+                    .engine_asked
+                    .is_some_and(|(seq, _)| status.play_seq < seq);
             if still_ours {
                 engine.stop();
             }
@@ -1108,7 +1106,8 @@ impl VodPlayer {
                         if engine_status.error.is_some() {
                             if let Some(anchor) = self.clock_anchor {
                                 self.position_secs = self.clock_base_secs
-                                    + anchor.elapsed().as_secs_f64() * f64::from(self.playback_rate);
+                                    + anchor.elapsed().as_secs_f64()
+                                        * f64::from(self.playback_rate);
                             } else {
                                 self.clock_anchor = Some(Instant::now());
                             }
@@ -1292,7 +1291,11 @@ impl VodPlayer {
             .lock()
             .map(|shared| {
                 let mut timeline = shared.timeline;
-                if let Some(at) = shared.source.as_ref().and_then(|source| source.completed_at()) {
+                if let Some(at) = shared
+                    .source
+                    .as_ref()
+                    .and_then(|source| source.completed_at())
+                {
                     timeline.downloaded = Some(at);
                 }
                 (timeline, shared.audio_done)
@@ -1376,7 +1379,9 @@ impl Drop for VodPlayer {
             let engine = self.audio_engine();
             let status = engine.status();
             let still_ours = status.key.as_deref() == Some(&self.key)
-                || self.engine_asked.is_some_and(|(seq, _)| status.play_seq < seq);
+                || self
+                    .engine_asked
+                    .is_some_and(|(seq, _)| status.play_seq < seq);
             if still_ours {
                 engine.stop();
             }
@@ -1435,7 +1440,8 @@ fn sound_tracks(header: &[u8]) -> usize {
         .into_iter()
         .filter(|entry| &entry.kind == b"trak")
         .filter(|trak| {
-            path(trak.payload, &[b"mdia", b"hdlr"]).and_then(|hdlr| hdlr.get(8..12)) == Some(b"soun")
+            path(trak.payload, &[b"mdia", b"hdlr"]).and_then(|hdlr| hdlr.get(8..12))
+                == Some(b"soun")
         })
         .count()
 }
@@ -1484,9 +1490,7 @@ fn decode_sound(source: Arc<Source>, progressive: bool, capacity: usize, sync: A
             done = true;
         }
     }
-    if !done
-        && let Ok(bytes) = source.whole_when_in(&stopped)
-    {
+    if !done && let Ok(bytes) = source.whole_when_in(&stopped) {
         let audio = dc_clips::mp4::read_clip(&mut std::io::Cursor::new(bytes.as_slice()))
             .ok()
             .filter(|clip| !clip.audio.is_empty())
@@ -1753,7 +1757,13 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
             // the target's keyframe and given nothing at or after the target, the pictures it holds lead straight to
             // it, so it goes on from where it is. Anything else (backward, or a newer keyframe on the way) starts
             // again from the keyframe.
-            if !resumes_toward(decode_idx, key_idx, samples.len(), last_out_100ns, target_100ns) {
+            if !resumes_toward(
+                decode_idx,
+                key_idx,
+                samples.len(),
+                last_out_100ns,
+                target_100ns,
+            ) {
                 if let Err(error) = decoder.flush() {
                     warn!("VOD flush failed on {key}: {error}");
                 }
@@ -1814,7 +1824,8 @@ fn worker_main(key: String, url: String, sync: Arc<SyncState>) {
                     }
                 };
                 for (pts_100ns, picture) in frames {
-                    last_out_100ns = Some(last_out_100ns.map_or(pts_100ns, |last| last.max(pts_100ns)));
+                    last_out_100ns =
+                        Some(last_out_100ns.map_or(pts_100ns, |last| last.max(pts_100ns)));
                     if dimensions.is_none() {
                         dimensions = Some((picture.width, picture.height));
                         display_dimensions =
@@ -2037,8 +2048,7 @@ fn update_h264_colour(codec: VideoCodec, data: &[u8], colour: &mut dc_media::Col
     if codec != VideoCodec::H264 || data.is_empty() {
         return;
     }
-    if let Some(sps) =
-        dc_media::h264::nals(data).find(|nal| nal[0] & 31 == dc_media::h264::NAL_SPS)
+    if let Some(sps) = dc_media::h264::nals(data).find(|nal| nal[0] & 31 == dc_media::h264::NAL_SPS)
     {
         *colour = dc_media::Colour::from_signal(dc_media::h264::video_signal(sps));
     }
@@ -2100,22 +2110,21 @@ fn picture_to_render_image(
     picture: &Picture,
     transform: crate::video_container::VideoTransform,
 ) -> Option<Arc<RenderImage>> {
-    let (w, h, bgra) = if picture.width.max(picture.height) > 1920
-        || picture.width.min(picture.height) > 1080
-    {
-        let (max_w, max_h) = if picture.height > picture.width {
-            (1080, 1920)
+    let (w, h, bgra) =
+        if picture.width.max(picture.height) > 1920 || picture.width.min(picture.height) > 1080 {
+            let (max_w, max_h) = if picture.height > picture.width {
+                (1080, 1920)
+            } else {
+                (1920, 1080)
+            };
+            let (w, h, mut rgba) = dc_clips::preview::scaled_rgba_area(picture, max_w, max_h)?;
+            for px in rgba.as_chunks_mut::<4>().0 {
+                px.swap(0, 2);
+            }
+            (w, h, rgba)
         } else {
-            (1920, 1080)
+            (picture.width, picture.height, picture.to_bgra()?)
         };
-        let (w, h, mut rgba) = dc_clips::preview::scaled_rgba_area(picture, max_w, max_h)?;
-        for px in rgba.as_chunks_mut::<4>().0 {
-            px.swap(0, 2);
-        }
-        (w, h, rgba)
-    } else {
-        (picture.width, picture.height, picture.to_bgra()?)
-    };
     let mut buffer = image::RgbaImage::from_raw(w, h, bgra)?;
     if !transform.is_identity() {
         buffer = transform.apply_rgba(buffer);
@@ -3064,15 +3073,33 @@ mod tests {
         }
 
         impl gpui::SharedD3d11Nv12 for FakeSharedNv12 {
-            fn device_id(&self) -> u64 { 1 }
-            fn adapter_luid(&self) -> u64 { 0x1234 }
-            fn pool_id(&self) -> u64 { 1 }
-            fn slot_index(&self) -> u32 { 0 }
-            fn texture_nt_handle(&self) -> usize { 0 }
-            fn ready_fence_nt_handle(&self) -> usize { 0 }
-            fn release_fence_nt_handle(&self) -> usize { 0 }
-            fn ready_value(&self) -> u64 { 1 }
-            fn next_release_value(&self) -> u64 { 1 }
+            fn device_id(&self) -> u64 {
+                1
+            }
+            fn adapter_luid(&self) -> u64 {
+                0x1234
+            }
+            fn pool_id(&self) -> u64 {
+                1
+            }
+            fn slot_index(&self) -> u32 {
+                0
+            }
+            fn texture_nt_handle(&self) -> usize {
+                0
+            }
+            fn ready_fence_nt_handle(&self) -> usize {
+                0
+            }
+            fn release_fence_nt_handle(&self) -> usize {
+                0
+            }
+            fn ready_value(&self) -> u64 {
+                1
+            }
+            fn next_release_value(&self) -> u64 {
+                1
+            }
             fn mark_released(&self, _release_value: u64) {}
             fn report_device_error(&self) {}
             fn to_cpu_nv12(&self) -> Option<Arc<[u8]>> {
@@ -3085,7 +3112,11 @@ mod tests {
         let dropped = Arc::new(AtomicBool::new(false));
         let old_surface = gpui::Nv12Frame::new_surface();
 
-        let mut player = VodPlayer::new("video:test-nv12-demote", "https://example.invalid/x.mp4", None);
+        let mut player = VodPlayer::new(
+            "video:test-nv12-demote",
+            "https://example.invalid/x.mp4",
+            None,
+        );
         player.started = true;
         player.worker = Some(std::thread::spawn(|| {}));
         {
@@ -3124,7 +3155,10 @@ mod tests {
         let Some(VodFrame::Nv12(paused)) = tick.frame else {
             panic!("expected preserved CPU-backed Nv12Frame after suspend_idle");
         };
-        assert_ne!(paused.surface, old_surface, "surface id must rotate on demotion");
+        assert_ne!(
+            paused.surface, old_surface,
+            "surface id must rotate on demotion"
+        );
         assert_eq!(paused.generation, 8);
         assert_eq!((paused.width, paused.height), (w, h));
         match &paused.source {
@@ -3143,7 +3177,11 @@ mod tests {
         // Device-lost readback (`to_cpu_nv12() == None`): drops frame cleanly and still retires the surface id.
         let lost_dropped = Arc::new(AtomicBool::new(false));
         let lost_surface = gpui::Nv12Frame::new_surface();
-        let mut lost = VodPlayer::new("video:test-nv12-lost", "https://example.invalid/y.mp4", None);
+        let mut lost = VodPlayer::new(
+            "video:test-nv12-lost",
+            "https://example.invalid/y.mp4",
+            None,
+        );
         lost.started = true;
         lost.worker = Some(std::thread::spawn(|| {}));
         lost.sync.shared.lock().unwrap().nv12_surface = Some(lost_surface);

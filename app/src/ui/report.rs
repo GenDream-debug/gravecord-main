@@ -1054,9 +1054,7 @@ impl Root {
     }
 
     pub(in crate::ui) fn report_modal_visible(&self) -> bool {
-        self.report
-            .as_ref()
-            .is_some_and(|open| open.menu.is_some())
+        self.report.as_ref().is_some_and(|open| open.menu.is_some())
     }
 
     pub(super) fn report_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

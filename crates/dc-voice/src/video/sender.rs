@@ -382,7 +382,13 @@ impl VideoSender {
     /// Updates resolution/FPS rate bounds for an in-place source reconfigure without resetting the learned bandwidth
     /// estimate, drops stale packets from the previous encoder session, triggers an allocation probe when `maximum`
     /// grows, and returns the payload bitrate the replacement encoder should open at.
-    pub fn reconfigure_limits(&mut self, minimum: u32, maximum: u32, fps: u32, now: Instant) -> u32 {
+    pub fn reconfigure_limits(
+        &mut self,
+        minimum: u32,
+        maximum: u32,
+        fps: u32,
+        now: Instant,
+    ) -> u32 {
         let minimum = minimum.min(maximum);
         self.minimum = minimum;
         self.maximum = maximum;
@@ -391,9 +397,7 @@ impl VideoSender {
         self.delay.set_minimum(minimum);
         self.clear();
         if self.started.is_some() {
-            let allocated = self
-                .probes
-                .on_max_total_allocated(f64::from(maximum), now);
+            let allocated = self.probes.on_max_total_allocated(f64::from(maximum), now);
             self.add_probes(&allocated, now);
         }
         self.reported_network = None;
@@ -1246,7 +1250,8 @@ mod tests {
         assert!(!sender.idle());
 
         // Switching 1440p60 -> 720p30 (max 4 Mb/s) clamps cleanly and drops stale queued packets.
-        let down = sender.reconfigure_limits(500_000, 4_000_000, 30, start + Duration::from_secs(1));
+        let down =
+            sender.reconfigure_limits(500_000, 4_000_000, 30, start + Duration::from_secs(1));
         assert!(sender.idle(), "stale old-resolution packets are cleared");
         assert_eq!(sender.bitrate(), 4_000_000);
         assert_eq!(down, sender.encoder_bitrate());

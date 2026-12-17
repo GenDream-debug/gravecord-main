@@ -557,7 +557,11 @@ impl Root {
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    this.accept_friend_request(id, super::relationship_write::location::FRIENDS, cx);
+                    this.accept_friend_request(
+                        id,
+                        super::relationship_write::location::FRIENDS,
+                        cx,
+                    );
                 }))
                 .into_any_element(),
                 action(
@@ -1871,7 +1875,10 @@ mod pending_tests {
     fn add_friend_maps_api_error_codes() {
         use super::super::relationship_write::reason;
         use super::FriendRequestError as E;
-        assert_eq!(reason(Some(80000), "alice"), E::IncomingDisabled("alice".to_owned()));
+        assert_eq!(
+            reason(Some(80000), "alice"),
+            E::IncomingDisabled("alice".to_owned())
+        );
         assert_eq!(reason(Some(30002), "alice"), E::TooManyFriends);
         assert_eq!(reason(Some(80007), "alice"), E::AlreadyFriends);
         assert_eq!(reason(Some(40068), "alice"), E::LimitedAccess);

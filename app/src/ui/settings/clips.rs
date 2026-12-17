@@ -971,7 +971,13 @@ impl Root {
             .into_any_element();
         // The card: a header holding Enable Clipping and a body holding the keybind, in a 12px rounded frame.
         let has_nitro = self.stores.account.premium_type == Some(2);
-        let autoclip_on = has_nitro && self.clips.store.settings.enable_autoclipping.unwrap_or(false);
+        let autoclip_on = has_nitro
+            && self
+                .clips
+                .store
+                .settings
+                .enable_autoclipping
+                .unwrap_or(false);
         let card = div()
             .parity_with_border("clips-card", 1.)
             .flex()

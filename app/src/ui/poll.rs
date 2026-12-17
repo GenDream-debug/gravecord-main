@@ -498,10 +498,8 @@ impl Root {
         } else {
             model(&poll, &view, now)
         };
-        let model = with_member_restrictions(
-            model,
-            self.poll_member_restricted(message.channel_id, now),
-        );
+        let model =
+            with_member_restrictions(model, self.poll_member_restricted(message.channel_id, now));
         let (channel, id) = (message.channel_id, message.id);
         let animate = view.submitting && !motion::reduced();
         let answers: Vec<AnyElement> = if poll.layout == LAYOUT_IMAGE_ONLY_ANSWERS {
@@ -1077,10 +1075,7 @@ impl Root {
                     || guild.threads.iter().any(|th| th.id == channel)
             })
             .is_some_and(|guild| {
-                guild.my_pending
-                    || guild
-                        .my_timeout_until
-                        .is_some_and(|until| until > now_ms)
+                guild.my_pending || guild.my_timeout_until.is_some_and(|until| until > now_ms)
             })
     }
 
@@ -1332,10 +1327,14 @@ impl Root {
 
     pub(in crate::ui) fn prune_poll_voters(&mut self) {
         if let Some(voters) = self.polls.voters.as_ref()
-            && !self.stores.messages.get(&voters.channel).is_some_and(|msgs| {
-                msgs.iter()
-                    .any(|known| known.id == voters.message && known.extra.poll.is_some())
-            })
+            && !self
+                .stores
+                .messages
+                .get(&voters.channel)
+                .is_some_and(|msgs| {
+                    msgs.iter()
+                        .any(|known| known.id == voters.message && known.extra.poll.is_some())
+                })
         {
             self.polls.voters = None;
         }

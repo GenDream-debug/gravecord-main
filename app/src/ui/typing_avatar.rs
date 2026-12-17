@@ -260,12 +260,7 @@ pub(super) fn status_corner(
 
 /// Typing pill and animated dots without an opaque background ring, used when the avatar and decoration canvases
 /// already cut out the transparent hole underneath.
-pub(super) fn typing_pill_overlay(
-    status: &str,
-    size: f32,
-    key: u64,
-    css: bool,
-) -> AnyElement {
+pub(super) fn typing_pill_overlay(status: &str, size: f32, key: u64, css: bool) -> AnyElement {
     status_corner_inner(status, true, None, size, key, css)
 }
 

@@ -981,11 +981,15 @@ impl Root {
                                         .h(px(28.))
                                         .rounded(px(6.))
                                         .bg(color("--control-primary-background-default"))
-                                        .when(claiming, |btn| btn.opacity(0.55).cursor_not_allowed())
+                                        .when(claiming, |btn| {
+                                            btn.opacity(0.55).cursor_not_allowed()
+                                        })
                                         .when(!claiming, |btn| {
                                             btn.cursor_pointer()
                                                 .hover(|s| {
-                                                    s.bg(color("--control-primary-background-hover"))
+                                                    s.bg(color(
+                                                        "--control-primary-background-hover",
+                                                    ))
                                                 })
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     if !this
@@ -996,9 +1000,9 @@ impl Root {
                                                         return;
                                                     }
                                                     this.orb_wallet.claim_error = false;
-                                                    let _ = this.requests.send(
-                                                        claim_achievement_request(&ch_id),
-                                                    );
+                                                    let _ = this
+                                                        .requests
+                                                        .send(claim_achievement_request(&ch_id));
                                                     cx.notify();
                                                 }))
                                         })
@@ -1486,7 +1490,10 @@ mod tests {
             ..OrbWalletState::default()
         };
         wallet.claiming_ids.insert("ach_1".to_owned());
-        assert_eq!(apply_achievement_claim_result(&mut wallet, "ach_1", false, None), None);
+        assert_eq!(
+            apply_achievement_claim_result(&mut wallet, "ach_1", false, None),
+            None
+        );
         assert!(wallet.claim_error);
         assert!(!wallet.claiming_ids.contains("ach_1"));
         assert_eq!(wallet.challenges[0].status, ChallengeStatus::Claimable);

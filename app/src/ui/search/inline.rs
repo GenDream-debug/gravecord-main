@@ -389,7 +389,9 @@ impl Root {
                     .child({
                         let mut label = String::new();
                         let mut highlights = Vec::new();
-                        for (part, tag) in dc_intl::format_runs("rCnaoo", &[("value", text.trim().into())]) {
+                        for (part, tag) in
+                            dc_intl::format_runs("rCnaoo", &[("value", text.trim().into())])
+                        {
                             let start = label.len();
                             label.push_str(&part);
                             if tag.as_deref() == Some("$b") {

@@ -402,7 +402,9 @@ impl Root {
                     let slot_id = slot["id"].as_str()?.to_owned();
                     let canceled = slot["canceled"].as_bool().unwrap_or(false);
                     let cooldown_iso = slot["cooldown_ends_at"].as_str().filter(|s| !s.is_empty());
-                    let guild_sub = slot.get("premium_guild_subscription").filter(|v| !v.is_null());
+                    let guild_sub = slot
+                        .get("premium_guild_subscription")
+                        .filter(|v| !v.is_null());
                     let guild_id = guild_sub.and_then(|gs| {
                         gs["guild_id"]
                             .as_u64()
@@ -505,8 +507,8 @@ impl Root {
                     let guild_id = row.guild_id;
                     let canceled = row.canceled;
                     let has_guild = guild_id.is_some();
-                    let icon_image = guild_id
-                        .and_then(|gid| self.images.get(&format!("guild:{gid}")).cloned());
+                    let icon_image =
+                        guild_id.and_then(|gid| self.images.get(&format!("guild:{gid}")).cloned());
                     let badge = div()
                         .size(px(40.))
                         .rounded(px(10.))

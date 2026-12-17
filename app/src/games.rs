@@ -632,21 +632,15 @@ fn load_disk_cache_into(shared: &Mutex<Shared>, wake: &WakeSignal) {
             generation,
         } = &mut *guard;
         let lists = Arc::make_mut(lists);
-        if !*games_from_net
-            && let Some(games) = games
-        {
+        if !*games_from_net && let Some(games) = games {
             lists.games = games;
             updated = true;
         }
-        if !*non_games_from_net
-            && let Some(non_games) = non_games
-        {
+        if !*non_games_from_net && let Some(non_games) = non_games {
             lists.non_games = non_games;
             updated = true;
         }
-        if !*blocklist_from_net
-            && let Some(blocklist) = blocklist
-        {
+        if !*blocklist_from_net && let Some(blocklist) = blocklist {
             lists.blocklist = blocklist;
             updated = true;
         }
@@ -1411,7 +1405,8 @@ mod tests {
             blocklist: Blocklist::default(),
         };
         let index = dc_detect::Index::build(&lists, dc_detect::matcher::WINDOWS);
-        let titles = std::collections::HashMap::from([(4242_u32, "Halloween: The Game".to_owned())]);
+        let titles =
+            std::collections::HashMap::from([(4242_u32, "Halloween: The Game".to_owned())]);
         let scan = scan_with_inputs(
             &lists,
             &index,
@@ -1506,7 +1501,10 @@ mod tests {
         ];
         let windows = std::collections::HashSet::from([2001, 2002]);
         let titles = std::collections::HashMap::from([
-            (2001_u32, "Dying Light 2 - YouTube - Google Chrome".to_owned()),
+            (
+                2001_u32,
+                "Dying Light 2 - YouTube - Google Chrome".to_owned(),
+            ),
             (2002_u32, "Dying Light 2 on Steam".to_owned()),
         ]);
         let scan = scan_with_inputs(

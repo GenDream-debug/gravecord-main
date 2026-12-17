@@ -6,7 +6,9 @@
 use super::{FETCH_PREFIX, text};
 use crate::ui::tooltip::{Side, Tip};
 use crate::ui::{Root, color, icon};
-use gpui::{AnyElement, Context, Div, IntoElement, SharedString, Window, div, prelude::*, px, rgba};
+use gpui::{
+    AnyElement, Context, Div, IntoElement, SharedString, Window, div, prelude::*, px, rgba,
+};
 use serde_json::Value;
 
 pub(super) const NITRO_TIER_2_SKU: &str = "521847234246082599";
@@ -229,7 +231,8 @@ impl Root {
         } else {
             self.editor_wishlist_preview(sku, 90., window, cx)
         };
-        let group_name = SharedString::from(format!("profile-editor-wishlist-suggest-{target_sku}"));
+        let group_name =
+            SharedString::from(format!("profile-editor-wishlist-suggest-{target_sku}"));
         let heart = self.wishlist_heart_overlay(
             "pe-wl-s",
             group_name.clone(),
@@ -442,7 +445,10 @@ mod tests {
         ];
         let hearted = vec!["sku2".to_owned(), NITRO_TIER_2_SKU.to_owned()];
         // Already hearted Nitro SKU disables the empty-SKU takeover tile; hearted gifts are omitted.
-        assert_eq!(suggested(&gifts, &hearted, false), vec!["sku1", "sku3", "sku4"]);
+        assert_eq!(
+            suggested(&gifts, &hearted, false),
+            vec!["sku1", "sku3", "sku4"]
+        );
         assert_eq!(
             suggested(&gifts, &["sku2".to_owned()], true),
             vec!["", "sku1", "sku3", "sku4"]
