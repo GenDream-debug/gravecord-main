@@ -72,7 +72,7 @@ $exeHash = (Get-FileHash (Join-Path $stageDir "gravecord.exe") -Algorithm SHA256
 ) | Set-Content -Path $sumsPath -Encoding ASCII
 
 Write-Host ""
-Write-Host "Release artifacts ready in $distRoot:" -ForegroundColor Green
+Write-Host "Release artifacts ready in ${distRoot}:" -ForegroundColor Green
 Write-Host "  - Gravecord-windows-x64-portable.zip ($zipHash)"
 Write-Host "  - SHA256SUMS.txt"
 Write-Host ""
