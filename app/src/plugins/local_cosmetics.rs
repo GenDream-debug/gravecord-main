@@ -1,0 +1,723 @@
+//! Device-local overrides and opt-in shared decoration packs. Keep account data separate from plugin backups and Discord's profile JSON.
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use dc_state::{Id, collectibles::AvatarDecoration, display_name_styles::DisplayNameStyles};
+use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::{
+    collections::BTreeMap,
+    io::{Read as _, Write as _},
+};
+
+pub(crate) const SHARE_PREFIX: &str = "gravecord-decor:v1:";
+const MAX_SHARE_TOKEN_LEN: usize = 131_072;
+const MAX_SHARE_JSON_LEN: usize = 256 * 1024;
+const MAX_SHARE_ENTRIES: usize = 200;
+const MAX_URL_LEN: usize = 2048;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct UserCosmetics {
+    pub avatar_decoration: Option<AvatarDecoration>,
+    pub nameplate_picture: Option<String>,
+    pub nameplate_palette: Option<String>,
+    pub profile_effect_sku: Option<Id>,
+    pub profile_frame_sku: Option<Id>,
+    pub banner: Option<String>,
+    pub custom_avatar: Option<String>,
+    pub theme_colors: Option<[u32; 2]>,
+    pub name_style: Option<DisplayNameStyles>,
+}
+
+pub(crate) fn is_safe_http_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_URL_LEN {
+        return false;
+    }
+    let Ok(parsed) = reqwest::Url::parse(trimmed) else {
+        return false;
+    };
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some()
+}
+
+fn is_safe_asset_hash(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= 128
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+fn starts_with_file_scheme(trimmed: &str) -> bool {
+    trimmed
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file:"))
+}
+
+fn sanitize_http_field(opt: Option<String>, stripped_local: &mut bool) -> Option<String> {
+    let raw = opt?;
+    let trimmed = raw.trim();
+    if starts_with_file_scheme(trimmed) {
+        *stripped_local = true;
+        return None;
+    }
+    is_safe_http_url(trimmed).then(|| trimmed.to_owned())
+}
+
+fn sanitize_nameplate_picture(opt: Option<String>, stripped_local: &mut bool) -> Option<String> {
+    let raw = opt?;
+    let trimmed = raw.trim();
+    if starts_with_file_scheme(trimmed) {
+        *stripped_local = true;
+        return None;
+    }
+    if !trimmed.is_empty()
+        && trimmed.len() <= 32
+        && trimmed.bytes().all(|b| b.is_ascii_digit())
+        && trimmed.parse::<u64>().is_ok_and(|n| n > 0)
+    {
+        return Some(trimmed.to_owned());
+    }
+    is_safe_http_url(trimmed).then(|| trimmed.to_owned())
+}
+
+fn sanitize_decoration(
+    opt: Option<AvatarDecoration>,
+    stripped_local: &mut bool,
+) -> Option<AvatarDecoration> {
+    let mut deco = opt?;
+    deco.expires_at = None;
+    deco.asset = deco.asset.and_then(|asset| {
+        let trimmed = asset.trim();
+        if starts_with_file_scheme(trimmed) {
+            *stripped_local = true;
+            return None;
+        }
+        if trimmed.contains("://") {
+            is_safe_http_url(trimmed).then(|| trimmed.to_owned())
+        } else {
+            is_safe_asset_hash(trimmed).then(|| trimmed.to_owned())
+        }
+    });
+    if deco.sku_id == 0 && deco.asset.is_none() {
+        None
+    } else {
+        Some(deco)
+    }
+}
+
+fn truncate_str(raw: String, max_chars: usize) -> String {
+    raw.trim().chars().take(max_chars).collect()
+}
+
+impl UserCosmetics {
+    fn key(id: Id) -> String {
+        format!("local_self:{id}")
+    }
+
+    pub fn load(id: Id) -> Self {
+        crate::storage::get(&Self::key(id))
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, id: Id) {
+        if self == &Self::default() {
+            crate::storage::remove(&Self::key(id));
+        } else if let Ok(value) = serde_json::to_value(self) {
+            crate::storage::set(&Self::key(id), value);
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+
+    pub fn summary(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.avatar_decoration.is_some() {
+            out.push("Avatar Deco");
+        }
+        if self.nameplate_picture.is_some() {
+            out.push("Nameplate");
+        }
+        if self.profile_effect_sku.is_some() {
+            out.push("Effect");
+        }
+        if self.profile_frame_sku.is_some() {
+            out.push("Frame");
+        }
+        if self.banner.is_some() {
+            out.push("Banner");
+        }
+        if self.custom_avatar.is_some() {
+            out.push("Avatar");
+        }
+        if self.theme_colors.is_some() {
+            out.push("Theme");
+        }
+        if self.name_style.is_some() {
+            out.push("Name Style");
+        }
+        out
+    }
+
+    /// Clones cosmetics into a portable form for sharing, stripping local `file://` or invalid URLs.
+    pub fn sanitized_for_share(&self) -> (Self, bool) {
+        let mut stripped_local = false;
+        let out = Self {
+            avatar_decoration: sanitize_decoration(
+                self.avatar_decoration.clone(),
+                &mut stripped_local,
+            ),
+            nameplate_picture: sanitize_nameplate_picture(
+                self.nameplate_picture.clone(),
+                &mut stripped_local,
+            ),
+            nameplate_palette: self
+                .nameplate_palette
+                .as_ref()
+                .map(|p| truncate_str(p.clone(), 64))
+                .filter(|p| !p.is_empty()),
+            profile_effect_sku: self.profile_effect_sku.filter(|&id| id > 0),
+            profile_frame_sku: self.profile_frame_sku.filter(|&id| id > 0),
+            banner: sanitize_http_field(self.banner.clone(), &mut stripped_local),
+            custom_avatar: sanitize_http_field(self.custom_avatar.clone(), &mut stripped_local),
+            theme_colors: self
+                .theme_colors
+                .map(|[a, b]| [a & 0x00ff_ffff, b & 0x00ff_ffff]),
+            name_style: self.name_style.as_ref().map(|style| DisplayNameStyles {
+                font_id: style.font_id,
+                effect_id: style.effect_id,
+                colors: style
+                    .colors
+                    .iter()
+                    .take(8)
+                    .map(|c| c & 0x00ff_ffff)
+                    .collect(),
+            }),
+        };
+        (out, stripped_local)
+    }
+
+    /// Strictly validates cosmetics received from a shared payload (`file://` and unsafe URLs are dropped).
+    pub fn sanitized_from_share(self) -> Self {
+        let (clean, _) = self.sanitized_for_share();
+        clean
+    }
+}
+
+pub(crate) fn sharing_enabled() -> bool {
+    if !crate::plugin_on!("LocalCosmetics") {
+        return false;
+    }
+    crate::plugins::with(|state| {
+        state.value("LocalCosmetics", "shareDecorations") == serde_json::Value::Bool(true)
+    })
+}
+
+pub(crate) fn allow_others_to_edit() -> bool {
+    if !crate::plugin_on!("LocalCosmetics") {
+        return false;
+    }
+    crate::plugins::with(|state| {
+        state.value("LocalCosmetics", "allowOthersToEdit") != serde_json::Value::Bool(false)
+    })
+}
+
+pub(crate) fn auto_import_from_chat() -> bool {
+    if !sharing_enabled() {
+        return false;
+    }
+    crate::plugins::with(|state| {
+        state.value("LocalCosmetics", "autoImportFromChat") != serde_json::Value::Bool(false)
+    })
+}
+
+pub(crate) fn set_setting(key: &str, value: bool) {
+    crate::plugins::update(|state| {
+        state.set_value("LocalCosmetics", key, &serde_json::Value::Bool(value));
+    });
+}
+
+pub(crate) fn now_unix_secs() -> u64 {
+    chrono::Utc::now().timestamp().max(0) as u64
+}
+
+fn serialize_id<S: Serializer>(id: &Id, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&id.to_string())
+}
+
+fn deserialize_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Id, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    match value {
+        serde_json::Value::Number(num) => num
+            .as_u64()
+            .ok_or_else(|| serde::de::Error::custom("invalid numeric user id")),
+        serde_json::Value::String(text) => text
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| serde::de::Error::custom("invalid string user id")),
+        _ => Err(serde::de::Error::custom("expected string or integer user id")),
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct SharedEntry {
+    pub user_id: Id,
+    pub label: Option<String>,
+    #[serde(default = "default_true")]
+    pub editable: bool,
+    pub cosmetics: UserCosmetics,
+    pub updated_at: u64,
+    pub source_message_id: Option<Id>,
+}
+
+impl Default for SharedEntry {
+    fn default() -> Self {
+        Self {
+            user_id: 0,
+            label: None,
+            editable: true,
+            cosmetics: UserCosmetics::default(),
+            updated_at: 0,
+            source_message_id: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SharedCosmeticsStore {
+    pub entries: BTreeMap<Id, SharedEntry>,
+}
+
+impl SharedCosmeticsStore {
+    fn key(owner: Id) -> String {
+        format!("local_shared:{owner}")
+    }
+
+    pub fn load(owner: Id) -> Self {
+        let Some(raw) = crate::storage::get(&Self::key(owner)) else {
+            return Self::default();
+        };
+        let list: Vec<SharedEntry> = if raw.is_array() {
+            serde_json::from_value(raw).unwrap_or_default()
+        } else if let Some(obj) = raw.as_object() {
+            obj.values()
+                .filter_map(|v| serde_json::from_value(v.clone()).ok())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut entries = BTreeMap::new();
+        for mut entry in list {
+            if entry.user_id == 0 || entry.user_id == owner {
+                continue;
+            }
+            entry.cosmetics = entry.cosmetics.sanitized_from_share();
+            entry.label = entry
+                .label
+                .map(|l| truncate_str(l, 64))
+                .filter(|l| !l.is_empty());
+            entries.insert(entry.user_id, entry);
+        }
+        Self { entries }
+    }
+
+    pub fn save(&self, owner: Id) {
+        if self.entries.is_empty() {
+            crate::storage::remove(&Self::key(owner));
+        } else {
+            let list: Vec<&SharedEntry> = self.entries.values().collect();
+            if let Ok(value) = serde_json::to_value(list) {
+                crate::storage::set(&Self::key(owner), value);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ShareItem {
+    #[serde(serialize_with = "serialize_id", deserialize_with = "deserialize_id")]
+    pub user_id: Id,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default = "default_true")]
+    pub editable: bool,
+    #[serde(default)]
+    pub updated_at: u64,
+    #[serde(default)]
+    pub cosmetics: UserCosmetics,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct SharePayload {
+    pub v: u8,
+    pub entries: Vec<ShareItem>,
+}
+
+pub(crate) fn encode_share(items: &[ShareItem]) -> Result<String, &'static str> {
+    if items.is_empty() {
+        return Err("Nothing to share.");
+    }
+    if items.len() > MAX_SHARE_ENTRIES {
+        return Err("Too many users in a single share pack.");
+    }
+    let clean_items: Vec<ShareItem> = items
+        .iter()
+        .filter(|item| item.user_id > 0)
+        .map(|item| {
+            let (cosmetics, _) = item.cosmetics.sanitized_for_share();
+            ShareItem {
+                user_id: item.user_id,
+                label: item
+                    .label
+                    .as_ref()
+                    .map(|l| truncate_str(l.clone(), 64))
+                    .filter(|l| !l.is_empty()),
+                editable: item.editable,
+                updated_at: item.updated_at,
+                cosmetics,
+            }
+        })
+        .collect();
+    if clean_items.is_empty() {
+        return Err("No valid user entries to share.");
+    }
+    let payload = SharePayload {
+        v: 1,
+        entries: clean_items,
+    };
+    let json = serde_json::to_vec(&payload).map_err(|_| "Failed to serialize share data.")?;
+    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
+    encoder
+        .write_all(&json)
+        .map_err(|_| "Failed to compress share data.")?;
+    let compressed = encoder
+        .finish()
+        .map_err(|_| "Failed to finish share compression.")?;
+    let token = format!("{SHARE_PREFIX}{}", URL_SAFE_NO_PAD.encode(compressed));
+    if token.len() > MAX_SHARE_TOKEN_LEN {
+        return Err("Share code exceeds the maximum allowed size.");
+    }
+    Ok(token)
+}
+
+pub(crate) fn extract_share_token(text: &str) -> Option<&str> {
+    let start = text.find(SHARE_PREFIX)?;
+    let rest = &text[start..];
+    let body = &rest[SHARE_PREFIX.len()..];
+    let len = body
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        .take(MAX_SHARE_TOKEN_LEN + 1)
+        .count();
+    if len == 0 || SHARE_PREFIX.len() + len > MAX_SHARE_TOKEN_LEN {
+        return None;
+    }
+    Some(&rest[..SHARE_PREFIX.len() + len])
+}
+
+fn validate_payload(payload: SharePayload) -> Option<SharePayload> {
+    if payload.v != 1 || payload.entries.is_empty() || payload.entries.len() > MAX_SHARE_ENTRIES {
+        return None;
+    }
+    let mut by_user = BTreeMap::new();
+    for item in payload.entries {
+        if item.user_id == 0 {
+            continue;
+        }
+        let clean = ShareItem {
+            user_id: item.user_id,
+            label: item
+                .label
+                .map(|l| truncate_str(l, 64))
+                .filter(|l| !l.is_empty()),
+            editable: item.editable,
+            updated_at: item.updated_at,
+            cosmetics: item.cosmetics.sanitized_from_share(),
+        };
+        by_user.insert(clean.user_id, clean);
+    }
+    if by_user.is_empty() {
+        return None;
+    }
+    Some(SharePayload {
+        v: 1,
+        entries: by_user.into_values().collect(),
+    })
+}
+
+pub(crate) fn decode_share(input: &str) -> Option<SharePayload> {
+    if let Some(token) = extract_share_token(input) {
+        let encoded = &token[SHARE_PREFIX.len()..];
+        let compressed = URL_SAFE_NO_PAD.decode(encoded).ok()?;
+        let mut decoder = DeflateDecoder::new(compressed.as_slice()).take(MAX_SHARE_JSON_LEN as u64 + 1);
+        let mut json = Vec::new();
+        decoder.read_to_end(&mut json).ok()?;
+        if json.len() > MAX_SHARE_JSON_LEN {
+            return None;
+        }
+        let payload: SharePayload = serde_json::from_slice(&json).ok()?;
+        return validate_payload(payload);
+    }
+    let trimmed = input.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_SHARE_JSON_LEN || !trimmed.starts_with('{') {
+        return None;
+    }
+    if let Ok(payload) = serde_json::from_str::<SharePayload>(trimmed) {
+        return validate_payload(payload);
+    }
+    if let Ok(item) = serde_json::from_str::<ShareItem>(trimmed) {
+        return validate_payload(SharePayload {
+            v: 1,
+            entries: vec![item],
+        });
+    }
+    None
+}
+
+pub(crate) fn parse_message_share(content: &str) -> Option<SharePayload> {
+    if !content.contains(SHARE_PREFIX) {
+        return None;
+    }
+    decode_share(content)
+}
+
+pub(crate) fn should_auto_import(
+    owner: Id,
+    author_id: Id,
+    message_id: Id,
+    item: &ShareItem,
+    existing: Option<&SharedEntry>,
+) -> bool {
+    if item.user_id != author_id || item.user_id == owner || item.user_id == 0 {
+        return false;
+    }
+    if let Some(prev) = existing {
+        if let Some(prev_msg) = prev.source_message_id
+            && message_id <= prev_msg
+        {
+            return false;
+        }
+        if item.updated_at < prev.updated_at {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_cosmetics_legacy_defaults_and_account_isolation() {
+        let c: UserCosmetics =
+            serde_json::from_str(r#"{"theme_colors":[1,2],"profile_frame_sku":30}"#).unwrap();
+        assert_eq!(c.profile_effect_sku, None);
+        assert_ne!(UserCosmetics::key(2), UserCosmetics::key(3));
+        assert_ne!(
+            SharedCosmeticsStore::key(2),
+            SharedCosmeticsStore::key(3)
+        );
+        assert_eq!(
+            serde_json::from_value::<UserCosmetics>(serde_json::to_value(&c).unwrap()).unwrap(),
+            c
+        );
+    }
+
+    #[test]
+    fn share_codec_round_trips_and_sanitizes_urls() {
+        let item = ShareItem {
+            user_id: 123_456_789_012_345_678,
+            label: Some("Alice".into()),
+            editable: true,
+            updated_at: 1_700_000_000,
+            cosmetics: UserCosmetics {
+                avatar_decoration: Some(AvatarDecoration {
+                    sku_id: 42,
+                    asset: Some("a_abc_123".into()),
+                    expires_at: Some(999.0),
+                }),
+                nameplate_picture: Some("777".into()),
+                nameplate_palette: Some("sky".into()),
+                profile_effect_sku: Some(1001),
+                profile_frame_sku: Some(2002),
+                banner: Some("file:///C:/Users/secret.png".into()),
+                custom_avatar: Some("https://cdn.example.com/avatar.webp".into()),
+                theme_colors: Some([0x1122_3344, 0xffaa_bbcc]),
+                name_style: Some(DisplayNameStyles {
+                    font_id: 8,
+                    effect_id: 3,
+                    colors: vec![0xff11_2233],
+                }),
+            },
+        };
+        let (clean, stripped) = item.cosmetics.sanitized_for_share();
+        assert!(stripped);
+        assert_eq!(clean.banner, None);
+        assert_eq!(
+            clean.custom_avatar.as_deref(),
+            Some("https://cdn.example.com/avatar.webp")
+        );
+
+        let token = encode_share(&[item]).unwrap();
+        assert!(token.starts_with(SHARE_PREFIX));
+        let msg = format!("Check my decorations!\n{token}\nHope you like it!");
+        let decoded = parse_message_share(&msg).unwrap();
+        assert_eq!(decoded.entries.len(), 1);
+        let got = &decoded.entries[0];
+        assert_eq!(got.user_id, 123_456_789_012_345_678);
+        assert!(got.editable);
+        assert_eq!(got.cosmetics.banner, None);
+        assert_eq!(
+            got.cosmetics.custom_avatar.as_deref(),
+            Some("https://cdn.example.com/avatar.webp")
+        );
+        assert_eq!(got.cosmetics.theme_colors, Some([0x223344, 0xaabbcc]));
+        assert_eq!(
+            got.cosmetics.avatar_decoration.as_ref().unwrap().expires_at,
+            None
+        );
+    }
+
+    #[test]
+    fn share_decode_rejects_file_urls_invalid_versions_and_oversized_payloads() {
+        let raw_json = r#"{
+            "v": 1,
+            "entries": [{
+                "user_id": "99",
+                "editable": false,
+                "cosmetics": {
+                    "banner": "file:///etc/passwd",
+                    "custom_avatar": "https://user:pass@evil.example/a.png",
+                    "avatar_decoration": { "sku_id": 0, "asset": "file:///C:/x.png" },
+                    "nameplate_picture": "javascript:alert(1)"
+                }
+            }]
+        }"#;
+        let decoded = decode_share(raw_json).unwrap();
+        assert!(!decoded.entries[0].editable);
+        assert!(decoded.entries[0].cosmetics.is_empty());
+
+        assert!(decode_share(r#"{"v":2,"entries":[]}"#).is_none());
+        assert!(parse_message_share("hello world").is_none());
+
+        // Oversized deflated JSON should be rejected by the decompression cap.
+        let huge = format!(r#"{{"v":1,"entries":[{{"user_id":"1","label":"{}","cosmetics":{{}}}}]}}"#, "a".repeat(MAX_SHARE_JSON_LEN + 1024));
+        let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
+        encoder.write_all(huge.as_bytes()).unwrap();
+        let compressed = encoder.finish().unwrap();
+        let huge_token = format!("{SHARE_PREFIX}{}", URL_SAFE_NO_PAD.encode(compressed));
+        assert!(decode_share(&huge_token).is_none());
+    }
+
+    #[test]
+    fn auto_import_prevents_spoofing_and_stale_replays() {
+        let item = ShareItem {
+            user_id: 200,
+            label: Some("Bob".into()),
+            editable: true,
+            updated_at: 500,
+            cosmetics: UserCosmetics::default(),
+        };
+        // Spoofed user_id (author 300 posting for user 200) must NOT auto-import.
+        assert!(!should_auto_import(100, 300, 10, &item, None));
+        // Own user_id must NOT auto-import over local self.
+        assert!(!should_auto_import(200, 200, 10, &item, None));
+        // Matching author auto-imports when newer.
+        assert!(should_auto_import(100, 200, 10, &item, None));
+
+        let existing = SharedEntry {
+            user_id: 200,
+            label: Some("Bob".into()),
+            editable: true,
+            cosmetics: UserCosmetics::default(),
+            updated_at: 500,
+            source_message_id: Some(10),
+        };
+        assert!(!should_auto_import(100, 200, 9, &item, Some(&existing)));
+        assert!(!should_auto_import(100, 200, 10, &item, Some(&existing)));
+        assert!(should_auto_import(100, 200, 11, &item, Some(&existing)));
+
+        let older = ShareItem {
+            updated_at: 400,
+            ..item
+        };
+        assert!(!should_auto_import(100, 200, 12, &older, Some(&existing)));
+    }
+
+    #[test]
+    fn share_round_trips_https_banner_and_maintains_v1_backward_compat() {
+        let mut mine = UserCosmetics {
+            banner: Some("https://cdn.example.com/banner.gif".into()),
+            profile_frame_sku: Some(42),
+            ..UserCosmetics::default()
+        };
+        assert!(mine.summary().contains(&"Banner"));
+        assert!(mine.summary().contains(&"Frame"));
+
+        let (_, stripped_from_item) = mine.sanitized_for_share();
+        assert!(!stripped_from_item);
+        let item = ShareItem {
+            user_id: 777,
+            label: Some("Alice".into()),
+            editable: false,
+            updated_at: 1234,
+            cosmetics: mine.clone(),
+        };
+        let code = encode_share(&[item]).unwrap();
+        let msg = format!("Check my look: {code}");
+        let parsed = parse_message_share(&msg).expect("message share code parses");
+        assert_eq!(parsed.entries.len(), 1);
+        assert_eq!(
+            parsed.entries[0].cosmetics.banner.as_deref(),
+            Some("https://cdn.example.com/banner.gif")
+        );
+        assert_eq!(parsed.entries[0].cosmetics.profile_frame_sku, Some(42));
+
+        // Plain http:// URLs are also allowed and preserved; file:// banners are stripped.
+        mine.banner = Some("http://example.org/banner.png".into());
+        let (sanitized_http, stripped_http) = mine.sanitized_for_share();
+        assert!(!stripped_http);
+        assert_eq!(
+            sanitized_http.banner.as_deref(),
+            Some("http://example.org/banner.png")
+        );
+
+        let local_only = UserCosmetics {
+            banner: Some("file:///C:/Users/Test/banner.png".into()),
+            ..UserCosmetics::default()
+        };
+        let (clean_local, stripped_file) = local_only.sanitized_for_share();
+        assert!(stripped_file);
+        assert_eq!(clean_local.banner, None);
+
+        // Backward compatibility: older v1 payloads without a "banner" key still decode cleanly.
+        let legacy_json = r#"{
+            "v": 1,
+            "entries": [{
+                "user_id": "55",
+                "label": "Legacy",
+                "editable": true,
+                "cosmetics": {
+                    "profile_effect_sku": 9001,
+                    "custom_avatar": "https://cdn.example.com/av.png"
+                }
+            }]
+        }"#;
+        let legacy = decode_share(legacy_json).expect("legacy v1 payload parses");
+        assert_eq!(legacy.entries.len(), 1);
+        assert_eq!(legacy.entries[0].cosmetics.banner, None);
+        assert_eq!(legacy.entries[0].cosmetics.profile_effect_sku, Some(9001));
+    }
+}
