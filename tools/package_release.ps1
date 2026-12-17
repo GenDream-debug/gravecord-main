@@ -33,9 +33,9 @@ if ($extraPaths.Count -gt 0) {
 
 $vcvars = "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
 if (Test-Path $vcvars) {
-    cmd /c "`"$vcvars`" >nul && cargo +stable build -p gravecord --release"
+    cmd /c "`"$vcvars`" >nul && cargo build -p gravecord --release"
 } else {
-    cargo +stable build -p gravecord --release
+    cargo build -p gravecord --release
 }
 if ($LASTEXITCODE -ne 0) { throw "Release build failed with exit code $LASTEXITCODE" }
 
