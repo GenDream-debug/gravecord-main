@@ -54,10 +54,26 @@ Copy-Item (Join-Path $repoRoot "LICENSE") (Join-Path $stageDir "LICENSE") -Force
 $assetsDst = Join-Path $stageDir "app\assets"
 New-Item -ItemType Directory -Force -Path $assetsDst | Out-Null
 Copy-Item (Join-Path $repoRoot "app\assets\*") $assetsDst -Recurse -Force
+# Never ship a stale local build placed next to the runtime assets.
+$staleExe = Join-Path $assetsDst "gravecord.exe"
+if (Test-Path $staleExe) { Remove-Item $staleExe -Force }
 
-# Copy VC++ 14.x x64 runtime DLLs if present
-$crtGlob = "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Redist\MSVC\*\x64\Microsoft.VC143.CRT\*.dll"
-$crtDlls = Get-ChildItem $crtGlob -ErrorAction SilentlyContinue
+# Copy the VC++ 14.x x64 runtime DLLs next to the exe so the portable folder runs on a clean machine.
+$crtGlobs = @(
+    "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Redist\MSVC\*\x64\Microsoft.VC143.CRT\*.dll",
+    "C:\Program Files\Microsoft Visual Studio\2022\*\VC\Redist\MSVC\*\x64\Microsoft.VC143.CRT\*.dll"
+)
+if ($env:VCToolsRedistDir) {
+    $crtGlobs += (Join-Path $env:VCToolsRedistDir "x64\Microsoft.VC143.CRT\*.dll")
+}
+$crtDlls = @()
+foreach ($crtGlob in $crtGlobs) {
+    $crtDlls += Get-ChildItem $crtGlob -ErrorAction SilentlyContinue
+}
+$crtDlls = $crtDlls | Sort-Object Name -Unique
+if (-not $crtDlls) {
+    throw "VC++ x64 CRT redistributable DLLs not found; cannot build a self-contained portable package"
+}
 foreach ($dll in $crtDlls) {
     Copy-Item $dll.FullName (Join-Path $stageDir $dll.Name) -Force
 }

@@ -35,6 +35,9 @@ jobs:
       - name: Install NASM
         run: choco install nasm -y
 
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@v2
+
       - name: Build & package portable archive
         shell: pwsh
         run: |
