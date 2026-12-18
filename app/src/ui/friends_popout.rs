@@ -119,7 +119,10 @@ impl Root {
         } else {
             pending_incoming_friend_count(&self.stores.relationships)
         };
-        let popout_h = (self.viewport.1 * 0.80).clamp(260., 560.);
+        let top = self.title_popout_top();
+        let popout_h = (self.viewport.1 * 0.80)
+            .clamp(260., 560.)
+            .min((self.viewport.1 - top - 8.).max(1.));
 
         let mut rows_data: Vec<_> = self
             .stores
@@ -305,6 +308,7 @@ impl Root {
                                                     .child(match avatar {
                                                         Some(image) => img(image)
                                                             .size_full()
+                                                            .rounded_full()
                                                             .object_fit(ObjectFit::Cover)
                                                             .into_any_element(),
                                                         None => div()
@@ -462,7 +466,7 @@ impl Root {
             .occlude()
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .absolute()
-            .top(px(36.))
+            .top(px(top))
             .right(px(56.))
             .w(px(350.))
             .h(px(popout_h))
@@ -551,6 +555,7 @@ impl Root {
             deferred(
                 div()
                     .id("friends-popout-backdrop")
+                    .occlude()
                     .absolute()
                     .inset_0()
                     .on_mouse_down(

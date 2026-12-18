@@ -14,6 +14,7 @@
 pub mod av1_obu;
 pub mod background;
 pub mod camera;
+pub mod clip_opus;
 pub mod decode;
 pub mod gpu;
 pub mod h264;
@@ -99,6 +100,14 @@ pub enum Error {
     /// The caller passed settings or an id that cannot work.
     #[error("invalid argument: {0}")]
     Invalid(String),
+    /// Windows denied programmatic access to the selected screen or window.
+    #[error(
+        "Windows blocked screen capture. Check screen capture access in Windows privacy settings."
+    )]
+    WindowsCaptureDenied,
+    /// The capture device was disconnected while streaming.
+    #[error("{0}")]
+    DeviceDisconnected(String),
     /// The device or source is gone, busy, or blocked by the system.
     #[error("{0}")]
     Unavailable(String),
@@ -116,6 +125,10 @@ impl From<&'static str> for Error {
 }
 
 impl Error {
+    pub fn device_disconnected(message: impl Into<String>) -> Self {
+        Self::DeviceDisconnected(message.into())
+    }
+
     pub(crate) fn unavailable(message: impl Into<String>) -> Self {
         Self::Unavailable(message.into())
     }

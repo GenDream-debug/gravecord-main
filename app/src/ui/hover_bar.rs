@@ -686,9 +686,10 @@ impl Root {
         })
     }
 
-    /// True while a message context menu or hover-bar reaction picker locks row hover switching.
+    /// Keep hover controls out of the way while dragging through the chat.
     pub(super) fn message_hover_locked(&self) -> bool {
-        self.menu.is_some()
+        self.selection.borrow().is_dragging()
+            || self.menu.is_some()
             || self
                 .picker
                 .as_ref()

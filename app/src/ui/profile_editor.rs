@@ -7,6 +7,7 @@
 //! written when the save bar's button is pressed (module 631670, 159001 and 207803 build the requests).
 
 mod activity;
+mod banner;
 pub(super) mod colour;
 mod geometry;
 mod panel;
@@ -76,6 +77,18 @@ impl Kind {
     }
 }
 
+/// Main-profile values displayed on a server profile when the server has no override
+/// (`DisplayProfile` of module 527212). Display only: never written into a server save.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Inherited {
+    pub bio: String,
+    pub pronouns: String,
+    pub banner: Option<String>,
+    pub accent_color: Option<u32>,
+    pub theme_colors: Option<[u32; 2]>,
+    pub equipped: Equipped,
+}
+
 /// What the profile has on it now, read from the account's user and its profile payload.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Saved {
@@ -85,10 +98,201 @@ pub(super) struct Saved {
     pub accent_color: Option<u32>,
     pub theme_colors: Option<[u32; 2]>,
     pub equipped: Equipped,
+    /// Server-scoped nameplate sku id (`guild_member.collectibles.nameplate`).
+    pub nameplate: Option<Id>,
+    /// Main-profile choices displayed when the server has no override.
+    pub inherited: Inherited,
     pub widgets: Vec<UserWidget>,
 }
 
+/// Module 919395 `lw` + module 527212 `getPreviewBio` / `getPreviewPronouns`:
+/// display value for text fields on main and server profiles.
+pub(super) fn resolve_text<'a>(
+    pending: Option<&'a str>,
+    saved: &'a str,
+    inherited: &'a str,
+    guild: bool,
+) -> &'a str {
+    match pending {
+        Some("") => {
+            if guild {
+                inherited
+            } else {
+                ""
+            }
+        }
+        Some(value) => value,
+        None => {
+            if !saved.is_empty() {
+                saved
+            } else if guild {
+                inherited
+            } else {
+                ""
+            }
+        }
+    }
+}
+
+/// Module 527212 `getPreviewThemeColors`: pending pair, else main fallback on reset, else own or inherited.
+pub(super) fn resolve_theme_colors(
+    pending: Option<Option<[u32; 2]>>,
+    saved: Option<[u32; 2]>,
+    inherited: Option<[u32; 2]>,
+    guild: bool,
+) -> Option<[u32; 2]> {
+    match pending {
+        Some(Some(pair)) => Some(pair),
+        Some(None) => guild.then_some(inherited).flatten(),
+        None => saved.or_else(|| guild.then_some(inherited).flatten()),
+    }
+}
+
+/// Module 919395 `lw` for optional values (decoration, nameplate, name styles, effect, frame).
+pub(super) fn resolve_option<T>(
+    pending: Option<Option<T>>,
+    saved: Option<T>,
+    inherited: Option<T>,
+    guild: bool,
+) -> Option<T> {
+    match pending {
+        Some(None) => guild.then_some(inherited).flatten(),
+        Some(Some(value)) => Some(value),
+        None => saved.or_else(|| guild.then_some(inherited).flatten()),
+    }
+}
+
+/// Module 684732 `l`: whether this profile currently carries its own theme colours (saved or pending).
+pub(super) fn has_own_theme_colors(
+    pending: Option<Option<[u32; 2]>>,
+    saved: Option<[u32; 2]>,
+) -> bool {
+    match pending {
+        None => saved.is_some(),
+        Some(choice) => choice.is_some(),
+    }
+}
+
+fn parse_theme_colors(profile: &Value) -> Option<[u32; 2]> {
+    let list = profile["theme_colors"].as_array()?;
+    let a = list.first()?.as_u64()? as u32;
+    let b = list.get(1)?.as_u64()? as u32;
+    Some([a, b])
+}
+
+/// Parses `Saved` for `guild` from a `/users/{id}/profile` response without leaking main-profile
+/// values into a server profile's own saved fields when `guild_member_profile` is null or empty.
+pub(super) fn parse_saved_from_profile(
+    body: &Value,
+    main_fallback: Option<&Value>,
+    guild: Option<Id>,
+    now: f64,
+) -> Saved {
+    let color = |value: &Value| value.as_u64().map(|number| number as u32);
+    let main_body = if body["user_profile"].is_object() {
+        body
+    } else {
+        main_fallback.unwrap_or(body)
+    };
+    let main_profile = &main_body["user_profile"];
+    let main_bio = main_profile["bio"].as_str().unwrap_or_default().to_owned();
+    let main_pronouns = main_profile["pronouns"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let main_banner = banner::banner_at(main_body, None).map(str::to_owned);
+    let main_accent =
+        color(&main_profile["accent_color"]).or_else(|| color(&main_body["user"]["accent_color"]));
+    let main_theme = parse_theme_colors(main_profile);
+    let main_equipped = banner::equipped_at(main_body, None, now);
+
+    let Some(gid) = guild else {
+        return Saved {
+            bio: main_bio,
+            pronouns: main_pronouns,
+            banner: main_banner,
+            accent_color: main_accent,
+            theme_colors: main_theme,
+            equipped: main_equipped,
+            nameplate: None,
+            inherited: Inherited::default(),
+            widgets: Vec::new(),
+        };
+    };
+
+    let for_guild = body["guild_member_profile"].is_object()
+        && body["guild_member_profile"]["guild_id"]
+            .as_str()
+            .and_then(|s| s.parse::<Id>().ok())
+            == Some(gid);
+    let (bio, pronouns, accent_color, theme_colors) = if for_guild {
+        let gp = &body["guild_member_profile"];
+        (
+            gp["bio"].as_str().unwrap_or_default().to_owned(),
+            gp["pronouns"].as_str().unwrap_or_default().to_owned(),
+            color(&gp["accent_color"]),
+            parse_theme_colors(gp),
+        )
+    } else {
+        (String::new(), String::new(), None, None)
+    };
+    let other_guild = body["guild_member_profile"].is_object() && !for_guild;
+    let nameplate = if !other_guild {
+        body["guild_member"]["collectibles"]["nameplate"]["sku_id"]
+            .as_str()
+            .and_then(|s| s.parse::<Id>().ok())
+    } else {
+        None
+    };
+    Saved {
+        bio,
+        pronouns,
+        banner: banner::banner_at(body, guild).map(str::to_owned),
+        accent_color,
+        theme_colors,
+        equipped: banner::equipped_at(body, guild, now),
+        nameplate,
+        inherited: Inherited {
+            bio: main_bio,
+            pronouns: main_pronouns,
+            banner: main_banner,
+            accent_color: main_accent,
+            theme_colors: main_theme,
+            equipped: main_equipped,
+        },
+        widgets: Vec::new(),
+    }
+}
+
+/// Switching profiles, closing the editor or completing a save retires
+/// any older GET. A late banner must never replace the new selection.
+#[derive(Default)]
+pub(super) struct ProfileFetch(Option<String>);
+
+impl ProfileFetch {
+    fn start(&mut self) -> String {
+        let key = format!("{FETCH_PREFIX}profile:{}", next_profile_request());
+        self.0 = Some(key.clone());
+        key
+    }
+
+    fn accept(&mut self, key: &str) -> bool {
+        if self.0.as_deref() != Some(key) {
+            return false;
+        }
+        self.0 = None;
+        true
+    }
+}
+
+fn next_profile_request() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 pub(super) struct Open {
+    profile_fetch: ProfileFetch,
     /// `None` edits the main profile; `Some` a server profile.
     pub(super) guild: Option<Id>,
     pub(in crate::ui) pending: Pending,
@@ -96,8 +300,7 @@ pub(super) struct Open {
     mode: Mode,
     tab: Tab,
     picker: Option<picker::State>,
-    banner_color: Option<colour::State>,
-    theme_stop: Option<(usize, [u32; 2])>,
+    color_picker: Option<colour::State>,
     local_banner_menu: bool,
     pub(super) local_banner_url: Entity<Editor>,
     styles: Option<styles::State>,
@@ -124,8 +327,11 @@ pub(super) struct Open {
     item_upsell: Option<Kind>,
     /// The per-server profile upsell (module 63473) is up (`servers.rs`).
     guild_upsell: bool,
-    /// Preview Avatar Actions popout menu (module 641318 `B`: Change Avatar / Change Decoration).
+    /// Preview Avatar Actions popout menu (module 927071 `uY` / `uz`: Change/Remove Avatar & Decoration).
     avatar_menu_open: bool,
+    avatar_menu_dismissed_down: bool,
+    banner_menu_open: bool,
+    banner_menu_dismissed_down: bool,
     /// The status bubble's prompt, drawn once per open from the prompt list (module 645507).
     prompt: &'static str,
     /// The editor's sizes for the window it is drawn in (`geometry.rs`), updated every frame.
@@ -133,7 +339,7 @@ pub(super) struct Open {
     /// Harness only: the widget suggestions' `maxWidgetOptions` in place of the account's experiment.
     #[cfg(feature = "capture")]
     suggestions: Option<usize>,
-    saving: bool,
+    saving: Option<Box<save::SaveBatch>>,
     error: Option<String>,
     owned: Vec<Product>,
     offers: Vec<Product>,
@@ -143,15 +349,55 @@ pub(super) struct Open {
     stashed: std::collections::HashMap<Option<Id>, Pending>,
     pub(super) banner_image: Option<std::sync::Arc<gpui::Image>>,
     pub(super) _events: Vec<Subscription>,
-    /// The bio's in-place edit (927071): what it was when the field took the focus, for Escape.
-    bio_edit: BioEdit,
-    /// Focus, blur, Enter and Escape on the bio field, watched once the editor is drawn in a window.
-    bio_watch: Vec<Subscription>,
+    /// In-place edits (927071) keep the value from focus for Escape.
+    bio_edit: InlineEdit,
+    name_edit: InlineEdit,
+    pronouns_edit: InlineEdit,
+    field_watch: Vec<Subscription>,
 }
 
 impl Open {
     pub(super) fn has_changes(&self) -> bool {
         !self.pending.is_empty()
+    }
+
+    pub(super) fn preview_bio(&self) -> &str {
+        resolve_text(
+            self.pending.bio.as_deref(),
+            &self.saved.bio,
+            &self.saved.inherited.bio,
+            self.guild.is_some(),
+        )
+    }
+
+    pub(super) fn preview_pronouns(&self) -> &str {
+        resolve_text(
+            self.pending.pronouns.as_deref(),
+            &self.saved.pronouns,
+            &self.saved.inherited.pronouns,
+            self.guild.is_some(),
+        )
+    }
+
+    pub(super) fn preview_theme_colors(&self) -> Option<[u32; 2]> {
+        resolve_theme_colors(
+            self.pending.theme_colors,
+            self.saved.theme_colors,
+            self.saved.inherited.theme_colors,
+            self.guild.is_some(),
+        )
+    }
+
+    pub(super) fn has_own_theme_colors(&self) -> bool {
+        has_own_theme_colors(self.pending.theme_colors, self.saved.theme_colors)
+    }
+
+    pub(super) fn preview_accent_color(&self) -> Option<u32> {
+        self.pending
+            .accent_color
+            .flatten()
+            .or(self.saved.accent_color)
+            .or_else(|| self.guild.and(self.saved.inherited.accent_color))
     }
 }
 
@@ -198,8 +444,9 @@ pub(super) fn profile_field_style(
 /// The name, pronouns and bio fields: one line, and Enter leaves the text where it is (the field commits it, as
 /// 927071's in-place editors do, rather than sending and clearing it like a message box).
 pub(super) fn configure_profile_field(editor: &mut Editor) {
-    editor.set_single_line(true);
+    editor.set_scrolling_single_line();
     editor.set_keeps_text(true);
+    editor.set_reports_all_edits(true);
 }
 
 /// The bio field is the multi-line Slate editor of module 786826, not a one-line input: a bio keeps its line breaks
@@ -231,16 +478,27 @@ pub(super) fn pending_bio(text: &str, saved: &str) -> Option<String> {
     (bio != saved).then(|| bio.to_owned())
 }
 
-/// The bio field's edit (927071 `tC`'s in-place editor): it begins when the field takes the focus, Enter or the
-/// focus leaving commits it (`handleCommit`), and Escape cancels it (`handleCancel`), the bio going back to what it
-/// was when the edit began.
+/// Compare against the value for this profile, not another profile's display
+/// name. A blank field removes an override; an inherited name is unchanged.
+fn pending_name(text: &str, saved: Option<&str>, fallback: &str) -> Option<Option<String>> {
+    let name = committed_bio(text);
+    if name.is_empty() {
+        saved.map(|_| None)
+    } else if name == saved.unwrap_or(fallback) {
+        None
+    } else {
+        Some(Some(name.to_owned()))
+    }
+}
+
+/// An in-place edit (927071) commits on Enter or blur. Escape restores the value from focus.
 #[derive(Debug, Default)]
-pub(super) struct BioEdit {
+pub(super) struct InlineEdit {
     started: Option<String>,
 }
 
-impl BioEdit {
-    /// The field took the focus, holding the committed bio (`handleStartEditing`: `setEditedValue(value)`).
+impl InlineEdit {
+    /// The field took focus with its current value.
     pub(super) fn start(&mut self, committed: &str) {
         if self.started.is_none() {
             self.started = Some(committed.to_owned());
@@ -252,7 +510,7 @@ impl BioEdit {
         self.started.take().is_some()
     }
 
-    /// Escape: the edit ends; the bio it began with, to put back.
+    /// Escape restores the value the edit began with.
     pub(super) fn cancel(&mut self) -> Option<String> {
         self.started.take()
     }
@@ -263,13 +521,13 @@ impl BioEdit {
 }
 
 impl Root {
-    /// Whether the bio field has the keyboard: its Escape cancels the edit (927071 `onInputKeyDown` stops the
-    /// key there) instead of closing the editor.
-    pub(super) fn profile_editor_bio_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+    pub(super) fn profile_editor_inline_focused(&self, window: &Window, cx: &gpui::App) -> bool {
         use gpui::Focusable as _;
-        self.profile_editor
-            .as_ref()
-            .is_some_and(|open| open.bio.read(cx).focus_handle(cx).is_focused(window))
+        self.profile_editor.as_ref().is_some_and(|open| {
+            [&open.bio, &open.name, &open.pronouns]
+                .into_iter()
+                .any(|field| field.read(cx).focus_handle(cx).is_focused(window))
+        })
     }
 }
 
@@ -310,20 +568,100 @@ pub(super) fn bio_length_error(bio: &str, max_length: usize) -> Option<String> {
 }
 
 impl Root {
-    /// Watches the bio field's focus and keys once a window draws the editor: focus begins an edit, Enter commits
-    /// it and leaves the field, Escape puts the bio back and leaves the field, and any blur ends it (927071
-    /// `onInputKeyDown`, `onBlur`).
-    pub(super) fn profile_editor_watch_bio(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// 927071: Enter or blur commits a field. Escape restores the value from focus.
+    fn profile_editor_watch_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = self.profile_editor.as_ref() else {
             return;
         };
-        if !open.bio_watch.is_empty() {
+        if !open.field_watch.is_empty() {
             return;
         }
         use gpui::Focusable as _;
+        let name = open.name.clone();
+        let name_focus = name.read(cx).focus_handle(cx);
+        let pronouns = open.pronouns.clone();
+        let pronouns_focus = pronouns.read(cx).focus_handle(cx);
         let bio = open.bio.clone();
         let handle = bio.read(cx).focus_handle(cx);
         let watch = vec![
+            cx.on_focus(&name_focus, window, |this, _, cx| {
+                if let Some(open) = this.profile_editor.as_mut() {
+                    open.name_edit.start(open.name.read(cx).text());
+                }
+                cx.notify();
+            }),
+            cx.on_blur(&name_focus, window, |this, _, cx| {
+                if let Some(open) = this.profile_editor.as_mut() {
+                    open.name_edit.commit();
+                }
+                cx.notify();
+            }),
+            cx.subscribe_in(
+                &name,
+                window,
+                |this, editor, event: &EditorEvent, window, cx| {
+                    let Some(open) = this.profile_editor.as_mut() else {
+                        return;
+                    };
+                    match event {
+                        EditorEvent::Submit(_) => {
+                            open.name_edit.commit();
+                            window.blur(cx);
+                        }
+                        EditorEvent::Cancel => {
+                            if let Some(before) = open.name_edit.cancel() {
+                                editor.update(cx, |editor, _| editor.set_text(&before));
+                                this.profile_editor_set_name(&before);
+                            }
+                            window.blur(cx);
+                        }
+                        EditorEvent::Edited => this.profile_editor_set_name(editor.read(cx).text()),
+                    }
+                    cx.notify();
+                },
+            ),
+            cx.on_focus(&pronouns_focus, window, |this, _, cx| {
+                if let Some(open) = this.profile_editor.as_mut() {
+                    let committed = open
+                        .pending
+                        .pronouns
+                        .clone()
+                        .unwrap_or_else(|| open.saved.pronouns.clone());
+                    open.pronouns_edit.start(&committed);
+                }
+                cx.notify();
+            }),
+            cx.on_blur(&pronouns_focus, window, |this, _, cx| {
+                if let Some(open) = this.profile_editor.as_mut() {
+                    open.pronouns_edit.commit();
+                }
+                cx.notify();
+            }),
+            cx.subscribe_in(
+                &pronouns,
+                window,
+                |this, editor, event: &EditorEvent, window, cx| {
+                    let Some(open) = this.profile_editor.as_mut() else {
+                        return;
+                    };
+                    match event {
+                        EditorEvent::Submit(_) => {
+                            open.pronouns_edit.commit();
+                            window.blur(cx);
+                        }
+                        EditorEvent::Cancel => {
+                            if let Some(before) = open.pronouns_edit.cancel() {
+                                open.pending.pronouns =
+                                    (before != open.saved.pronouns).then_some(before.clone());
+                                editor.update(cx, |editor, _| editor.set_text(&before));
+                            }
+                            window.blur(cx);
+                        }
+                        EditorEvent::Edited => {}
+                    }
+                    cx.notify();
+                },
+            ),
             cx.on_focus(&handle, window, |this, _, cx| {
                 if let Some(open) = this.profile_editor.as_mut() {
                     let committed = open
@@ -367,7 +705,7 @@ impl Root {
             ),
         ];
         if let Some(open) = self.profile_editor.as_mut() {
-            open.bio_watch = watch;
+            open.field_watch = watch;
         }
     }
 
@@ -441,19 +779,12 @@ impl Root {
                 color("--input-placeholder-text-default").into(),
             );
             let mut editor = Editor::new(style, cx);
-            editor.set_single_line(true);
+            editor.set_scrolling_single_line();
             editor.set_placeholder(dc_intl::t!("5h0QOP").to_owned());
             editor
         });
         name.update(cx, |editor, _| editor.set_text(me.display_name()));
         let events = vec![
-            cx.subscribe(&name, |this, editor, event: &EditorEvent, cx| {
-                if matches!(event, EditorEvent::Edited) {
-                    let text = editor.read(cx).text().to_owned();
-                    this.profile_editor_set_name(text);
-                }
-                cx.notify();
-            }),
             cx.subscribe(&pronouns, |this, editor, event: &EditorEvent, cx| {
                 if matches!(event, EditorEvent::Edited) {
                     let text = editor.read(cx).text().to_owned();
@@ -483,15 +814,17 @@ impl Root {
             }),
         ];
         let guild = None;
+        let mut profile_fetch = ProfileFetch::default();
+        let key = profile_fetch.start();
         self.profile_editor = Some(Open {
+            profile_fetch,
             guild,
             pending: Pending::new(guild),
             saved: Saved::default(),
             mode: Mode::Main,
             tab: Tab::Board,
             picker: None,
-            banner_color: None,
-            theme_stop: None,
+            color_picker: None,
             local_banner_menu: false,
             local_banner_url,
             styles: None,
@@ -515,11 +848,14 @@ impl Root {
             item_upsell: None,
             guild_upsell: false,
             avatar_menu_open: false,
+            avatar_menu_dismissed_down: false,
+            banner_menu_open: false,
+            banner_menu_dismissed_down: false,
             prompt: preview::random_prompt(),
             geometry: geometry::Geometry::of(1280., 720.),
             #[cfg(feature = "capture")]
             suggestions: None,
-            saving: false,
+            saving: None,
             error: None,
             owned: Vec::new(),
             offers: Vec::new(),
@@ -527,17 +863,16 @@ impl Root {
             stashed: std::collections::HashMap::new(),
             banner_image: None,
             _events: events,
-            bio_edit: BioEdit::default(),
-            bio_watch: Vec::new(),
+            bio_edit: InlineEdit::default(),
+            name_edit: InlineEdit::default(),
+            pronouns_edit: InlineEdit::default(),
+            field_watch: Vec::new(),
         });
         if let Some(cached) = self.fetched.get(&format!("profile:{user_id}")).cloned() {
             self.profile_editor_apply_profile(&cached, true, cx);
         }
         for (key, route) in [
-            (
-                format!("{FETCH_PREFIX}profile"),
-                profile_route(user_id, guild),
-            ),
+            (key, profile_route(user_id, guild)),
             (
                 format!("{FETCH_PREFIX}purchases"),
                 PURCHASES_ROUTE.to_owned(),
@@ -583,6 +918,9 @@ impl Root {
         };
         if open.guild_upsell {
             open.guild_upsell = false;
+        } else if open.banner_menu_open || open.avatar_menu_open {
+            open.banner_menu_open = false;
+            open.avatar_menu_open = false;
         } else if open.widget_confirm_remove.is_some() {
             open.widget_confirm_remove = None;
         } else if open.game_picker.is_some() {
@@ -591,8 +929,8 @@ impl Root {
             open.widget_modal = None;
         } else if open.picker.is_some() {
             open.picker = None;
-        } else if open.banner_color.is_some() {
-            open.banner_color = None;
+        } else if open.color_picker.is_some() {
+            open.color_picker = None;
         } else if open.styles.is_some() {
             open.styles = None;
         } else if open.badge_customize_open {
@@ -611,20 +949,30 @@ impl Root {
         true
     }
 
-    fn profile_editor_set_name(&mut self, text: String) {
+    fn profile_editor_set_name(&mut self, text: &str) {
         let Some(open) = self.profile_editor.as_mut() else {
             return;
         };
-        let current = self
-            .stores
-            .current_user
-            .as_ref()
-            .map(|user| user.display_name().to_owned())
-            .unwrap_or_default();
-        let value = (!text.is_empty() && text != current).then_some(text);
+        let Some(me) = self.stores.current_user.as_ref() else {
+            return;
+        };
+        let saved = match open.guild {
+            Some(guild) => self
+                .stores
+                .members
+                .get(guild, me.id)
+                .and_then(|m| m.nick.as_deref()),
+            None => me.global_name.as_deref(),
+        };
+        let fallback = if open.guild.is_some() {
+            me.display_name()
+        } else {
+            &me.username
+        };
+        let value = pending_name(text, saved, fallback);
         match open.guild {
-            None => open.pending.global_name = value.map(Some),
-            Some(_) => open.pending.nickname = value.map(Some),
+            None => open.pending.global_name = value,
+            Some(_) => open.pending.nickname = value,
         }
     }
 
@@ -672,7 +1020,8 @@ impl Root {
             };
             let guild_key = open.guild.map(|id| id.to_string()).unwrap_or_default();
             open.pending.bio = (preset.bio != open.saved.bio).then(|| preset.bio.clone());
-            open.bio_edit = BioEdit::default();
+            open.bio_edit = InlineEdit::default();
+            open.name_edit = InlineEdit::default();
             open.pending.pronouns =
                 (preset.pronouns != open.saved.pronouns).then(|| preset.pronouns.clone());
             open.pending.accent_color =
@@ -711,16 +1060,59 @@ impl Root {
         name_ed.update(cx, |editor, _| editor.set_text(&preset.global_name));
         bio_ed.update(cx, |editor, _| editor.set_text(&preset.bio));
         pro_ed.update(cx, |editor, _| editor.set_text(&preset.pronouns));
-        self.profile_editor_set_name(preset.global_name.clone());
+        self.profile_editor_set_name(&preset.global_name);
         cx.notify();
     }
 
     /// The answer to a request of this editor.
     pub(super) fn profile_editor_fetched(&mut self, key: &str, cx: &mut Context<Self>) {
+        let what = key.strip_prefix(FETCH_PREFIX).unwrap_or_default();
+        if what.starts_with("profile:") {
+            let Some(body) = self.fetched.remove(key) else {
+                return;
+            };
+            if !self
+                .profile_editor
+                .as_mut()
+                .is_some_and(|open| open.profile_fetch.accept(key))
+                || body["refused"] == true
+                || body["ok"] == false
+            {
+                return;
+            }
+            self.fetched
+                .insert(format!("{FETCH_PREFIX}profile"), body.clone());
+            self.profile_editor_apply_profile(&body, false, cx);
+            return;
+        }
+        if what.starts_with("save:") {
+            // Discard outdated acknowledgements, even after the editor closes.
+            let Some(mut reply) = self.fetched.remove(key) else {
+                return;
+            };
+            let Some(open) = self.profile_editor.as_mut() else {
+                return;
+            };
+            let Some(batch) = open.saving.as_mut() else {
+                return;
+            };
+            let Some(result) = batch.accept(key, &mut reply, open.guild.is_some()) else {
+                return;
+            };
+            open.saving = None;
+            match result {
+                Ok(saved) => self.profile_editor_commit_save(&saved, cx),
+                Err(msg) => {
+                    open.error = Some(msg.clone());
+                    self.put_app_toast(msg, false, cx);
+                }
+            }
+            cx.notify();
+            return;
+        }
         let Some(body) = self.fetched.get(key).cloned() else {
             return;
         };
-        let what = key.strip_prefix(FETCH_PREFIX).unwrap_or_default();
         match what {
             "outbox" | "apps" => self.profile_editor_activity_fetched(what),
             "wishlistprofile" | "wishlist" | "gifts" => self.profile_editor_wishlist_fetched(what),
@@ -751,22 +1143,7 @@ impl Root {
                     .flat_map(|category| shop_data::parse_category(category).products)
                     .collect();
             }
-            "save" => {
-                let ok = body["ok"] == true || body["refused"] == true;
-                open.saving = false;
-                if ok {
-                    self.profile_editor_commit_save(&body["body"], cx);
-                } else {
-                    let is_guild = open.guild.is_some();
-                    let guild_tag_err = body["body"]["errors"]["guild_tag"]
-                        .as_array()
-                        .and_then(|a| a.first())
-                        .and_then(|v| v.as_str());
-                    let msg = profile_save_error_message(is_guild, guild_tag_err);
-                    open.error = Some(msg.clone());
-                    self.put_app_toast(msg, false, cx);
-                }
-            }
+
             _ => {}
         }
         cx.notify();
@@ -793,10 +1170,19 @@ impl Root {
                 self.fetched.insert(format!("profile:{me}"), body.clone());
             }
             self.request_profile_images(me);
+        } else if let Some(me) = self.stores.current_user.as_ref().map(|user| user.id)
+            && let Some((key, url)) = super::profile_art::banner_source(me, guild, body)
+        {
+            self.request_image(key, url);
         }
+        let main_cached = self
+            .stores
+            .current_user
+            .as_ref()
+            .and_then(|u| self.fetched.get(&format!("profile:{}", u.id)))
+            .cloned();
         let main_widgets = guild
-            .and_then(|_| self.stores.current_user.as_ref().map(|u| u.id))
-            .and_then(|me| self.fetched.get(&format!("profile:{me}")))
+            .and(main_cached.as_ref())
             .filter(|main| main["widgets"].is_array())
             .map(save::parse_widgets);
         let parsed_widgets = if body["widgets"].is_array() {
@@ -804,67 +1190,48 @@ impl Root {
         } else {
             main_widgets
         };
+        if let Some(guild_id) = guild
+            && body["guild_member"].is_object()
+            && let Some(me) = self.stores.current_user.as_ref()
+        {
+            let other_guild = body["guild_member_profile"].is_object()
+                && body["guild_member_profile"]["guild_id"]
+                    .as_str()
+                    .and_then(|s| s.parse::<Id>().ok())
+                    != Some(guild_id);
+            if !other_guild {
+                let fallback_user;
+                let user_val = if body["user"].is_object() {
+                    &body["user"]
+                } else if body["guild_member"]["user"].is_object() {
+                    &body["guild_member"]["user"]
+                } else {
+                    fallback_user = me.to_cache_value();
+                    &fallback_user
+                };
+                if let Some(mut member) =
+                    dc_state::members::Member::from_value(&body["guild_member"], Some(user_val))
+                    && member.user.id == me.id
+                {
+                    if let Some(existing) = self.stores.members.get(guild_id, me.id) {
+                        if member.joined_at.is_none() {
+                            member.joined_at = existing.joined_at.clone();
+                        }
+                        if !body["guild_member"]["roles"].is_array() {
+                            member.roles = existing.roles.clone();
+                        }
+                    }
+                    self.stores.members.upsert(guild_id, member);
+                }
+            }
+        }
+        let now = super::profile_effects::wall_now_ms();
+        let mut parsed = parse_saved_from_profile(body, main_cached.as_ref(), guild, now);
         let Some(open) = self.profile_editor.as_mut() else {
             return;
         };
-        let color = |value: &Value| value.as_u64().map(|number| number as u32);
-        let for_guild = guild.is_some_and(|g| {
-            body["guild_member_profile"]["guild_id"].as_str() == Some(g.to_string().as_str())
-        });
-        let profile = if for_guild {
-            &body["guild_member_profile"]
-        } else {
-            &body["user_profile"]
-        };
-        open.saved.bio = profile["bio"].as_str().unwrap_or_default().to_owned();
-        open.saved.pronouns = profile["pronouns"].as_str().unwrap_or_default().to_owned();
-        open.saved.banner = profile["banner"]
-            .as_str()
-            .or_else(|| {
-                guild
-                    .is_none()
-                    .then(|| body["user"]["banner"].as_str())
-                    .flatten()
-            })
-            .map(str::to_owned);
-        open.saved.accent_color = color(&profile["accent_color"]).or_else(|| {
-            guild
-                .is_none()
-                .then(|| color(&body["user"]["accent_color"]))
-                .flatten()
-        });
-        open.saved.theme_colors = profile["theme_colors"]
-            .as_array()
-            .and_then(|list| Some([color(list.first()?)?, color(list.get(1)?)?]));
-        open.saved.equipped = Equipped::default();
-        for entry in profile["collectibles"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .chain(
-                guild
-                    .is_none()
-                    .then(|| body["collectibles"].as_array())
-                    .flatten()
-                    .into_iter()
-                    .flatten(),
-            )
-        {
-            let sku = entry["sku_id"].as_str().and_then(|sku| sku.parse().ok());
-            match entry["type"].as_i64() {
-                Some(1) => open.saved.equipped.profile_effect = sku,
-                Some(3) => open.saved.equipped.profile_frame = sku,
-                _ => {}
-            }
-        }
-        if open.saved.equipped.profile_effect.is_none() {
-            open.saved.equipped.profile_effect = dc_state::profile_effects::Equipped::from_profile(
-                body,
-                guild,
-                super::profile_effects::wall_now_ms(),
-            )
-            .map(|effect| effect.sku_id);
-        }
+        parsed.widgets = std::mem::take(&mut open.saved.widgets);
+        open.saved = parsed;
         if let Some(widgets) = parsed_widgets {
             if open.pending.widgets.is_none() {
                 open.board_widgets = widgets.clone();
@@ -898,6 +1265,7 @@ impl Root {
             return;
         };
         let guild = open.guild;
+        open.profile_fetch = ProfileFetch::default();
         let pending = std::mem::replace(&mut open.pending, Pending::new(guild));
         if let Some(bio) = &pending.bio {
             open.saved.bio = bio.clone();
@@ -905,10 +1273,18 @@ impl Root {
         if let Some(pronouns) = &pending.pronouns {
             open.saved.pronouns = pronouns.clone();
         }
-        if let Some(banner) = &pending.banner
-            && banner.is_none()
-        {
-            open.saved.banner = None;
+        match &pending.banner {
+            Some(None) => {
+                open.saved.banner = None;
+                open.banner_image = None;
+            }
+            Some(Some(_)) => {
+                // Keep the local preview until the next profile fetch.
+                if let Some(hash) = response_body["banner"].as_str() {
+                    open.saved.banner = Some(hash.to_owned());
+                }
+            }
+            None => {}
         }
         if let Some(accent) = pending.accent_color {
             open.saved.accent_color = accent;
@@ -922,6 +1298,11 @@ impl Root {
         if let Some(frame) = pending.profile_frame {
             open.saved.equipped.profile_frame = frame;
         }
+        if guild.is_some()
+            && let Some(plate) = pending.nameplate
+        {
+            open.saved.nameplate = plate;
+        }
         if pending.widgets.is_some() {
             let server_widgets = response_body["widgets"]
                 .is_array()
@@ -932,7 +1313,6 @@ impl Root {
             open.saved.widgets = committed.clone();
             open.board_widgets = committed;
         }
-        open.saving = false;
         open.error = None;
         open.widget_confirm_remove = None;
         open.game_picker = None;
@@ -976,11 +1356,13 @@ impl Root {
             if guild.is_none()
                 && let Some(plate) = pending.nameplate
             {
-                user.nameplate = plate.map(|sku_id| dc_state::collectibles::Nameplate {
-                    sku_id,
-                    label: String::new(),
-                    palette: String::new(),
-                });
+                user.nameplate = plate
+                    .map(|sku_id| dc_state::collectibles::Nameplate {
+                        sku_id,
+                        label: String::new(),
+                        palette: String::new(),
+                    })
+                    .map(std::sync::Arc::new);
             }
             if guild.is_none()
                 && let Some(styles) = &pending.display_name_styles
@@ -988,7 +1370,7 @@ impl Root {
                 user.display_name_styles = styles.clone().map(Box::new);
             }
             if let Some(tag) = &new_tag {
-                user.tag = tag.clone();
+                user.tag = tag.clone().map(std::sync::Arc::new);
             }
             self.stores.users.insert(me_id, user.clone());
         }
@@ -1009,12 +1391,43 @@ impl Root {
                     });
                 dirty = true;
             }
+            if let Some(styles) = &pending.display_name_styles {
+                member.display_name_styles = styles.clone();
+                dirty = true;
+            }
             if dirty {
                 self.stores.members.upsert(guild_id, member);
             }
         }
 
         for key in [format!("profile:{me_id}"), format!("{FETCH_PREFIX}profile")] {
+            // A cached full profile may belong to a different server, and `profile:{me}` keeps the
+            // main profile unless it is already scoped to this server.
+            if let Some(guild_id) = guild
+                && key == format!("profile:{me_id}")
+                && let Some(body) = self.fetched.get(&key)
+            {
+                let cached_guild = body["guild_member_profile"]["guild_id"]
+                    .as_str()
+                    .and_then(|s| s.parse::<Id>().ok());
+                if cached_guild != Some(guild_id) {
+                    if let Some(choice) = &new_tag {
+                        let entry = self
+                            .fetched
+                            .entry(key)
+                            .or_insert_with(|| serde_json::json!({}));
+                        apply_tag_to_profile_json(entry, choice);
+                    }
+                    continue;
+                }
+            }
+            if let Some(guild_id) = guild
+                && let Some(body) = self.fetched.get(&key)
+                && let Some(other) = body["guild_member_profile"]["guild_id"].as_str()
+                && other.parse::<Id>().ok() != Some(guild_id)
+            {
+                continue;
+            }
             let entry = self
                 .fetched
                 .entry(key)
@@ -1082,7 +1495,7 @@ impl Root {
         let Some(open) = self.profile_editor.as_mut() else {
             return;
         };
-        if open.saving || open.pending.is_empty() {
+        if open.saving.is_some() || open.pending.is_empty() {
             return;
         }
         if !self.profile_editor_can_submit() {
@@ -1123,17 +1536,25 @@ impl Root {
         if writes.is_empty() {
             return;
         }
-        open.saving = true;
         open.error = None;
-        let last = writes.len().saturating_sub(1);
-        for (index, write) in writes.into_iter().enumerate() {
-            let _ = self.requests.send(Request::Rest {
-                key: (index == last).then(|| format!("{FETCH_PREFIX}save")),
-                method: write.method,
-                route: write.route,
-                body: Some(write.body),
-            });
+        let batch = save::SaveBatch::start(writes.len());
+        for (key, write) in batch.keys().zip(writes) {
+            if self
+                .requests
+                .send(Request::Rest {
+                    key: Some(key.clone()),
+                    method: write.method,
+                    route: write.route,
+                    body: Some(write.body),
+                })
+                .is_err()
+            {
+                open.error = Some(profile_save_error_message(open.guild.is_some(), None));
+                cx.notify();
+                return;
+            }
         }
+        open.saving = Some(Box::new(batch));
         cx.notify();
     }
 
@@ -1181,7 +1602,7 @@ impl Root {
             if let Some(s) = &c.name_style {
                 user.display_name_styles = Some(Box::new(s.clone()));
             }
-            user.nameplate = self.local_plate(&user).cloned();
+            user.nameplate = self.local_plate(&user).cloned().map(std::sync::Arc::new);
         }
         let Some(open) = self.profile_editor.as_ref() else {
             return user;
@@ -1189,30 +1610,56 @@ impl Root {
         if let Some(Some(name)) = &open.pending.global_name {
             user.global_name = Some(name.clone());
         }
-        if let Some(decoration) = &open.pending.avatar_decoration {
-            user.avatar_decoration = decoration.map(|sku_id| {
-                Box::new(dc_state::collectibles::AvatarDecoration {
+        let main_deco = user.avatar_decoration.as_deref().cloned();
+        let member = open
+            .guild
+            .and_then(|guild| self.stores.members.get(guild, user.id));
+        let guild_deco = member.and_then(|m| m.avatar_decoration.clone());
+        let deco = resolve_option(
+            open.pending.avatar_decoration.map(|choice| {
+                choice.map(|sku_id| dc_state::collectibles::AvatarDecoration {
                     sku_id,
                     asset: None,
                     expires_at: None,
                 })
-            });
-        } else if let Some(guild) = open.guild
-            && let Some(member_deco) = self
-                .stores
-                .members
-                .get(guild, user.id)
-                .and_then(|member| member.avatar_decoration.clone())
-        {
-            user.avatar_decoration = Some(Box::new(member_deco));
-        }
-        if let Some(plate) = &open.pending.nameplate {
-            user.nameplate = plate.map(|sku_id| dc_state::collectibles::Nameplate {
+            }),
+            if open.guild.is_some() {
+                guild_deco
+            } else {
+                main_deco.clone()
+            },
+            main_deco,
+            open.guild.is_some(),
+        );
+        user.avatar_decoration = deco.map(Box::new);
+        let main_plate = user.nameplate.as_deref().cloned();
+        let guild_plate = open
+            .saved
+            .nameplate
+            .map(|sku_id| dc_state::collectibles::Nameplate {
                 sku_id,
                 label: String::new(),
                 palette: String::new(),
             });
-        }
+        let plate = resolve_option(
+            open.pending.nameplate.map(|choice| {
+                choice.map(|sku_id| dc_state::collectibles::Nameplate {
+                    sku_id,
+                    label: String::new(),
+                    palette: String::new(),
+                })
+            }),
+            if open.guild.is_some() {
+                guild_plate
+            } else {
+                main_plate.clone()
+            },
+            main_plate,
+            open.guild.is_some(),
+        );
+        user.nameplate = plate.map(std::sync::Arc::new);
+        let main_styles = user.display_name_styles.as_deref().cloned();
+        let guild_styles = member.and_then(|m| m.display_name_styles.clone());
         if let Some(styles) = open
             .trying
             .styles
@@ -1220,19 +1667,31 @@ impl Root {
             .filter(|_| open.mode == Mode::Nitro)
         {
             user.display_name_styles = Some(Box::new(styles.clone()));
-        } else if let Some(styles) = &open.pending.display_name_styles {
-            user.display_name_styles = styles.clone().map(Box::new);
+        } else {
+            let styles = resolve_option(
+                open.pending.display_name_styles.clone(),
+                if open.guild.is_some() {
+                    guild_styles
+                } else {
+                    main_styles.clone()
+                },
+                main_styles,
+                open.guild.is_some(),
+            );
+            user.display_name_styles = styles.map(Box::new);
         }
         if let Some(choice) = open.pending.primary_guild_id {
-            user.tag = choice.and_then(|guild_id| {
-                let guild = self.stores.guilds.iter().find(|g| g.id == guild_id)?;
-                let (tag, badge) = guild.selectable_server_tag()?;
-                Some(dc_state::ServerTag {
-                    guild_id,
-                    badge: badge.map(str::to_owned),
-                    tag: tag.to_owned(),
+            user.tag = choice
+                .and_then(|guild_id| {
+                    let guild = self.stores.guilds.iter().find(|g| g.id == guild_id)?;
+                    let (tag, badge) = guild.selectable_server_tag()?;
+                    Some(dc_state::ServerTag {
+                        guild_id,
+                        badge: badge.map(str::to_owned),
+                        tag: tag.to_owned(),
+                    })
                 })
-            });
+                .map(std::sync::Arc::new);
         }
         user
     }
@@ -1250,7 +1709,7 @@ impl Root {
             panel_collapsed,
         );
         self.profile_editor.as_mut()?.geometry = geometry;
-        self.profile_editor_watch_bio(window, cx);
+        self.profile_editor_watch_fields(window, cx);
         let user = self.profile_editor_user();
         self.profile_editor_request_art(&user);
         // `modalHeaderButtons_ZhNJfE`: 8px from the top (below the title bar under 785px) and the right.
@@ -1363,13 +1822,20 @@ impl Root {
             .children(expand)
             .child(close)
             .children(self.local_banner_menu(cx))
-            .children(self.profile_editor_banner_popout(cx))
+            .children(self.profile_editor_colour_popout_layer(cx))
+            .children(self.profile_editor_banner_actions(window, cx))
             .children(self.profile_editor_badge_popout(cx))
             .children(self.profile_editor_server_list(cx))
             .children(self.profile_editor_tag_select_popout(cx))
             .children(self.profile_editor_game_picker_popout(cx))
             .children(self.profile_editor_widget_modal(cx))
-            .children(self.profile_editor_remove_widget_modal(window, cx));
+            .children(self.profile_editor_remove_widget_modal(window, cx))
+            .when(
+                self.profile_editor
+                    .as_ref()
+                    .is_some_and(|open| open.saving.is_some()),
+                |root| root.child(div().absolute().inset_0().occlude()),
+            );
         // Over the whole window, not only the editor's box.
         let guild_upsell = self.profile_editor_guild_upsell_layer(cx);
         let layer = deferred(
@@ -1652,20 +2118,41 @@ impl Root {
         )
     }
 
-    fn profile_editor_banner_popout(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let geometry = self.profile_editor.as_ref()?.geometry;
-        self.profile_editor.as_ref()?.banner_color.as_ref()?;
-        // The layer fills the editor, so the popout is placed in the editor's own coordinates: 10px right of the
-        // Banner Color tile, level with its top (`animatorRight_98D4cN` in the banner-color capture).
-        let tile = self
-            .tip_anchors
-            .borrow()
-            .get("profile-editor-tile-banner")
-            .copied();
-        let (x, y) = match tile {
-            // The probe fills the tile inside its 1px border.
-            Some(tile) => banner_popout_origin(
-                (f32::from(tile.right()) + 1., f32::from(tile.top()) - 1.),
+    /// The banner or profile theme colour popout over the editor (`nE.Y` + `nS.VN`, modules 265872 & 508274).
+    fn profile_editor_colour_popout_layer(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let open = self.profile_editor.as_ref()?;
+        let geometry = open.geometry;
+        let target = open.color_picker.as_ref()?.target;
+        let (anchor_key, hit_key, spacing, border_inset) = match target {
+            colour::Target::Banner => (
+                "profile-editor-tile-banner",
+                "profile-editor-tile-banner",
+                10.,
+                1.,
+            ),
+            colour::Target::Theme(0) => (
+                "profile-editor-theme-primary",
+                "profile-editor-theme-primary-hit",
+                8.,
+                0.,
+            ),
+            colour::Target::Theme(1) => (
+                "profile-editor-theme-secondary",
+                "profile-editor-theme-secondary-hit",
+                8.,
+                0.,
+            ),
+            _ => return None,
+        };
+        let anchor = self.tip_anchors.borrow().get(anchor_key).copied();
+        let (x, y) = match anchor {
+            Some(at) => colour_popout_origin(
+                (
+                    f32::from(at.left()) - border_inset,
+                    f32::from(at.right()) + border_inset,
+                    f32::from(at.top()) - border_inset,
+                ),
+                spacing,
                 (geometry.left, geometry.top),
                 (geometry.width, geometry.height),
             ),
@@ -1680,21 +2167,26 @@ impl Root {
                     .max(8.),
             ),
         };
-        let popout = self.profile_editor_colour_popout(x, y, cx)?;
+        let popout = self.profile_editor_colour_popout_div(x, y, cx)?;
         Some(
-            gpui::deferred(
-                div()
-                    .id("profile-editor-colour-away")
-                    .absolute()
-                    .inset_0()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(open) = this.profile_editor.as_mut() {
-                            open.banner_color = None;
-                        }
-                        cx.notify();
-                    }))
-                    .child(popout),
-            )
+            gpui::deferred(popout.on_mouse_down_out(cx.listener(
+                move |this, event: &gpui::MouseDownEvent, _, cx| {
+                    // Own trigger toggles on click; outside clicks (including the other theme swatch) close and
+                    // pass through (265872 clickTrap: false).
+                    if this
+                        .tip_anchors
+                        .borrow()
+                        .get(hit_key)
+                        .is_some_and(|at| at.contains(&event.position))
+                    {
+                        return;
+                    }
+                    if let Some(open) = this.profile_editor.as_mut() {
+                        open.color_picker = None;
+                    }
+                    cx.notify();
+                },
+            )))
             .with_priority(3)
             .into_any_element(),
         )
@@ -2210,11 +2702,16 @@ impl Root {
                             if this.context.open.is_some() {
                                 return;
                             }
+                            if this
+                                .tip_anchors
+                                .borrow()
+                                .get("profile-editor-badge-edit")
+                                .is_some_and(|at| at.contains(&event.position))
+                            {
+                                return;
+                            }
                             if let Some(open) = this.profile_editor.as_mut() {
                                 open.badge_customize_open = false;
-                            }
-                            if event.button != gpui::MouseButton::Right {
-                                cx.stop_propagation();
                             }
                             cx.notify();
                         },
@@ -2228,19 +2725,24 @@ impl Root {
     /// The saved profile's banner picture, once the account's profile and the picture arrived.
     pub(super) fn profile_editor_saved_banner(&self) -> Option<std::sync::Arc<gpui::Image>> {
         let open = self.profile_editor.as_ref()?;
-        if matches!(open.pending.banner, Some(None)) {
+        let removed = matches!(open.pending.banner, Some(None));
+        if removed && open.guild.is_none() {
             return None;
         }
         let me = self.stores.current_user.as_ref()?.id;
-        let guild = open.guild;
         if open.guild.is_none()
             && let Some((_, image)) = self.local_media(me, "banner")
         {
             return Some(image);
         }
-        let body = guild
-            .and_then(|_| self.fetched.get(&format!("{FETCH_PREFIX}profile")))
-            .or_else(|| self.fetched.get(&format!("profile:{me}")))?;
+        let guild = open
+            .guild
+            .filter(|_| !removed && open.saved.banner.is_some());
+        let body = if guild.is_some() {
+            self.fetched.get(&format!("{FETCH_PREFIX}profile"))?
+        } else {
+            self.editor_main_profile()?
+        };
         let (key, _) = super::profile_art::banner_source(me, guild, body)?;
         self.images.get(&key).cloned()
     }
@@ -2303,7 +2805,20 @@ fn apply_saved_to_profile_json(
     }
     if matches!(pending.banner, Some(None)) {
         root[section_key]["banner"] = Value::Null;
+        // banner_source also consults the user when the profile has no
+        // banner. Don't resurrect the old image on closing the editor.
+        if guild.is_none() && root["user"].is_object() {
+            root["user"]["banner"] = Value::Null;
+        }
+    } else if matches!(pending.banner, Some(Some(_)))
+        && let Some(hash) = &saved.banner
+    {
+        root[section_key]["banner"] = serde_json::json!(hash);
+        if guild.is_none() && root["user"].is_object() {
+            root["user"]["banner"] = serde_json::json!(hash);
+        }
     }
+    banner::sync_equipped(root, section_key, pending);
     if guild.is_none()
         && let Some(name) = &pending.global_name
     {
@@ -2313,25 +2828,32 @@ fn apply_saved_to_profile_json(
         root["user"]["global_name"] = serde_json::json!(name);
     }
     if let Some(choice) = tag {
-        if !root["user"].is_object() {
-            root["user"] = serde_json::json!({});
-        }
-        root["user"]["primary_guild"] = match choice {
-            Some(t) => serde_json::json!({
-                "identity_guild_id": t.guild_id.to_string(),
-                "identity_enabled": true,
-                "tag": t.tag,
-                "badge": t.badge,
-            }),
-            None => serde_json::json!({
-                "identity_guild_id": null,
-                "identity_enabled": false,
-            }),
-        };
+        apply_tag_to_profile_json(root, choice);
     }
     if pending.widgets.is_some() {
         root["widgets"] = Value::Array(save::widgets_to_json(&saved.widgets));
     }
+}
+
+fn apply_tag_to_profile_json(root: &mut Value, choice: &Option<dc_state::ServerTag>) {
+    if !root.is_object() {
+        *root = serde_json::json!({});
+    }
+    if !root["user"].is_object() {
+        root["user"] = serde_json::json!({});
+    }
+    root["user"]["primary_guild"] = match choice {
+        Some(t) => serde_json::json!({
+            "identity_guild_id": t.guild_id.to_string(),
+            "identity_enabled": true,
+            "tag": t.tag,
+            "badge": t.badge,
+        }),
+        None => serde_json::json!({
+            "identity_guild_id": null,
+            "identity_enabled": false,
+        }),
+    };
 }
 
 /// The panel's place in the editor's row.
@@ -2367,6 +2889,14 @@ pub(super) fn text(
 
 #[cfg(feature = "capture")]
 impl Root {
+    /// Center of the preview avatar's edit button for `profile-editor hover-avatar` in capture scripts.
+    pub(crate) fn profile_editor_avatar_center(&self) -> Option<gpui::Point<gpui::Pixels>> {
+        self.tip_anchors
+            .borrow()
+            .get("profile-editor-avatar-edit-button")
+            .map(|bounds| bounds.center())
+    }
+
     /// Harness step `profile-editor <command>`: drives the editor without a pointer. `open`, `close`, `bio <text>`, `nitro`,
     /// `main`, `inject <file>`, `suggestions <n>`, `preset <name>`, `pick <nameplate|decoration|effect|frame> [sku]`, `banner-color`, `styles`,
     /// `font <id>`, `effect <id>`, `colors <hex>...`, `custom-color <hex>`. Nothing is sent to the network.
@@ -2469,11 +2999,14 @@ impl Root {
             // `try-it-out`: "Reimagine your profile with Nitro" (module 536015), whose callers are the legacy
             // profile settings and the design system's playground.
             ["try-it-out"] => self.open_try_it_out_upsell(cx),
-            // `guild <id>`: the open editor switches to that server's profile, as its profile select does.
+            // `guild <id>`: opens the editor if closed and switches to that server's profile.
             ["guild", id] => {
                 let Ok(id) = id.parse() else {
                     return format!("profile-editor: bad guild id {id}");
                 };
+                if self.profile_editor.is_none() {
+                    self.open_profile_editor(cx);
+                }
                 self.profile_editor_select_guild(Some(id), cx);
             }
             ["tab", which] => {
@@ -2506,6 +3039,26 @@ impl Root {
                 }
             }
             ["banner-color"] => self.profile_editor_script_banner(cx),
+            ["theme-color", which] => {
+                let slot = match *which {
+                    "primary" | "0" => 0,
+                    "accent" | "secondary" | "1" => 1,
+                    _ => return format!("profile-editor: bad theme-color slot {which}"),
+                };
+                self.profile_editor_open_theme_color(slot, cx);
+            }
+            ["banner-menu"] => self.profile_editor_open_banner_actions(cx),
+            ["avatar-menu"] => {
+                let premium = self.profile_editor_premium();
+                if let Some(open) = self.profile_editor.as_mut()
+                    && open.mode == Mode::Main
+                    && open.saving.is_none()
+                    && (open.guild.is_none() || premium)
+                {
+                    open.banner_menu_open = false;
+                    open.avatar_menu_open = true;
+                }
+            }
             ["styles"] => self.profile_editor_script_styles(cx),
             ["font", id] => self.profile_editor_script_style(|state| {
                 state.font = id.parse().unwrap_or(state.font);
@@ -2544,9 +3097,7 @@ impl Root {
                 self.profile_editor_script_style(|state| state.colors = colors);
             }
             ["tag-open"] => {
-                if let Some(open) = self.profile_editor.as_mut()
-                    && open.guild.is_none()
-                {
+                if let Some(open) = self.profile_editor.as_mut() {
                     open.tag_select_open = true;
                 }
                 self.profile_editor_request_tag_art();
@@ -2638,6 +3189,35 @@ impl Root {
                 };
                 return format!("profile-editor: avatar affordance {shown}");
             }
+            // The selection and intended change, without writing the profile
+            // or logging any of its picture data.
+            ["banner"] => {
+                let Some(open) = self.profile_editor.as_ref() else {
+                    return "profile-editor: closed".to_owned();
+                };
+                let shown = match self.profile_editor_banner_affordance() {
+                    None => "none",
+                    Some(true) => "reset",
+                    Some(false) => "remove",
+                };
+                let change = match &open.pending.banner {
+                    None => "unchanged",
+                    Some(None) => "clear",
+                    Some(Some(_)) => "upload",
+                };
+                let mode = if open.guild.is_some() {
+                    "server"
+                } else {
+                    "main"
+                };
+                let image =
+                    open.banner_image.is_some() || self.profile_editor_saved_banner().is_some();
+                return format!(
+                    "profile-editor: banner {mode} button {shown} change {change} menu {} image {image} dirty {}",
+                    open.banner_menu_open,
+                    open.has_changes()
+                );
+            }
             ["save"] => self.profile_editor_save(cx),
             ["reset"] => self.profile_editor_reset(cx),
             ["dismiss-upsell"] => self.profile_editor_dismiss_upsell(),
@@ -2692,27 +3272,51 @@ pub(super) fn profile_save_error_message(is_guild: bool, guild_tag_error: Option
     dc_intl::t("84MExs").to_owned()
 }
 
-/// The banner colour popout's origin in the editor's coordinates, from the tile's window-space top-right corner and the
-/// editor's window-space origin and size: 10px right of the tile and level with it, kept inside the editor.
-fn banner_popout_origin(
-    (tile_right, tile_top): (f32, f32),
+/// The colour popout's origin in the editor's coordinates (`265872`: `position: "right"`, `align: "top"`,
+/// `autoInvert: true`, `nudgeAlignIntoViewport: true`), clamped inside the editor.
+fn colour_popout_origin(
+    (anchor_left, anchor_right, anchor_top): (f32, f32, f32),
+    spacing: f32,
     (editor_left, editor_top): (f32, f32),
     (editor_width, editor_height): (f32, f32),
 ) -> (f32, f32) {
     // `customColorPicker_BorJ2C` at 254x314 in the banner-color capture.
     let (width, height) = (254., 314.);
-    let x = (tile_right + 10. - editor_left)
-        .min(editor_width - width)
+    let right_x = anchor_right + spacing - editor_left;
+    let x = if right_x + width <= editor_width {
+        right_x
+    } else {
+        (anchor_left - spacing - width - editor_left)
+            .min(editor_width - width)
+            .max(0.)
+    };
+    let y = (anchor_top - editor_top)
+        .min(editor_height - height)
         .max(0.);
-    let y = (tile_top - editor_top).min(editor_height - height).max(0.);
     (x, y)
+}
+
+#[cfg(test)]
+fn banner_popout_origin(
+    (tile_right, tile_top): (f32, f32),
+    editor_origin: (f32, f32),
+    editor_size: (f32, f32),
+) -> (f32, f32) {
+    colour_popout_origin(
+        (tile_right - 208., tile_right, tile_top),
+        10.,
+        editor_origin,
+        editor_size,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        BioEdit, Pending, banner_popout_origin, bio_length_error, bio_max_length, bio_too_long,
-        bios_fit, committed_bio, pending_bio, profile_route, profile_save_error_message,
+        InlineEdit, Pending, banner_popout_origin, bio_length_error, bio_max_length, bio_too_long,
+        bios_fit, committed_bio, has_own_theme_colors, parse_saved_from_profile, pending_bio,
+        profile_route, profile_save_error_message, resolve_option, resolve_text,
+        resolve_theme_colors,
     };
 
     /// 290386 caps the bio at 190 (300 in variation 1), counted in UTF-16 units as JavaScript's `length`, and
@@ -2763,7 +3367,7 @@ mod tests {
     /// and the field taking the focus again while an edit is open does not move its starting point.
     #[test]
     fn escape_puts_the_bio_back_and_enter_keeps_it() {
-        let mut edit = BioEdit::default();
+        let mut edit = InlineEdit::default();
         assert!(!edit.started.is_some());
         assert_eq!(edit.cancel(), None);
         edit.start("before");
@@ -2792,6 +3396,19 @@ mod tests {
         assert_eq!(committed_bio(" \n "), "");
         // Not JavaScript white space: U+0085 and a zero-width space stay.
         assert_eq!(committed_bio("\u{85}hi\u{200b}"), "\u{85}hi\u{200b}");
+    }
+
+    #[test]
+    fn changing_profiles_and_saving_discard_late_responses() {
+        let mut current = super::ProfileFetch::default();
+        let main = current.start();
+        let guild = current.start();
+        assert!(!current.accept(&main));
+        assert!(current.accept(&guild));
+        assert!(!current.accept(&guild));
+        let old = current.start();
+        current = super::ProfileFetch::default();
+        assert!(!current.accept(&old));
     }
 
     #[test]
@@ -2829,6 +3446,85 @@ mod tests {
         );
         assert!(profile_route(7, Some(9)).ends_with("&guild_id=9"));
     }
+
+    #[test]
+    fn server_profile_inherits_main_fields_without_copying_them_into_own_saved() {
+        let body = serde_json::json!({
+            "user_profile": {
+                "bio": "Main bio",
+                "pronouns": "he/him",
+                "banner": "main_banner",
+                "accent_color": 0x112233,
+                "theme_colors": [0x220044, 0x110022],
+                "profile_effect": { "sku_id": "101" }
+            },
+            "guild_member_profile": null,
+            "guild_member": {
+                "collectibles": { "nameplate": { "sku_id": "555" } }
+            }
+        });
+        let saved = parse_saved_from_profile(&body, None, Some(42), 0.);
+        // Own guild fields remain empty when `guild_member_profile` is null.
+        assert_eq!(saved.bio, "");
+        assert_eq!(saved.pronouns, "");
+        assert_eq!(saved.banner, None);
+        assert_eq!(saved.accent_color, None);
+        assert_eq!(saved.theme_colors, None);
+        assert_eq!(saved.equipped.profile_effect, None);
+        assert_eq!(saved.nameplate, Some(555));
+        // Main profile values populate `saved.inherited`.
+        assert_eq!(saved.inherited.bio, "Main bio");
+        assert_eq!(saved.inherited.pronouns, "he/him");
+        assert_eq!(saved.inherited.banner.as_deref(), Some("main_banner"));
+        assert_eq!(saved.inherited.accent_color, Some(0x112233));
+        assert_eq!(saved.inherited.theme_colors, Some([0x220044, 0x110022]));
+        assert_eq!(saved.inherited.equipped.profile_effect, Some(101));
+
+        // Preview resolution falls back to inherited on server profiles (527212 + 919395 `lw`).
+        assert_eq!(
+            resolve_text(None, &saved.bio, &saved.inherited.bio, true),
+            "Main bio"
+        );
+        assert_eq!(
+            resolve_text(Some("Server bio"), &saved.bio, &saved.inherited.bio, true),
+            "Server bio"
+        );
+        assert_eq!(
+            resolve_text(Some(""), "Old server bio", &saved.inherited.bio, true),
+            "Main bio"
+        );
+        assert_eq!(resolve_text(Some(""), "Old main bio", "", false), "");
+
+        assert_eq!(
+            resolve_theme_colors(None, saved.theme_colors, saved.inherited.theme_colors, true),
+            Some([0x220044, 0x110022])
+        );
+        assert!(!has_own_theme_colors(None, saved.theme_colors));
+        assert!(has_own_theme_colors(Some(Some([1, 2])), saved.theme_colors));
+        assert_eq!(
+            resolve_theme_colors(Some(None), Some([1, 2]), saved.inherited.theme_colors, true),
+            Some([0x220044, 0x110022])
+        );
+        assert!(!has_own_theme_colors(Some(None), Some([1, 2])));
+
+        // `resolve_option` (`lw`): clearing a server override previews main's value; clearing main previews None.
+        assert_eq!(resolve_option(None, None, Some(7), true), Some(7));
+        assert_eq!(resolve_option(Some(None), Some(9), Some(7), true), Some(7));
+        assert_eq!(
+            resolve_option(Some(Some(11)), Some(9), Some(7), true),
+            Some(11)
+        );
+        assert_eq!(resolve_option(Some(None), Some(7), Some(7), false), None);
+
+        // A `guild_member_profile` belonging to a different guild is ignored.
+        let wrong_guild = serde_json::json!({
+            "user_profile": { "bio": "Main bio" },
+            "guild_member_profile": { "guild_id": "999", "bio": "Other server" }
+        });
+        let parsed = parse_saved_from_profile(&wrong_guild, None, Some(42), 0.);
+        assert_eq!(parsed.bio, "");
+        assert_eq!(parsed.inherited.bio, "Main bio");
+    }
 }
 
 // gpui's test context comes with the capture feature's `test-support`.
@@ -2851,6 +3547,19 @@ mod bio_editor_tests {
             selection: gpui::black().into(),
             caret: gpui::white().into(),
         }
+    }
+
+    #[test]
+    fn name_edits_distinguish_a_server_nickname_from_the_global_fallback() {
+        use super::pending_name;
+        assert_eq!(pending_name(" Hazel ", None, "Hazel"), None);
+        assert_eq!(pending_name("", None, "Hazel"), None);
+        assert_eq!(pending_name("  ", Some("Fir"), "Hazel"), Some(None));
+        assert_eq!(pending_name("Fir", Some("Fir"), "Hazel"), None);
+        assert_eq!(
+            pending_name(" Hazel ", Some("Fir"), "Hazel"),
+            Some(Some("Hazel".to_owned()))
+        );
     }
 
     /// Enter in the name or pronouns field keeps what was typed there.

@@ -443,7 +443,7 @@ impl Root {
                     .rounded(px(2.))
                     .overflow_hidden()
                     .bg(palette.token("--background-mod-subtle"))
-                    .children(icon.map(|icon| img(icon).size(px(16.)))),
+                    .children(icon.map(|icon| img(icon).size(px(16.)).rounded(px(2.)))),
             )
             .child(
                 div()
@@ -528,7 +528,8 @@ impl Root {
                             .child(
                                 img(image)
                                     .w(px(art_width))
-                                    .h(px(art_width * (height / width.max(1.)) as f32)),
+                                    .h(px(art_width * (height / width.max(1.)) as f32))
+                                    .rounded_tr(px(16.)),
                             )
                             .child(div().absolute().inset_0().bg(linear_gradient(
                                 90.,
@@ -585,6 +586,7 @@ impl Root {
                                                 .map(|image| {
                                                     img(image)
                                                         .size(px(size))
+                                                        .rounded(px(11.))
                                                         .object_fit(gpui::ObjectFit::Contain)
                                                 }),
                                         ),
@@ -698,6 +700,7 @@ impl Root {
                                 .children(image.map(|image| {
                                     img(image)
                                         .size(px(46.))
+                                        .rounded(px(7.))
                                         .object_fit(gpui::ObjectFit::Contain)
                                 })),
                         )
@@ -797,6 +800,7 @@ impl Root {
                                     .children(image.map(|image| {
                                         img(image)
                                             .size(px(48.))
+                                            .rounded(px(8.))
                                             .object_fit(gpui::ObjectFit::Contain)
                                     })),
                             )

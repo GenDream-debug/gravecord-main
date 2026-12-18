@@ -6,9 +6,9 @@ use crate::mp4::{ClipFile, VIDEO_TIMESCALE};
 use dc_media::{Layout, Picture};
 
 /// One video sample as the decoder is fed it.
-pub struct Unit {
-    /// Annex B; the keyframes carry the sequence and picture parameter sets in front.
-    pub data: Vec<u8>,
+pub struct Unit<T = Vec<u8>> {
+    /// Annex B data or an index entry that can read it on demand.
+    pub data: T,
     pub start_ms: u64,
     pub sync: bool,
 }
@@ -52,20 +52,20 @@ pub fn annex_b(sps: &[u8], pps: &[u8], sync: bool, sample: &[u8]) -> Vec<u8> {
 }
 
 /// The index of the keyframe a picture at `at_ms` is decoded from: the last one starting at or before it.
-pub fn keyframe_for(units: &[Unit], at_ms: u64) -> usize {
-    units
+pub fn keyframe_for<T>(units: &[Unit<T>], at_ms: u64) -> usize {
+    let end = units.partition_point(|unit| unit.start_ms <= at_ms);
+    units[..end]
         .iter()
-        .rposition(|unit| unit.sync && unit.start_ms <= at_ms)
+        .rposition(|unit| unit.sync)
         .or_else(|| units.iter().position(|unit| unit.sync))
         .unwrap_or(0)
 }
 
 /// The index of the last unit starting at or before `at_ms`.
-pub fn unit_at(units: &[Unit], at_ms: u64) -> usize {
+pub fn unit_at<T>(units: &[Unit<T>], at_ms: u64) -> usize {
     units
-        .iter()
-        .rposition(|unit| unit.start_ms <= at_ms)
-        .unwrap_or(0)
+        .partition_point(|unit| unit.start_ms <= at_ms)
+        .saturating_sub(1)
 }
 
 fn clamp8(value: i32) -> u8 {
@@ -420,7 +420,7 @@ mod tests {
     #[test]
     fn keyframes_and_positions_are_found_by_time() {
         let unit = |start_ms, sync| Unit {
-            data: Vec::new(),
+            data: Vec::<u8>::new(),
             start_ms,
             sync,
         };

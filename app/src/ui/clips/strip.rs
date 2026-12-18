@@ -3,10 +3,9 @@
 //! parallel, the cells at the left edge and under the playhead first, then the largest gaps. Cells whose nearest
 //! keyframe lies outside their own stretch of time (clips with fewer keyframes than cells) are cut again at their
 //! exact time by the player's forward sweep once the file is loaded. Finished strips go to the disk cache.
-use super::player::{Command, Feeder, Shared, Thumb, make_thumb};
+use super::player::{Command, Feeder, Sample, Shared, Thumb, Unit, make_thumb};
 use super::strip_cache::{self, Cached};
 use dc_clips::mp4::VideoIndex;
-use dc_clips::preview::Unit;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -338,7 +337,7 @@ fn work(
                 None => feeder.insert(Feeder::new()?),
             };
             let unit = Unit {
-                data,
+                data: Sample::Resident(data),
                 start_ms: index.samples[job.sample].start_ms,
                 sync: true,
             };
@@ -395,6 +394,7 @@ mod tests {
             samples: starts_and_sync
                 .iter()
                 .map(|&(start_ms, sync)| IndexedSample {
+                    duration_ticks: 0,
                     offset: 0,
                     size: 0,
                     start_ms,

@@ -22,6 +22,7 @@ impl EventEmitter<RootEvent> for Root {}
 impl Root {
     /// Leaves a call before the session ends under it (a dead token).
     pub fn leave_for_logout(&mut self, cx: &mut Context<Self>) {
+        self.clips_end_session();
         self.leave_voice(cx);
     }
 
@@ -32,8 +33,15 @@ impl Root {
     /// nor a voice state is sent from here. Every sound of the session stops with it; after this the view rings no
     /// more, whatever reaches it.
     pub fn end_account_session(&mut self, cx: &mut Context<Self>) {
+        self.clear_channel_replies();
+        self.pending_dms.clear();
+        self.keys.pending_live_read = None;
+        self.recent_dm_cycle = None;
+        self.emoji_studio = None;
+        self.emoji_originals = Default::default();
         self.ring_audio.end();
         self.stores.calls.connection_closed();
+        self.clips_end_session();
         if self.call.is_some() {
             self.end_voice_for_session_end(cx);
         }
@@ -83,6 +91,7 @@ impl Root {
                         this.better_folders_logout(cx);
                         this.soundboard_logout();
                         // A call is left first, so the voice server sees the disconnect, not a dropped socket.
+                        this.clips_end_session();
                         this.leave_voice(cx);
                         cx.emit(RootEvent::LogOut);
                     },

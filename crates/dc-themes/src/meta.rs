@@ -33,10 +33,7 @@ pub fn parse_meta(css: &str, fallback_name: &str) -> ThemeMeta {
     let block = &rest[..end];
 
     for raw_line in block.lines() {
-        let line = raw_line
-            .trim()
-            .trim_start_matches('*')
-            .trim();
+        let line = raw_line.trim().trim_start_matches('*').trim();
         let Some(tag_rest) = line.strip_prefix('@') else {
             continue;
         };
@@ -92,7 +89,10 @@ mod tests {
             meta.website.as_deref(),
             Some("https://github.com/refact0r/midnight-discord")
         );
-        assert_eq!(meta.author_link.as_deref(), Some("https://www.refact0r.dev"));
+        assert_eq!(
+            meta.author_link.as_deref(),
+            Some("https://www.refact0r.dev")
+        );
     }
 
     #[test]

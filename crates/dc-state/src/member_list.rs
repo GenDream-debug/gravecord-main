@@ -59,12 +59,13 @@ impl Row {
                 global_name: user["global_name"].as_str().map(str::to_owned),
                 avatar: user["avatar"].as_str().map(str::to_owned),
                 discriminator: user["discriminator"].as_str().unwrap_or("0").to_owned(),
-                tag: crate::ServerTag::from_value(&user["primary_guild"]),
+                tag: crate::ServerTag::from_value(&user["primary_guild"]).map(std::sync::Arc::new),
                 bot: user["bot"].as_bool().unwrap_or(false),
                 system: user["system"].as_bool().unwrap_or(false),
                 nameplate: crate::collectibles::Nameplate::from_value(
                     &user["collectibles"]["nameplate"],
-                ),
+                )
+                .map(std::sync::Arc::new),
                 avatar_decoration: crate::collectibles::AvatarDecoration::from_value(
                     &user["avatar_decoration_data"],
                 )
@@ -145,7 +146,9 @@ impl SparseRows {
     }
 
     /// Iterates only populated `&mut Row` values in ascending index order.
-    pub fn populated_values_mut(&mut self) -> std::collections::btree_map::ValuesMut<'_, usize, Row> {
+    pub fn populated_values_mut(
+        &mut self,
+    ) -> std::collections::btree_map::ValuesMut<'_, usize, Row> {
         self.entries.values_mut()
     }
 
@@ -163,7 +166,11 @@ impl SparseRows {
     }
 
     pub fn set(&mut self, index: usize, row: Row) {
-        assert!(index < self.len, "index {index} out of bounds for len {}", self.len);
+        assert!(
+            index < self.len,
+            "index {index} out of bounds for len {}",
+            self.len
+        );
         if row == Row::Unknown {
             self.entries.remove(&index);
         } else {
@@ -184,7 +191,11 @@ impl SparseRows {
     }
 
     pub fn remove(&mut self, index: usize) -> Row {
-        assert!(index < self.len, "index {index} out of bounds for len {}", self.len);
+        assert!(
+            index < self.len,
+            "index {index} out of bounds for len {}",
+            self.len
+        );
         let removed = self.entries.remove(&index).unwrap_or(Row::Unknown);
         let tail = self.entries.split_off(&(index + 1));
         for (idx, value) in tail {
@@ -206,7 +217,11 @@ impl Index<usize> for SparseRows {
     type Output = Row;
 
     fn index(&self, index: usize) -> &Self::Output {
-        assert!(index < self.len, "index {index} out of bounds for len {}", self.len);
+        assert!(
+            index < self.len,
+            "index {index} out of bounds for len {}",
+            self.len
+        );
         self.entries.get(&index).unwrap_or(&UNKNOWN_ROW)
     }
 }
@@ -499,6 +514,21 @@ impl MemberLists {
 
     pub fn values(&self) -> impl Iterator<Item = &MemberList> {
         self.lists.values().flat_map(HashMap::values)
+    }
+
+    /// Rows which the gateway has already delivered. A channel switch
+    /// may reuse these without a second SYNC, including after a trim.
+    pub(crate) fn populated_members(&self) -> impl Iterator<Item = (Id, Id)> + '_ {
+        self.lists.iter().flat_map(|(&guild, lists)| {
+            lists.values().flat_map(move |list| {
+                list.rows
+                    .populated_values()
+                    .filter_map(move |row| match row {
+                        Row::Member { user, .. } => Some((guild, user.id)),
+                        _ => None,
+                    })
+            })
+        })
     }
 
     /// Total number of cached `(guild, list_id)` member lists across all guilds.

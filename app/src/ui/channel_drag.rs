@@ -1027,6 +1027,7 @@ impl Root {
             gpui::deferred(
                 div()
                     .id("keyboard-dnd-live-region")
+                    .block_mouse_except_scroll()
                     .aria_label(SharedString::from(announcement.to_owned()))
                     .absolute()
                     .left(px(96.))

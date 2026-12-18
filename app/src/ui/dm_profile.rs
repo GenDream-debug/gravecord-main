@@ -1381,7 +1381,9 @@ impl Root {
                             .justify_center()
                             .text_size(px(12.))
                             .text_color(strong)
-                            .when_some(picture, |d, pic| d.child(img(pic).size(px(32.))))
+                            .when_some(picture, |d, pic| {
+                                d.child(img(pic).size(px(32.)).rounded(px(10.)))
+                            })
                             .when(self.images.get(&format!("guild:{gid}")).is_none(), |d| {
                                 d.child(
                                     name.chars()
@@ -2497,7 +2499,7 @@ impl Root {
             self.profile_effect_layer(
                 "dm-profile",
                 sku,
-                super::profile_effects::Surface::profile(width, hovering),
+                super::profile_effects::Surface::dm_profile(width, hovering, user),
                 window,
                 cx,
             )
@@ -2652,7 +2654,7 @@ impl Root {
                     .h(px(40.))
                     .rounded(px(8.))
                     .border_1()
-                    .border_color(palette.token("--border-muted"))
+                    .border_color(palette.token("--control-secondary-border-default"))
                     .bg(palette.token("--control-secondary-background-default"))
                     .hover({
                         let hover = palette.token("--control-secondary-background-hover");

@@ -560,8 +560,14 @@ fn same_face(text_system: &WindowTextSystem, a: gpui::FontId, b: gpui::FontId) -
 }
 
 /// The glyphs of the planned name that come from its own face, each where its cluster puts it, for the rasteriser,
-/// which draws them from the face's outlines. Glyphs of fallback faces are left out.
-fn face_glyphs(plan: &Plan, text_system: &WindowTextSystem) -> Option<Vec<raster::GlyphAt>> {
+/// which draws them from the outlines of `face`. A letter's glyph number is the file's own: the text system may shape
+/// the normal font with another one (a custom interface font), whose numbers mean other letters in this file. Glyphs of
+/// fallback faces are left out.
+fn face_glyphs(
+    plan: &Plan,
+    face: &Loaded,
+    text_system: &WindowTextSystem,
+) -> Option<Vec<raster::GlyphAt>> {
     let mut glyphs = Vec::new();
     let mut letter = 0usize;
     let mut faces: Vec<(gpui::FontId, bool)> = Vec::new();
@@ -573,6 +579,13 @@ fn face_glyphs(plan: &Plan, text_system: &WindowTextSystem) -> Option<Vec<raster
             plan.font_size,
             Hsla::black(),
         );
+        let entries = face.glyph_entries(&cluster.text)?;
+        let mut starts: Vec<usize> = line
+            .runs
+            .iter()
+            .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.index))
+            .collect();
+        starts.sort_unstable();
         for run in line.runs.iter() {
             let ours = match faces.iter().find(|(id, _)| *id == run.font_id) {
                 Some(&(_, ours)) => ours,
@@ -582,9 +595,6 @@ fn face_glyphs(plan: &Plan, text_system: &WindowTextSystem) -> Option<Vec<raster
                     ours
                 }
             };
-            if !ours {
-                continue;
-            }
             for (at, glyph) in run.glyphs.iter().enumerate() {
                 let next = run
                     .glyphs
@@ -592,8 +602,20 @@ fn face_glyphs(plan: &Plan, text_system: &WindowTextSystem) -> Option<Vec<raster
                     .map_or(line.width, |next| next.position.x);
                 let character = cluster.text[glyph.index..].chars().next();
                 let colored = character.is_some_and(|c| !c.is_whitespace()) && !glyph.is_emoji;
+                // One glyph for exactly this character, not a ligature or a letter with its marks.
+                let first = starts.partition_point(|start| *start < glyph.index);
+                let after = starts.partition_point(|start| *start <= glyph.index);
+                let end = starts.get(after).copied().unwrap_or(cluster.text.len());
+                let alone = character
+                    .filter(|c| after - first == 1 && end - glyph.index == c.len_utf8())
+                    .and_then(|c| entries.iter().find(|(known, _)| *known == c));
+                let id = match alone {
+                    Some((_, Some((id, _)))) => *id,
+                    None if ours => u16::try_from(glyph.id.0).ok()?,
+                    _ => continue,
+                };
                 glyphs.push(raster::GlyphAt {
-                    id: u16::try_from(glyph.id.0).ok()?,
+                    id,
                     x: f32::from(cluster.x + glyph.position.x),
                     advance: f32::from(next - glyph.position.x),
                     letter: colored.then(|| {
@@ -1541,13 +1563,13 @@ impl NameText {
     fn spec(
         &self,
         plan: &Plan,
-        _face: &Loaded,
+        face: &Loaded,
         colors: &[Rgb],
         palette: Palette,
         line_height: Pixels,
         window: &Window,
     ) -> Option<raster::Spec> {
-        let glyphs = face_glyphs(plan, window.text_system())?;
+        let glyphs = face_glyphs(plan, face, window.text_system())?;
         let zero = shape("0", &plan.font, plan.font_size, Hsla::black(), window).width;
         Some(raster::Spec {
             // Loaded lazily off the UI thread inside `image()` only on a raster cache miss.
@@ -1819,6 +1841,42 @@ mod tests {
         }
     }
 
+    /// A font file with the printable ASCII letters, numbered `shift` after their code.
+    fn face_file(shift: u16) -> Loaded {
+        Loaded {
+            family: NAME_FACE.into(),
+            path: None,
+            fallback_data: None,
+            metrics: None,
+            glyphs: Mutex::new(
+                (0x20u8..=0x7e)
+                    .map(|code| (code as char, Some((u16::from(code) + shift, Some(500)))))
+                    .chain([('\u{4e2d}', None)])
+                    .collect(),
+            ),
+            face: NameFont::Hexagon.face().unwrap(),
+            kerning: kerning::Kerning::new(&[]),
+        }
+    }
+
+    /// With a custom interface font the normal font's names are shaped by that font and drawn from the gg sans file:
+    /// "blubbll" came out as "\u{ce}\u{134}M\u{ce}\u{ce}\u{134}\u{134}".
+    #[test]
+    fn effect_picture_takes_the_glyph_numbers_of_the_file_it_draws() {
+        let text_system = Arc::new(gpui::TextSystem::new(Arc::new(SharedFaces::default())));
+        let layouts = WindowTextSystem::new(text_system.clone());
+        let font = name_font();
+        let font_id = text_system.resolve_font(&font);
+        let text = "blubbll";
+        for parts in [clusters(text), vec![text]] {
+            let plan = plan_of(&parts, font.clone(), font_id);
+            let glyphs = face_glyphs(&plan, &face_file(144), &layouts).unwrap();
+            let ids: Vec<u16> = glyphs.iter().map(|glyph| glyph.id).collect();
+            let expected: Vec<u16> = text.bytes().map(|code| u16::from(code) + 144).collect();
+            assert_eq!(ids, expected);
+        }
+    }
+
     /// A name's letters are shaped one at a time and kept in the line layout cache. Once another description of the
     /// name's face (a mention's font with fallbacks) has been resolved, the text system reports runs of that face
     /// under the newer id: letters shaped afterwards came back under it while the cached ones kept the name's id,
@@ -1843,7 +1901,8 @@ mod tests {
 
         let text = "lawleis";
         let plan = plan_of(&clusters(text), font, font_id);
-        let glyphs = face_glyphs(&plan, &layouts).expect("glyph ids fit the rasteriser");
+        let glyphs =
+            face_glyphs(&plan, &face_file(0), &layouts).expect("glyph ids fit the rasteriser");
         let drawn: Vec<(u16, f32)> = glyphs.iter().map(|glyph| (glyph.id, glyph.x)).collect();
         let expected: Vec<(u16, f32)> = text
             .chars()
@@ -1868,7 +1927,8 @@ mod tests {
         let font = name_font();
         let font_id = text_system.resolve_font(&font);
         let plan = plan_of(&["a", "\u{4e2d}", "b"], font, font_id);
-        let glyphs = face_glyphs(&plan, &layouts).expect("glyph ids fit the rasteriser");
+        let glyphs =
+            face_glyphs(&plan, &face_file(0), &layouts).expect("glyph ids fit the rasteriser");
         let drawn: Vec<(u16, f32)> = glyphs.iter().map(|glyph| (glyph.id, glyph.x)).collect();
         assert_eq!(drawn, vec![(u16::from(b'a'), 0.), (u16::from(b'b'), 20.)]);
     }

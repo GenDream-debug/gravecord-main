@@ -143,6 +143,17 @@ pub(in crate::ui) fn pill_pose(row: &str, mark: Mark) -> (f32, f32, f32) {
 pub(in crate::ui) fn pill(row: &str, selected: bool, unread: bool) -> AnyElement {
     let mark = Mark::of(selected, hovered(hover_key(row)), unread);
     let (height, opacity, shift) = pill_pose(row, mark);
+    if let Some(rail) = crate::ui::horizontal_rail() {
+        return crate::ui::rail_folders::marker(height)
+            .top(px(if rail.bottom {
+                -16. + shift
+            } else {
+                52. - shift
+            }))
+            .bg(color("--text-strong"))
+            .opacity(opacity)
+            .into_any_element();
+    }
     div()
         .absolute()
         .left(px(0.))
@@ -157,7 +168,7 @@ pub(in crate::ui) fn pill(row: &str, selected: bool, unread: bool) -> AnyElement
                 .top(px((40. - height) / 2.))
                 .w(px(4.))
                 .h(px(height))
-                .rounded_r(px(4.))
+                .rounded_r(px(crate::ui::theme_radii().xs_or(4.)))
                 .bg(color("--text-strong"))
                 .opacity(opacity),
         )

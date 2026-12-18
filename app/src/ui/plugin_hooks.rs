@@ -122,7 +122,7 @@ pub(in crate::ui) mod questify;
 pub(in crate::ui) mod quick_theme_switcher;
 pub(in crate::ui) mod random_voice;
 pub(in crate::ui) mod reaction_timestamps;
-mod recent_dm_switcher;
+pub(super) mod recent_dm_switcher;
 pub(in crate::ui) mod remix_revived;
 pub(in crate::ui) mod repeat_messages;
 pub(in crate::ui) mod replace_google_search;

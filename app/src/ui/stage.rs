@@ -1195,7 +1195,7 @@ impl Root {
                         .size(px(56.))
                         .rounded_full()
                         .overflow_hidden()
-                        .children(picture.map(|picture| img(picture).size(px(56.)))),
+                        .children(picture.map(|picture| img(picture).size(px(56.)).rounded_full())),
                 )
                 // The raised hand (unconfirmed look: no capture of a Stage with hands up).
                 .children(raised.then(|| {
@@ -1669,7 +1669,8 @@ impl Root {
                     .top_0()
                     .left_0()
                     .w(px(240.))
-                    .h(px(144.6)),
+                    .h(px(144.6))
+                    .rounded_t(px(12.)),
                 )
                 .child(
                     div()
@@ -2082,13 +2083,7 @@ impl Root {
                 .rounded(px(4.))
                 .bg(color("--background-surface-high"))
                 .shadow(vec![
-                    gpui::BoxShadow {
-                        color: gpui::hsla(0., 0., 1., 0.08),
-                        offset: gpui::point(px(0.), px(0.)),
-                        blur_radius: px(0.),
-                        spread_radius: px(1.),
-                        inset: false,
-                    },
+                    super::shadow_border(),
                     gpui::BoxShadow {
                         color: gpui::hsla(0., 0., 0., 0.24),
                         offset: gpui::point(px(0.), px(12.)),
@@ -2159,7 +2154,7 @@ impl Root {
             .unwrap_or_default();
         let field = cx.new(|cx| {
             let mut editor = Editor::new(editor_style(), cx);
-            editor.set_single_line(true);
+            editor.set_scrolling_single_line();
             editor.set_reports_all_edits(true);
             // `ZwWruY`.
             editor.set_placeholder("The debate is over: diet is better than regular".to_owned());
@@ -2356,7 +2351,13 @@ impl Root {
             .px(px(12.))
             .flex()
             .items_center()
-            .child(div().flex_1().child(open.field.clone()));
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .child(open.field.clone()),
+            );
         // Module `660110`: only shown when `stage_speaking_age_gated()` (`418208.Vv`).
         // Teens (`2 | 6`) see info copy linking Learn More (`iWGjcg`); unverified users see warning linking confirmation (`edpbxy`).
         let age_notice = self.stores.account.stage_speaking_age_gated().then(|| {

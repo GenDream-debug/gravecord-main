@@ -281,7 +281,7 @@ impl Root {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .children(thumb.map(|pic| img(pic).size(px(48.))))
+                            .children(thumb.map(|pic| img(pic).size(px(48.)).rounded(px(6.))))
                             .when(item.is_image() || !show_thumb, |this| {
                                 this.when(!item.is_image(), |d| {
                                     d.text_size(px(10.))
@@ -476,11 +476,7 @@ impl Root {
             if attach_to_composer {
                 self.attach_files(vec![path], cx);
             } else {
-                let ping = self.reply_ping;
-                let reply = self
-                    .replying
-                    .take()
-                    .map(|message| (self.guild, message.id, ping));
+                let reply = self.take_channel_reply(channel);
                 self.start_local_send(
                     channel,
                     String::new(),

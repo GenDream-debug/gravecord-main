@@ -834,13 +834,7 @@ impl Root {
             );
 
         Some(
-            div()
-                .relative()
-                .w(px(72.))
-                .h(px(40.))
-                .flex_none()
-                .flex()
-                .justify_center()
+            crate::ui::rail_folders::tile()
                 .child(super::super::motion::rail::pill(
                     "questify", selected, show_pill,
                 ))
@@ -911,20 +905,6 @@ impl Root {
                     .id("questify-button-menu-backdrop")
                     .absolute()
                     .inset_0()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|_, _, _, cx| {
-                            RUNTIME.with(|cell| cell.borrow_mut().button_menu = None);
-                            cx.notify();
-                        }),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(|_, _, _, cx| {
-                            RUNTIME.with(|cell| cell.borrow_mut().button_menu = None);
-                            cx.notify();
-                        }),
-                    )
                     .child(
                         div()
                             .id("questify-button-menu")
@@ -941,7 +921,15 @@ impl Root {
                             .flex()
                             .flex_col()
                             .gap(px(2.))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_mouse_down_out(cx.listener(
+                                |_, event: &gpui::MouseDownEvent, _, cx| {
+                                    RUNTIME.with(|cell| cell.borrow_mut().button_menu = None);
+                                    if event.button != MouseButton::Right {
+                                        cx.stop_propagation();
+                                    }
+                                    cx.notify();
+                                },
+                            ))
                             .child(
                                 row(
                                     "questify-menu-mark-all-ignored",

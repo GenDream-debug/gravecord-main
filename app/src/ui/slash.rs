@@ -515,8 +515,48 @@ pub(super) fn normalize_index_command(value: &Value, current_user: Option<Id>) -
 }
 
 /// The chat-input commands of an index body, with their applications (`type: 1` or absent).
+#[cfg(test)]
 pub(super) fn index_commands(index: &Value) -> Vec<Cmd> {
     index_commands_for(index, None)
+}
+
+fn cmd_from_index_entry(
+    command: &Value,
+    application: Option<&Value>,
+    current_user: Option<Id>,
+) -> Cmd {
+    let normalized = normalize_index_command(command, current_user);
+    let app_id = normalized["application_id"].as_str().unwrap_or_default();
+    Cmd {
+        id: normalized["id"].as_str().unwrap_or_default().to_owned(),
+        name: normalized["name"].as_str().unwrap_or_default().to_owned(),
+        description: normalized["description_localized"]
+            .as_str()
+            .or_else(|| normalized["description"].as_str())
+            .unwrap_or_default()
+            .to_owned(),
+        app_id: app_id.to_owned(),
+        app_name: application
+            .and_then(|application| {
+                application["name"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| application["bot"]["username"].as_str())
+            })
+            .unwrap_or_default()
+            .to_owned(),
+        icon: application
+            .and_then(|application| application["icon"].as_str())
+            .map(str::to_owned),
+        built_in: None,
+        options: normalized["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(Opt::from_value)
+            .collect(),
+        raw: normalized,
+    }
 }
 
 /// Like [`index_commands`], with `current_user` for normalizing `{user: bool}` command permissions (`264322` `ec`).
@@ -531,36 +571,27 @@ pub(super) fn index_commands_for(index: &Value, current_user: Option<Id>) -> Vec
         .flatten()
         .filter(|command| command["type"].as_u64().unwrap_or(1) == 1)
         .map(|command| {
-            let normalized = normalize_index_command(command, current_user);
-            let app_id = normalized["application_id"].as_str().unwrap_or_default();
+            let app_id = command["application_id"].as_str().unwrap_or_default();
             let application = applications
                 .iter()
                 .find(|application| application["id"].as_str() == Some(app_id));
-            Cmd {
-                id: normalized["id"].as_str().unwrap_or_default().to_owned(),
-                name: normalized["name"].as_str().unwrap_or_default().to_owned(),
-                description: normalized["description_localized"]
-                    .as_str()
-                    .or_else(|| normalized["description"].as_str())
-                    .unwrap_or_default()
-                    .to_owned(),
-                app_id: app_id.to_owned(),
-                app_name: application
-                    .and_then(|application| application["name"].as_str())
-                    .unwrap_or_default()
-                    .to_owned(),
-                icon: application
-                    .and_then(|application| application["icon"].as_str())
-                    .map(str::to_owned),
-                built_in: None,
-                options: normalized["options"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(Opt::from_value)
-                    .collect(),
-                raw: normalized,
-            }
+            cmd_from_index_entry(command, application, current_user)
+        })
+        .collect()
+}
+
+/// Chat-input commands merged from the user-installed index and the guild/channel index,
+/// deduplicated and filtered for `place` per modules 264322 and 46477.
+pub(super) fn merged_chat_commands(
+    user_index: Option<&Value>,
+    context_index: Option<&Value>,
+    place: &super::profile_commands::CommandPlace,
+    current_user: Option<Id>,
+) -> Vec<Cmd> {
+    super::profile_commands::merged_index_commands(user_index, context_index, place, 1)
+        .into_iter()
+        .map(|(command, application)| {
+            cmd_from_index_entry(&command, Some(&application), current_user)
         })
         .collect()
 }
@@ -626,6 +657,7 @@ pub(super) fn matching(commands: &[Cmd], query: &str) -> Vec<Cmd> {
         let built_in = |command: &Cmd| command.app_id == BUILT_IN_APP;
         built_in(a)
             .cmp(&built_in(b))
+            .then_with(|| a.app_name.to_lowercase().cmp(&b.app_name.to_lowercase()))
             .then_with(|| a.app_id.cmp(&b.app_id))
             .then_with(|| a_rank.cmp(b_rank))
             .then_with(|| a.name.cmp(&b.name))
@@ -1025,13 +1057,16 @@ impl Root {
         }
     }
 
-    /// Everything the `/` list can offer here: the index's app commands, then the built-ins.
+    /// Everything the `/` list can offer here: the merged user & context index commands, then the built-ins.
     pub(super) fn all_commands(&self) -> Vec<Cmd> {
         let me = self.stores.current_user.as_ref().map(|user| user.id);
-        let mut commands = self
-            .command_index_body()
-            .map(|index| index_commands_for(&index, me))
-            .unwrap_or_default();
+        let place = self.command_place();
+        let mut commands = merged_chat_commands(
+            self.user_command_index_value(),
+            self.command_index_value(),
+            &place,
+            me,
+        );
         commands.extend(built_in_commands(self.slash_context()));
         // Not in the pinned client: the plugins' commands (`plugin_hooks/plugin_commands.rs`).
         commands.extend(self.plugin_commands());
@@ -1718,7 +1753,10 @@ impl Root {
                 }
                 "escape" => {
                     self.slash.list = None;
-                    self.autocomplete.hidden = Some(self.composer.read(cx).text().to_owned());
+                    self.autocomplete.hidden = Some((
+                        self.composer.entity_id(),
+                        self.composer.read(cx).text().to_owned(),
+                    ));
                 }
                 _ => return false,
             }
@@ -1789,10 +1827,6 @@ impl Root {
         window.focus(&self.composer.read(cx).focus_handle(cx), cx);
     }
 
-    pub(super) fn command_index_body(&self) -> Option<Value> {
-        self.command_index_value().cloned()
-    }
-
     /// Whether a painted command mention is a link: read from [`Self::refresh_command_mentions`]'s list.
     pub(super) fn command_mention_usable(&self, name: &str, id: u64) -> bool {
         self.command_mentions
@@ -1822,40 +1856,32 @@ impl Root {
             .collect();
     }
 
-    /// Module 990474 `E`: a command mention is a link when the loaded index has its command and the command may be
-    /// used here: always in a DM, else with Send Messages and Use Application Commands, never in an archived and
-    /// locked thread without Manage Threads. Otherwise it is plain "/name". GAP: the legacy chat input setting, which
-    /// also turns it plain, is not kept, and media threads are not told apart; mentions outside the open channel's
-    /// messages (search results, pins) stay plain.
+    /// Module 990474 `E`: a command mention is a link when the loaded user or context index has its command and
+    /// module 46477 allows it here, never in an archived and locked thread without Manage Threads. Otherwise it is
+    /// plain "/name".
     fn mention_usable_now(&self, name: &str, id: u64) -> bool {
-        let known = self
-            .command_index_value()
-            .and_then(|index| index["application_commands"].as_array())
-            .is_some_and(|commands| {
-                commands
-                    .iter()
-                    .any(|command| answers_mention(command, name, id))
-            });
-        if !known {
+        let Some(channel) = self.channel else {
             return false;
+        };
+        if let Some(guild) = self.current_guild() {
+            let Some(me) = self.stores.me() else {
+                return false;
+            };
+            let can = |permission: u64| match self.current_channel() {
+                Some(known) => permissions::can_in_channel(guild, known, me, permission),
+                None => permissions::can_in_guild(guild, me, permission),
+            };
+            let locked = guild
+                .threads
+                .iter()
+                .any(|thread| thread.id == channel && thread.archived && thread.locked);
+            if locked && !can(permissions::MANAGE_THREADS) {
+                return false;
+            }
         }
-        let Some(guild) = self.current_guild() else {
-            return self.channel.is_some();
-        };
-        let (Some(me), Some(channel)) = (self.stores.me(), self.channel) else {
-            return false;
-        };
-        let can = |permission: u64| match self.current_channel() {
-            Some(known) => permissions::can_in_channel(guild, known, me, permission),
-            None => permissions::can_in_guild(guild, me, permission),
-        };
-        let locked = guild
-            .threads
+        self.all_commands()
             .iter()
-            .any(|thread| thread.id == channel && thread.archived && thread.locked);
-        !(locked && !can(permissions::MANAGE_THREADS))
-            && can(permissions::SEND_MESSAGES)
-            && can(USE_APPLICATION_COMMANDS)
+            .any(|command| command.built_in.is_none() && answers_mention(&command.raw, name, id))
     }
 
     /// A press on a command mention (`C` of module 990474): with a draft in the composer, "Clear message?" first;
@@ -1906,9 +1932,14 @@ impl Root {
         }
         self.request_command_index();
         self.request_launcher_home();
-        let search = cx.new(|cx| Editor::new(editor_style(), cx));
-        search.update(cx, |editor, _| {
-            editor.set_placeholder("Search Apps & Commands".to_owned())
+        for command in &self.all_commands() {
+            self.request_command_icon(command);
+        }
+        let search = cx.new(|cx| {
+            let mut editor = Editor::new(editor_style(), cx);
+            editor.set_scrolling_single_line();
+            editor.set_placeholder("Search Apps & Commands".to_owned());
+            editor
         });
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&search, |this, _, event, cx| match event {
@@ -1937,6 +1968,20 @@ impl Root {
             pages: Vec::new(),
         });
         cx.notify();
+    }
+
+    /// Called when any `command-index:*` fetch finishes: refreshes command mentions, updates the `/`
+    /// popup from the composer's current text (including when a typed `/query` had zero matches before
+    /// the index arrived), and requests app icons for an open launcher.
+    pub(super) fn command_index_fetched(&mut self, cx: &mut Context<Self>) {
+        self.refresh_command_mentions();
+        self.refresh_autocomplete(true, cx);
+        if self.slash.launcher.is_some() {
+            for command in &self.all_commands() {
+                self.request_command_icon(command);
+            }
+            cx.notify();
+        }
     }
 }
 
@@ -2451,7 +2496,13 @@ impl Root {
                         .items_center()
                         .gap(px(8.))
                         .child(icon("search", 16., "--interactive-text-default"))
-                        .child(div().flex_1().child(launcher.search.clone())),
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .overflow_hidden()
+                                .child(launcher.search.clone()),
+                        ),
                 ),
             )
             .child(
@@ -2951,5 +3002,564 @@ mod tests {
         }];
         assert_eq!(current_option(cmd, &filled).unwrap().name, "tag");
         assert!(missing_required(cmd, &filled).is_some());
+    }
+
+    fn guild_place(
+        base_access: bool,
+        send_messages: bool,
+        perms: u64,
+    ) -> super::super::profile_commands::CommandPlace {
+        super::super::profile_commands::CommandPlace {
+            guild: Some(100),
+            channel: Some(200),
+            dm_recipient: None,
+            private: false,
+            permissions: perms,
+            base_access,
+            send_messages,
+            me: 1,
+            roles: Vec::new(),
+            nsfw_allowed: false,
+        }
+    }
+
+    fn private_place(dm_recipient: Option<Id>) -> super::super::profile_commands::CommandPlace {
+        super::super::profile_commands::CommandPlace {
+            private: true,
+            dm_recipient,
+            base_access: true,
+            send_messages: true,
+            me: 1,
+            ..super::super::profile_commands::CommandPlace::default()
+        }
+    }
+
+    #[test]
+    fn user_and_guild_indexes_merge_dedupe_and_order_sections_per_264322() {
+        let guild_idx = json!({
+            "applications": [
+                {"id": "20", "name": "Zebra Guild", "bot_id": "200"},
+                {"id": "10", "name": "Shared App (Guild)", "bot_id": "100"}
+            ],
+            "application_commands": [
+                {"id": "201", "application_id": "20", "type": 1, "name": "bark", "description": "guild only", "contexts": [0]},
+                {"id": "101", "application_id": "10", "type": 1, "name": "shared", "description": "from guild", "contexts": [0, 1, 2], "integration_types": [0, 1]},
+                {"id": "102", "application_id": "10", "type": 1, "name": "guild-extra", "description": "only in guild index", "contexts": [0], "integration_types": [0]}
+            ]
+        });
+        let user_idx = json!({
+            "applications": [
+                {"id": "30", "name": "Alpha User", "bot_id": "300"},
+                {"id": "10", "name": "Shared App (User)", "bot_id": "100"}
+            ],
+            "application_commands": [
+                {"id": "301", "application_id": "30", "type": 1, "name": "translate", "description": "user app", "contexts": [0, 1, 2], "integration_types": [1]},
+                {"id": "101", "application_id": "10", "type": 1, "name": "shared", "description": "from user", "contexts": [0, 1, 2], "integration_types": [0, 1]}
+            ]
+        });
+        let place = guild_place(true, true, 0);
+
+        // Guild only
+        let guild_only = merged_chat_commands(None, Some(&guild_idx), &place, Some(1));
+        assert_eq!(names(&guild_only), ["guild-extra", "shared", "bark"]);
+
+        // User only
+        let user_only = merged_chat_commands(Some(&user_idx), None, &place, Some(1));
+        assert_eq!(names(&user_only), ["translate", "shared"]);
+
+        // Both: user descriptor and user command win on duplicate id "101", guild-only "102" is kept,
+        // sections are ordered alphabetically by app name (Alpha User, Shared App (User), Zebra Guild).
+        let both = merged_chat_commands(Some(&user_idx), Some(&guild_idx), &place, Some(1));
+        assert_eq!(names(&both), ["translate", "guild-extra", "shared", "bark"]);
+        let shared = both.iter().find(|c| c.id == "101").unwrap();
+        assert_eq!(shared.description, "from user");
+        assert_eq!(shared.app_name, "Shared App (User)");
+        let extra = both.iter().find(|c| c.id == "102").unwrap();
+        assert_eq!(extra.app_name, "Shared App (User)");
+        assert_eq!(both.iter().filter(|c| c.id == "101").count(), 1);
+
+        // `matching` keeps app sections alphabetical with Built-In last.
+        let mut with_builtins = both;
+        with_builtins.extend(built_in_commands(CommandScope {
+            in_guild: true,
+            ..CommandScope::default()
+        }));
+        let sorted = matching(&with_builtins, "");
+        assert_eq!(sorted[0].app_name, "Alpha User");
+        assert_eq!(sorted[1].app_name, "Shared App (User)");
+        assert_eq!(sorted[3].app_name, "Zebra Guild");
+        assert_eq!(sorted.last().unwrap().app_id, BUILT_IN_APP);
+    }
+
+    #[test]
+    fn context_and_permission_filtering_handle_dm_group_dm_and_missing_guild_perms() {
+        let user_idx = json!({
+            "applications": [
+                {"id": "10", "name": "Everywhere", "bot_id": "100"},
+                {"id": "11", "name": "OtherBot", "bot_id": "110"}
+            ],
+            "application_commands": [
+                {"id": "1", "application_id": "10", "type": 1, "name": "all", "contexts": [0, 1, 2], "integration_types": [1]},
+                {"id": "2", "application_id": "10", "type": 1, "name": "guild-only", "contexts": [0], "integration_types": [1]},
+                {"id": "3", "application_id": "10", "type": 1, "name": "bot-dm-only", "contexts": [1], "integration_types": [1]},
+                {"id": "4", "application_id": "10", "type": 1, "name": "private-only", "contexts": [2], "integration_types": [1]},
+                {"id": "5", "application_id": "10", "type": 1, "name": "legacy-dm"},
+                {"id": "6", "application_id": "10", "type": 1, "name": "legacy-no-dm", "dm_permission": false},
+                {"id": "7", "application_id": "11", "type": 1, "name": "other-bot-dm", "contexts": [1], "integration_types": [1]},
+                {"id": "8", "application_id": "10", "type": 3, "name": "Save Msg", "contexts": [0, 2], "integration_types": [1]}
+            ]
+        });
+        let guild_idx = json!({
+            "applications": [
+                {"id": "20", "name": "ServerBot", "bot_id": "200"},
+                {"id": "10", "name": "Everywhere", "bot_id": "100"}
+            ],
+            "application_commands": [
+                {"id": "201", "application_id": "20", "type": 1, "name": "mod", "contexts": [0], "integration_types": [0]},
+                {"id": "102", "application_id": "10", "type": 1, "name": "server-sub", "contexts": [0], "integration_types": [0]}
+            ]
+        });
+
+        // Guild WITHOUT USE_APPLICATION_COMMANDS (base_access = false) and WITHOUT USE_EXTERNAL_APPS:
+        // guild-installed commands (and legacy commands without `integration_types` on a guild-installed app)
+        // are excluded, while user-installed commands (`integration_types` containing 1) with context 0 still show.
+        let no_perm_guild = guild_place(false, false, 0);
+        let cmds = merged_chat_commands(Some(&user_idx), Some(&guild_idx), &no_perm_guild, Some(1));
+        assert_eq!(names(&cmds), ["all", "guild-only"]);
+
+        // Guild WITH base_access + send_messages, still WITHOUT USE_EXTERNAL_APPS (bit 50 clear):
+        // both user-installed and guild-installed commands with context 0 show.
+        let normal_guild = guild_place(true, true, USE_APPLICATION_COMMANDS);
+        let cmds = merged_chat_commands(Some(&user_idx), Some(&guild_idx), &normal_guild, Some(1));
+        assert_eq!(
+            names(&cmds),
+            [
+                "all",
+                "guild-only",
+                "legacy-dm",
+                "legacy-no-dm",
+                "server-sub",
+                "mod"
+            ]
+        );
+
+        // 1-on-1 DM with bot 100 (BOT_DM for app 10, PRIVATE_CHANNEL for app 11):
+        let bot_dm = private_place(Some(100));
+        let cmds = merged_chat_commands(Some(&user_idx), None, &bot_dm, Some(1));
+        assert_eq!(names(&cmds), ["all", "bot-dm-only", "legacy-dm"]);
+
+        // 1-on-1 DM with a human (recipient 999 -> PRIVATE_CHANNEL for every app):
+        let human_dm = private_place(Some(999));
+        let cmds = merged_chat_commands(Some(&user_idx), None, &human_dm, Some(1));
+        assert_eq!(names(&cmds), ["all", "private-only"]);
+
+        // Group DM (dm_recipient = None -> PRIVATE_CHANNEL for every app):
+        let group_dm = private_place(None);
+        let cmds = merged_chat_commands(Some(&user_idx), None, &group_dm, Some(1));
+        assert_eq!(names(&cmds), ["all", "private-only"]);
+
+        // Message context command (type 3) from user index shows in guild & group DM, not bot DM (contexts [0, 2]).
+        let msg_in_group = super::super::profile_commands::merged_index_commands(
+            Some(&user_idx),
+            None,
+            &group_dm,
+            3,
+        );
+        assert_eq!(msg_in_group.len(), 1);
+        assert_eq!(msg_in_group[0].0["name"], "Save Msg");
+        let msg_in_bot_dm = super::super::profile_commands::merged_index_commands(
+            Some(&user_idx),
+            None,
+            &bot_dm,
+            3,
+        );
+        assert!(msg_in_bot_dm.is_empty());
+    }
+
+    #[test]
+    fn user_installed_command_interaction_payload_matches_545152_and_870801() {
+        let user_idx = json!({
+            "applications": [{"id": "77", "name": "UserTool", "icon": "ic"}],
+            "application_commands": [{
+                "id": "88",
+                "application_id": "77",
+                "version": "999",
+                "type": 1,
+                "name": "quote",
+                "description": "Quote text",
+                "contexts": [0, 1, 2],
+                "integration_types": [1],
+                "options": [{"type": 3, "name": "text", "description": "t", "required": true}]
+            }]
+        });
+        let cmds = merged_chat_commands(
+            Some(&user_idx),
+            None,
+            &guild_place(false, false, 0),
+            Some(1),
+        );
+        assert_eq!(cmds.len(), 1);
+        let cmd = &cmds[0];
+        let filled = vec![Filled {
+            opt: cmd.options[0].clone(),
+            value: json!("hello"),
+            shown: "hello".to_owned(),
+        }];
+
+        // Invoked in a guild: top-level guild_id is the current guild, data.guild_id is omitted
+        // (global user-installed command), application_command keeps integration_types & contexts,
+        // and no authorizing_integration_owners is sent by the client.
+        let in_guild = interaction_body(cmd, &filled, Some(100), 200, "sess", "n1");
+        assert_eq!(in_guild["type"], 2);
+        assert_eq!(in_guild["application_id"], "77");
+        assert_eq!(in_guild["guild_id"], "100");
+        assert_eq!(in_guild["channel_id"], "200");
+        assert!(in_guild.get("authorizing_integration_owners").is_none());
+        assert!(in_guild["data"].get("guild_id").is_none());
+        assert_eq!(in_guild["data"]["id"], "88");
+        assert_eq!(in_guild["data"]["version"], "999");
+        assert_eq!(
+            in_guild["data"]["application_command"]["integration_types"],
+            json!([1])
+        );
+        assert_eq!(
+            in_guild["data"]["application_command"]["contexts"],
+            json!([0, 1, 2])
+        );
+
+        // Invoked in a DM or group DM: both top-level guild_id and data.guild_id are omitted.
+        let in_dm = interaction_body(cmd, &filled, None, 300, "sess", "n2");
+        assert!(in_dm.get("guild_id").is_none());
+        assert!(in_dm["data"].get("guild_id").is_none());
+        assert_eq!(in_dm["channel_id"], "300");
+
+        let ac_dm = autocomplete_body(cmd, vec![], None, 300, "sess", "n3");
+        assert!(ac_dm.get("guild_id").is_none());
+        assert!(ac_dm["data"].get("guild_id").is_none());
+        assert_eq!(
+            ac_dm["data"]["application_command"]["integration_types"],
+            json!([1])
+        );
+    }
+}
+
+#[cfg(all(test, feature = "capture"))]
+mod window_tests {
+    use super::*;
+    use crate::net::{RequestQueue, Update, request_channel};
+    use gpui::VisualTestContext;
+
+    const ME: u64 = 1;
+    const GUILD: u64 = 100;
+    const GUILD_CH: u64 = 200;
+    const NO_PERM_CH: u64 = 201;
+    const HUMAN: u64 = 300;
+    const HUMAN_DM: u64 = 400;
+    const GROUP_DM: u64 = 401;
+    const BOT: u64 = 500;
+    const BOT_DM: u64 = 402;
+
+    fn run_on_big_stack(f: impl FnOnce(&mut gpui::TestAppContext) + Send + 'static) {
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || f(&mut gpui::TestAppContext::single()))
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    fn setup(
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<Root>, RequestQueue, &mut VisualTestContext) {
+        let (requests, rx) = request_channel();
+        let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+        let (root, cx) = cx.add_window_view(|_, cx| Root::new(requests, updates, cx));
+        let normal_perms =
+            permissions::VIEW_CHANNEL | permissions::SEND_MESSAGES | USE_APPLICATION_COMMANDS;
+        root.update(cx, |root, cx| {
+            root.stores.dispatch(
+                "READY",
+                &json!({
+                    "user": {"id": ME.to_string(), "username": "grace"},
+                    "guilds": [{
+                        "id": GUILD.to_string(),
+                        "properties": {"id": GUILD.to_string(), "name": "Test"},
+                        "roles": [{
+                            "id": GUILD.to_string(),
+                            "name": "@everyone",
+                            "permissions": normal_perms.to_string(),
+                            "position": 0
+                        }],
+                        "members": [{"user": {"id": ME.to_string(), "username": "grace"}, "roles": []}],
+                        "channels": [
+                            {"id": GUILD_CH.to_string(), "type": 0, "name": "general", "position": 0},
+                            {
+                                "id": NO_PERM_CH.to_string(),
+                                "type": 0,
+                                "name": "readonly",
+                                "position": 1,
+                                "permission_overwrites": [{
+                                    "id": GUILD.to_string(),
+                                    "type": 0,
+                                    "allow": "0",
+                                    "deny": (permissions::SEND_MESSAGES | USE_APPLICATION_COMMANDS).to_string()
+                                }]
+                            }
+                        ]
+                    }],
+                    "users": [
+                        {"id": HUMAN.to_string(), "username": "alice", "bot": false},
+                        {"id": "301", "username": "bob", "bot": false},
+                        {"id": BOT.to_string(), "username": "HelperBot", "bot": true}
+                    ],
+                    "private_channels": [
+                        {
+                            "id": HUMAN_DM.to_string(),
+                            "type": 1,
+                            "recipient_ids": [HUMAN.to_string()]
+                        },
+                        {
+                            "id": GROUP_DM.to_string(),
+                            "type": 3,
+                            "recipient_ids": [HUMAN.to_string(), "301"]
+                        },
+                        {
+                            "id": BOT_DM.to_string(),
+                            "type": 1,
+                            "recipient_ids": [BOT.to_string()]
+                        }
+                    ]
+                }),
+            );
+            root.guild = Some(GUILD);
+            root.channel = Some(GUILD_CH);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        (root, rx, cx)
+    }
+
+    fn drain_command_index_fetches(rx: &mut RequestQueue) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        while let Some(req) = rx.try_recv() {
+            if let Request::Fetch { key, route } = req
+                && key.starts_with("command-index:")
+            {
+                out.push((key, route));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn user_installed_index_fetches_once_refreshes_open_slash_and_invalidates_on_events() {
+        run_on_big_stack(|cx| {
+            let (root, mut rx, cx) = setup(cx);
+            let _ = drain_command_index_fetches(&mut rx);
+
+            // 1) Typing `/`, `/t`, `/` in a guild fetches both guild index and `/users/@me/application-command-index` once.
+            root.update(cx, |root, cx| {
+                root.composer.update(cx, |ed, cx| {
+                    ed.set_text("/");
+                    cx.notify();
+                });
+                root.refresh_autocomplete(true, cx);
+                root.composer.update(cx, |ed, cx| {
+                    ed.set_text("/t");
+                    cx.notify();
+                });
+                root.refresh_autocomplete(true, cx);
+                root.composer.update(cx, |ed, cx| {
+                    ed.set_text("/");
+                    cx.notify();
+                });
+                root.refresh_autocomplete(true, cx);
+            });
+            cx.run_until_parked();
+            let fetches = drain_command_index_fetches(&mut rx);
+            assert_eq!(
+                fetches,
+                vec![
+                    (
+                        super::super::profile_commands::USER_INDEX_KEY.to_owned(),
+                        "/users/@me/application-command-index".to_owned(),
+                    ),
+                    (
+                        format!("command-index:guild:{GUILD}"),
+                        format!("/guilds/{GUILD}/application-command-index"),
+                    ),
+                ]
+            );
+
+            // 2) Delivering the user index while `/` is open immediately updates `slash.list` and Apps submenu.
+            let user_index = json!({
+                "applications": [{"id": "77", "name": "MyUserApp", "bot_id": "770"}],
+                "application_commands": [
+                    {"id": "88", "application_id": "77", "version": "1", "type": 1, "name": "translate", "description": "Translate text", "contexts": [0, 1, 2], "integration_types": [1]},
+                    {"id": "89", "application_id": "77", "version": "1", "type": 2, "name": "Inspect User", "contexts": [0, 2], "integration_types": [1]},
+                    {"id": "90", "application_id": "77", "version": "1", "type": 3, "name": "Bookmark Msg", "contexts": [0, 2], "integration_types": [1]}
+                ]
+            });
+            let guild_index = json!({
+                "applications": [{"id": "55", "name": "ServerApp", "bot_id": "550"}],
+                "application_commands": [
+                    {"id": "66", "application_id": "55", "version": "1", "type": 1, "name": "servercmd", "description": "Guild cmd", "contexts": [0], "integration_types": [0]}
+                ]
+            });
+            root.update(cx, |root, cx| {
+                root.update(
+                    Update::Fetched {
+                        key: super::super::profile_commands::USER_INDEX_KEY.to_owned(),
+                        body: user_index.clone(),
+                    },
+                    cx,
+                );
+                root.update(
+                    Update::Fetched {
+                        key: format!("command-index:guild:{GUILD}"),
+                        body: guild_index,
+                    },
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+            root.read_with(cx, |root, _| {
+                let list = root.slash.list.as_ref().expect("slash list stays open");
+                let app_names: Vec<&str> = list
+                    .commands
+                    .iter()
+                    .filter(|c| c.built_in.is_none())
+                    .map(|c| c.name.as_str())
+                    .collect();
+                assert_eq!(app_names, vec!["translate", "servercmd"]);
+                assert_eq!(root.user_commands().len(), 1);
+                assert_eq!(root.user_commands()[0].0["name"], "Inspect User");
+            });
+
+            // 3) Switching to a guild channel without USE_APPLICATION_COMMANDS keeps user app, hides guild app.
+            root.update(cx, |root, cx| {
+                root.channel = Some(NO_PERM_CH);
+                root.drafts_frame(cx);
+                root.composer.update(cx, |ed, cx| {
+                    ed.set_text("/");
+                    cx.notify();
+                });
+                root.refresh_autocomplete(true, cx);
+            });
+            cx.run_until_parked();
+            assert!(drain_command_index_fetches(&mut rx).is_empty());
+            root.read_with(cx, |root, _| {
+                let list = root
+                    .slash
+                    .list
+                    .as_ref()
+                    .expect("slash list opens in readonly channel");
+                let app_names: Vec<&str> = list
+                    .commands
+                    .iter()
+                    .filter(|c| c.built_in.is_none())
+                    .map(|c| c.name.as_str())
+                    .collect();
+                assert_eq!(app_names, vec!["translate"]);
+            });
+
+            // 4) Switching to a human DM or group DM does NOT fetch `/channels/{id}/application-command-index`,
+            //    does NOT re-fetch user index, and shows the user-installed app in `/`.
+            for ch in [HUMAN_DM, GROUP_DM] {
+                root.update(cx, |root, cx| {
+                    root.guild = None;
+                    root.channel = Some(ch);
+                    root.drafts_frame(cx);
+                    root.composer.update(cx, |ed, cx| {
+                        ed.set_text("/");
+                        cx.notify();
+                    });
+                    root.refresh_autocomplete(true, cx);
+                });
+                cx.run_until_parked();
+                assert!(drain_command_index_fetches(&mut rx).is_empty());
+                root.read_with(cx, |root, _| {
+                    let list = root
+                        .slash
+                        .list
+                        .as_ref()
+                        .expect("slash list opens in DM/group DM");
+                    let app_names: Vec<&str> = list
+                        .commands
+                        .iter()
+                        .filter(|c| c.built_in.is_none())
+                        .map(|c| c.name.as_str())
+                        .collect();
+                    assert_eq!(app_names, vec!["translate"]);
+                });
+            }
+
+            // 5) Switching to a 1-on-1 bot DM fetches `/channels/{BOT_DM}/application-command-index` (not user index again).
+            root.update(cx, |root, cx| {
+                root.guild = None;
+                root.channel = Some(BOT_DM);
+                root.drafts_frame(cx);
+                root.composer.update(cx, |ed, cx| {
+                    ed.set_text("/");
+                    cx.notify();
+                });
+                root.refresh_autocomplete(true, cx);
+            });
+            cx.run_until_parked();
+            assert_eq!(
+                drain_command_index_fetches(&mut rx),
+                vec![(
+                    format!("command-index:channel:{BOT_DM}"),
+                    format!("/channels/{BOT_DM}/application-command-index"),
+                )]
+            );
+
+            // 6) `USER_APPLICATION_UPDATE` and `USER_APPLICATION_REMOVE` invalidate and refetch when `/` is open.
+            for event in ["USER_APPLICATION_UPDATE", "USER_APPLICATION_REMOVE"] {
+                root.update(cx, |root, cx| {
+                    root.update(
+                        Update::Dispatch {
+                            name: event.to_owned(),
+                            data: json!({"application_id": "77"}),
+                        },
+                        cx,
+                    );
+                });
+                cx.run_until_parked();
+                assert_eq!(
+                    drain_command_index_fetches(&mut rx),
+                    vec![(
+                        super::super::profile_commands::USER_INDEX_KEY.to_owned(),
+                        "/users/@me/application-command-index".to_owned(),
+                    )]
+                );
+                root.update(cx, |root, cx| {
+                    root.update(
+                        Update::Fetched {
+                            key: super::super::profile_commands::USER_INDEX_KEY.to_owned(),
+                            body: user_index.clone(),
+                        },
+                        cx,
+                    );
+                });
+                cx.run_until_parked();
+            }
+
+            // 7) Bad-version interaction failure invalidates the user index (`964363` `wy` + `264322`).
+            root.update(cx, |root, cx| {
+                root.invalidate_command_index(Some(GUILD), Some(GUILD_CH), Some("77"));
+                assert!(root.user_command_index_value().is_none());
+                root.request_user_command_index();
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert_eq!(
+                drain_command_index_fetches(&mut rx),
+                vec![(
+                    super::super::profile_commands::USER_INDEX_KEY.to_owned(),
+                    "/users/@me/application-command-index".to_owned(),
+                )]
+            );
+        });
     }
 }

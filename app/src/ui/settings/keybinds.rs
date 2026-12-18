@@ -11,7 +11,8 @@ use super::model::Choice;
 use super::render::{plain_switch, select_field_open};
 use super::voice::{
     KEYBOARD_KEY, MOUSE_BUTTON, RawModifierTrack, WINDOWS, push_recorded_part,
-    release_recorded_part, resolved_modifier_codes, shortcut_down, shortcut_text, windows_code,
+    release_recorded_part, resolved_key_down_parts, resolved_key_up_parts, resolved_modifier_codes,
+    shortcut_down, shortcut_text, windows_code,
 };
 use super::{Page, Root, color, mask_icon};
 #[cfg(any(windows, target_os = "linux"))]
@@ -112,8 +113,14 @@ const ACTIONS: &[(&str, &str, &str)] = &[
         "Toggle overlay interactivity lock.",
     ),
     (OVERLAY_CHAT, "Activate Overlay Chat", ""),
+    (
+        TOGGLE_SCREEN_SHARE,
+        "Toggle Screen Share",
+        "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if Discord recognizes the game you are currently playing.",
+    ),
 ];
 
+const TOGGLE_SCREEN_SHARE: &str = "TOGGLE_GO_LIVE_STREAMING";
 const INSTANT_SCREEN_SHARE: &str = "INSTANT_SCREEN_SHARE";
 
 /// The label an action's row shows, `Keybind` for one this build does not list.
@@ -334,7 +341,7 @@ fn label_of(action: &str) -> &'static str {
         .copied()
         .chain(plugin_action())
         .find(|(value, ..)| *value == action)
-        .map_or("", |(_, label, _)| label)
+        .map_or("", |(_, label, _)| dc_intl::tr(label))
 }
 
 /// A Push to Talk keybind went down or up: whether any of them is held now. Each one counts apart, so letting go of one
@@ -358,6 +365,7 @@ pub(in crate::ui) enum Effect {
     ToggleStreamerMode,
     ToggleVoiceChat,
     ToggleCamera,
+    ToggleScreenShare,
     /// `PUSH_TO_TALK` and its priority form: the microphone is open while held.
     Talk(bool),
     /// `PUSH_TO_MUTE`: the microphone is closed while held.
@@ -384,6 +392,7 @@ pub(in crate::ui) fn effect(action: &str, down: bool, push_to_talk: bool) -> Opt
         "TOGGLE_STREAMER_MODE" => (!down).then_some(Effect::ToggleStreamerMode),
         "TOGGLE_VOICE_CHANNEL_CHAT" => (!down).then_some(Effect::ToggleVoiceChat),
         "TOGGLE_CAMERA" => (!down).then_some(Effect::ToggleCamera),
+        TOGGLE_SCREEN_SHARE => (!down).then_some(Effect::ToggleScreenShare),
         "PUSH_TO_TALK" | "PUSH_TO_TALK_PRIORITY" => push_to_talk.then_some(Effect::Talk(down)),
         "PUSH_TO_MUTE" => (!push_to_talk).then_some(Effect::PushToMute(down)),
         OVERLAY_LOCK => (!down).then_some(Effect::ToggleOverlayLock),
@@ -593,11 +602,9 @@ fn has_alt(shortcut: &[[u32; 3]]) -> bool {
         .any(|&[_, part, _]| matches!(part, 18 | 164 | 165))
 }
 
-/// Whether the focused window keeps a key down from the rest of the window and from Windows. A bound combo with Alt
-/// would otherwise go on as `WM_SYSCHAR`, which `DefWindowProc` turns into a menu mnemonic search (`SC_KEYMENU`) that
-/// beeps when the window has no menu. Only keystrokes that complete a registered keybind with Alt in it are kept;
-/// characters typed with AltGr (which Windows reports as Ctrl+Alt) are text and pass, as do Alt+F4 and Alt+Space,
-/// which stay the system's.
+/// Suppress the menu beep for a bound Alt combo. Also keep a bound
+/// Ctrl+Numpad chord from triggering the default Ctrl+digit navigation.
+/// AltGr text and the two system shortcuts still reach Windows.
 fn window_keeps_key(
     key: &str,
     alt: bool,
@@ -605,17 +612,23 @@ fn window_keeps_key(
     held: &[u32],
     shortcuts: &[Vec<[u32; 3]>],
 ) -> bool {
-    if !alt || altgr_text || matches!(key, "f4" | "space") {
+    if altgr_text || (alt && matches!(key, "f4" | "space")) {
         return false;
     }
-    let Some(code) = windows_code(key) else {
+    // The down handler has just appended the physical key. Resolving again
+    // with an empty history gets the second press wrong when both are down.
+    let Some(code) = super::voice::held_key_code(key, held) else {
         return false;
     };
     shortcuts.iter().any(|shortcut| {
-        shortcut
-            .iter()
-            .any(|&[kind, part, _]| kind == KEYBOARD_KEY && part == code)
-            && has_alt(shortcut)
+        let keypad_ctrl = matches!(code, 96..=111)
+            && shortcut
+                .iter()
+                .any(|&[_, part, _]| matches!(part, 17 | 162 | 163));
+        ((alt && has_alt(shortcut)) || keypad_ctrl)
+            && shortcut
+                .iter()
+                .any(|&[kind, part, _]| kind == KEYBOARD_KEY && part == code)
             && shortcut_down(shortcut, held)
     })
 }
@@ -1061,6 +1074,7 @@ impl Root {
             Effect::ToggleOverlayLock => self.overlay_toggle_lock(cx),
             Effect::SoundboardHold(down) => self.soundboard_hold_keybind(down, cx),
             Effect::SoundboardToggle => self.soundboard_toggle_keybind(cx),
+            Effect::ToggleScreenShare => self.toggle_screen_share_keybind(cx),
             Effect::InstantScreenshare => self.instant_screenshare_keybind_trigger(cx),
         }
         cx.notify();
@@ -1091,7 +1105,7 @@ impl Root {
         }
     }
 
-    /// Whether a key down in the focused window completes a registered keybind with Alt in it, and so is kept from
+    /// Whether this Alt or Ctrl+Numpad chord completes a keybind and should be kept from
     /// the rest of the window and from Windows ([`window_keeps_key`]). `altgr_text` is gpui's
     /// `prefer_character_input`: the modifiers held change the character the key types.
     pub(in crate::ui) fn kb_window_keeps(
@@ -1099,22 +1113,33 @@ impl Root {
         keystroke: &gpui::Keystroke,
         altgr_text: bool,
     ) -> bool {
-        // While a shortcut is recorded the recorder takes every key itself.
-        if self.settings_extra.kb.recording.is_some() || self.voice_is_recording() {
+        let alt = keystroke.modifiers.alt;
+        let ctrl = keystroke.modifiers.control;
+        if altgr_text || !(alt || ctrl) || self.is_recording_shortcut() {
             return false;
         }
-        let shortcuts: Vec<Vec<[u32; 3]>> = load()
-            .into_iter()
-            .filter(registered)
-            .map(|keybind| keybind.shortcut)
-            .collect();
-        window_keeps_key(
-            &keystroke.key,
-            keystroke.modifiers.alt,
-            altgr_text,
-            &self.kb_held(),
-            &shortcuts,
-        )
+        let held = self.kb_held();
+        let keypad = ctrl
+            && matches!(
+                super::voice::held_key_code(&keystroke.key, &held),
+                Some(96..=111)
+            );
+        if !alt && !keypad {
+            return false;
+        }
+        let mut shortcuts = Vec::new();
+        shortcuts.extend(load().into_iter().filter(registered).map(|k| k.shortcut));
+        // The clip and push-to-talk settings live outside the custom list.
+        #[cfg(windows)]
+        if keypad {
+            for binding in [self.hooked_clip_shortcut(), self.active_ptt_shortcut()]
+                .into_iter()
+                .flatten()
+            {
+                shortcuts.push(binding.to_vec());
+            }
+        }
+        window_keeps_key(&keystroke.key, alt, altgr_text, &held, &shortcuts)
     }
 
     /// The window lost the focus and its keys go no further: a press only it reported is handed to the hook when the
@@ -1185,7 +1210,9 @@ impl Root {
         }
         if keystroke.key == "escape" {
             self.kb_stop_recording();
-        } else if let Some(code) = windows_code(&keystroke.key) {
+        } else if let Some(code) =
+            resolved_key_down_parts(&keystroke.key, &self.settings_extra.kb.held)
+        {
             if self.has_modifier_record_tap() {
                 for modifier in current_mods {
                     self.kb_record_part(KEYBOARD_KEY, modifier, cx);
@@ -1198,7 +1225,10 @@ impl Root {
     }
 
     pub(in crate::ui) fn kb_key_up(&mut self, keystroke: &gpui::Keystroke) {
-        if let Some(code) = windows_code(&keystroke.key) {
+        if self.settings_extra.kb.held.is_empty() {
+            return;
+        }
+        if let Some(code) = resolved_key_up_parts(&keystroke.key, &self.settings_extra.kb.held) {
             self.kb_release(KEYBOARD_KEY, code);
         }
     }
@@ -1539,7 +1569,7 @@ impl Root {
             .into_any_element()
     }
 
-    /// The action list of one row: the field and, open, the 13 options of `ACTIONS`.
+    /// The action list of one row: the field and, open, the options of `ACTIONS`.
     fn kb_select(&self, keybind: &Keybind, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let open = self.setting_choices.get(SELECT_OPEN) == Some(&Choice::On(true))
             && self.settings_extra.kb.select_for == keybind.id;
@@ -2059,6 +2089,7 @@ mod tests {
             ("TOGGLE_STREAMER_MODE", Effect::ToggleStreamerMode),
             ("TOGGLE_VOICE_CHANNEL_CHAT", Effect::ToggleVoiceChat),
             ("TOGGLE_CAMERA", Effect::ToggleCamera),
+            (TOGGLE_SCREEN_SHARE, Effect::ToggleScreenShare),
         ] {
             assert_eq!(effect(action, true, false), None, "{action}");
             assert_eq!(effect(action, false, false), Some(toggle), "{action}");
@@ -2152,6 +2183,30 @@ mod tests {
         );
         assert!(acts);
         assert!(!press.synthetic_up);
+    }
+
+    #[test]
+    fn a_bound_keypad_chord_keeps_its_own_digit_without_shadowing_navigation() {
+        let alt = vec![vec![[0, ALT, 1], [0, 99, 1]]];
+        assert!(window_keeps_key("3", true, false, &[ALT, 99], &alt));
+        assert!(!window_keeps_key("3", true, false, &[ALT, 51], &alt));
+        assert!(!window_keeps_key("3", true, false, &[ALT, 99, 51], &alt));
+        assert!(window_keeps_key("3", true, false, &[ALT, 51, 99], &alt));
+        let mut numpad = keybind("0", "TOGGLE_MUTE", false);
+        numpad.shortcut = vec![[0, CTRL, 1], [0, 99, 1]];
+        let bound = vec![numpad.shortcut.clone()];
+        assert!(!shadows_bind(true, false, false, "3", &[numpad]));
+        assert!(window_keeps_key("3", false, false, &[CTRL, 99], &bound));
+        assert!(!window_keeps_key("3", false, false, &[CTRL, 51], &bound));
+        assert!(!window_keeps_key("3", false, false, &[CTRL, 99], &[]));
+        assert!(!window_keeps_key("3", true, true, &[CTRL, ALT, 99], &bound));
+        assert!(!window_keeps_key(
+            "3",
+            false,
+            false,
+            &[99],
+            &[vec![[0, 99, 1]]]
+        ));
     }
 
     #[test]
@@ -2312,12 +2367,37 @@ mod tests {
     }
 
     #[test]
-    fn the_action_list_is_the_captured_one() {
+    fn toggle_screen_share_can_be_assigned_and_is_not_an_instant_share_plugin_bind() {
+        let mut bind = keybind("21", TOGGLE_SCREEN_SHARE, false);
+        let loaded = parse(&to_json(std::slice::from_ref(&bind)));
+        assert_eq!(loaded, std::slice::from_ref(&bind));
+        assert!(registered(&bind));
+        assert!(bound_system_wide(&bind));
+        assert_ne!(bind.action, INSTANT_SCREEN_SHARE);
+        assert_eq!(effect(&bind.action, true, true), None);
+        assert_eq!(
+            effect(&bind.action, false, true),
+            Some(Effect::ToggleScreenShare)
+        );
+        bind.enabled = false;
+        assert!(!registered(&bind));
+        bind.enabled = true;
+        bind.shortcut.clear();
+        assert!(!registered(&bind));
+    }
+
+    #[test]
+    fn the_action_list_includes_the_native_share_toggle() {
         let labels: Vec<&str> = ACTIONS.iter().map(|(_, label, _)| *label).collect();
-        assert_eq!(labels.len(), 13);
+        assert_eq!(labels.len(), 14);
         assert_eq!(labels[0], "Unassigned");
         assert_eq!(labels[7], "Toggle VAD");
         assert_eq!(labels[12], "Activate Overlay Chat");
+        assert_eq!(labels[13], "Toggle Screen Share");
+        assert_eq!(
+            label_of(TOGGLE_SCREEN_SHARE),
+            action_label(TOGGLE_SCREEN_SHARE)
+        );
     }
 
     #[test]

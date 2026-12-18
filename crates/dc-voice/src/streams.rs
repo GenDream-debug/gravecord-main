@@ -128,6 +128,8 @@ pub enum EndReason {
     Unavailable,
     /// No reason given, or one this build does not know.
     Other,
+    /// Windows denied access to our screen. Retrying the socket cannot grant access.
+    CaptureDenied,
     /// Our own connection to it failed or timed out.
     Failed,
 }
@@ -513,6 +515,11 @@ impl Tracker {
             StreamEvent::Connected if self.role == Role::Watch => self.set(StreamStatus::Live),
             StreamEvent::Ended { reason } => self.ended(match reason {
                 DisconnectReason::Requested => EndReason::UserRequested,
+                DisconnectReason::Failed(crate::stream_conn::SCREEN_CAPTURE_DENIED)
+                    if self.role == Role::Send =>
+                {
+                    EndReason::CaptureDenied
+                }
                 _ => EndReason::Failed,
             }),
             _ => None,
@@ -1005,6 +1012,23 @@ mod tests {
             now,
         );
         assert_eq!(tracker.status(), StreamStatus::Ended(EndReason::Other));
+    }
+
+    #[test]
+    fn windows_capture_denial_only_ends_the_local_sender_with_a_permission_error() {
+        let reason = crate::DisconnectReason::Failed(crate::stream_conn::SCREEN_CAPTURE_DENIED);
+        assert!(crate::ended_locally(&reason));
+        let event = crate::StreamEvent::Ended { reason };
+        let key = StreamKey::parse("call:2:3").unwrap();
+        for (role, expected) in [
+            (Role::Send, EndReason::CaptureDenied),
+            (Role::Watch, EndReason::Failed),
+        ] {
+            let mut tracker = Tracker::new(key, role, 9, "s".into(), Instant::now());
+            let first = tracker.connection(&event).unwrap();
+            assert_eq!(first.status, StreamStatus::Ended(expected));
+            assert!(tracker.connection(&event).is_none());
+        }
     }
 
     #[test]

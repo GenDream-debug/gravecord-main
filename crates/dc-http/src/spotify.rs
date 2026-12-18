@@ -289,7 +289,8 @@ impl ClockSkew {
         t1_utc: i64,
         t1_mono: Instant,
     ) {
-        self.discord.record(date_ms, t0_utc, t0_mono, t1_utc, t1_mono);
+        self.discord
+            .record(date_ms, t0_utc, t0_mono, t1_utc, t1_mono);
     }
 
     pub fn record_spotify(
@@ -300,7 +301,8 @@ impl ClockSkew {
         t1_utc: i64,
         t1_mono: Instant,
     ) {
-        self.spotify.record(date_ms, t0_utc, t0_mono, t1_utc, t1_mono);
+        self.spotify
+            .record(date_ms, t0_utc, t0_mono, t1_utc, t1_mono);
     }
 
     pub fn discord_offset_ms(&self) -> i64 {
@@ -487,10 +489,7 @@ pub async fn connected_accounts(discord: &Client) -> Result<Vec<LinkedAccount>, 
         }
         let status = response.status();
         if status == StatusCode::TOO_MANY_REQUESTS {
-            return Err(Error::RateLimited(retry_after(
-                response.headers(),
-                t1_utc,
-            )));
+            return Err(Error::RateLimited(retry_after(response.headers(), t1_utc)));
         }
         if !status.is_success() {
             return Err(Error::Status(status.as_u16()));
@@ -904,11 +903,8 @@ impl Spotify {
         let (mut token, mut used_gen) = self.token_for_request().await?;
         for attempt in 0..=1 {
             let encoded = Zeroizing::new(account_component(token.as_str()));
-            let address = Zeroizing::new(format!(
-                "{}?access_token={}",
-                self.dealer,
-                encoded.as_str()
-            ));
+            let address =
+                Zeroizing::new(format!("{}?access_token={}", self.dealer, encoded.as_str()));
             let mut request = address
                 .as_str()
                 .into_client_request()
@@ -1223,11 +1219,7 @@ impl Spotify {
             .map(|(outcome, _)| outcome)
     }
 
-    pub async fn repeat(
-        &self,
-        state: &str,
-        device: Option<&str>,
-    ) -> Result<CommandOutcome, Error> {
+    pub async fn repeat(&self, state: &str, device: Option<&str>) -> Result<CommandOutcome, Error> {
         let mut query = vec![("state", state.to_owned())];
         if let Some(d) = device {
             query.push(("device_id", d.to_owned()));
@@ -1429,10 +1421,7 @@ mod tests {
             parse_http_date_ms("Sun, 06 Nov 1994 03:49:37 -0500"),
             Some(784_111_777_000)
         );
-        assert_eq!(
-            parse_http_date_ms("Thu, 01 Jan 1970 00:00:00 UTC"),
-            Some(0)
-        );
+        assert_eq!(parse_http_date_ms("Thu, 01 Jan 1970 00:00:00 UTC"), Some(0));
         assert!(parse_http_date_ms("Tue, 29 Feb 2000 12:00:00 GMT").is_some());
         assert!(parse_http_date_ms("Mon, 29 Feb 2001 12:00:00 GMT").is_none());
         assert!(parse_http_date_ms("not a date").is_none());
@@ -1690,11 +1679,8 @@ mod tests {
 
     #[tokio::test]
     async fn play_returns_accepted_immediately_without_sleep_or_refresh() {
-        let (mut spotify, broker, provider) = fixture(
-            vec![credential()],
-            vec![reply(202, ""), reply(204, "")],
-        )
-        .await;
+        let (mut spotify, broker, provider) =
+            fixture(vec![credential()], vec![reply(202, ""), reply(204, "")]).await;
         // A large retry_delay would stall this test if 202 slept.
         spotify.retry_delay = Duration::from_secs(30);
         let body = serde_json::json!({"uris":["spotify:track:fixture"],"position_ms":4000});
@@ -1988,7 +1974,9 @@ mod tests {
             let mut buf = [0u8; 2048];
             let _ = s1.read(&mut buf).await;
             let _ = s1
-                .write_all(b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                .write_all(
+                    b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                )
                 .await;
             drop(s1);
             // Attempt 2: accept upgrade with refreshed token.

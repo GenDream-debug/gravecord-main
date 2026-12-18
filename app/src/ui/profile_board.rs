@@ -346,6 +346,7 @@ impl Root {
                     img(cover)
                         .w(px(width))
                         .h(px(height))
+                        .rounded(px(8.))
                         .object_fit(gpui::ObjectFit::Cover),
                 )
                 .into_any_element(),

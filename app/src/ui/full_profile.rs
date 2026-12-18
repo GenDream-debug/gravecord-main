@@ -25,6 +25,61 @@ use serde_json::Value;
 /// `UserProfileModalV2`'s editing experiment (module 591179).
 const WYSIWYG_EDITING: &str = "2026-03-wysiwyg-user-profile-editing";
 
+/// `.backgroundImage_s3DB6Y` (module 927071 `u6`): top 280px blurred banner backdrop with vertical fade,
+/// shared by the full profile modal and the profile editor stage.
+pub(super) fn modal_banner_backdrop(
+    image: std::sync::Arc<gpui::Image>,
+    palette: &super::dm_profile::Palette,
+    light_theme: bool,
+    top_left: f32,
+    top_right: f32,
+    parity: &'static str,
+) -> gpui::Div {
+    let modal_bg = palette
+        .theme
+        .map_or_else(|| color("--background-base-lower"), |t| t.modal_background);
+    let modal_fade_end = palette.theme.map_or(modal_bg, |t| {
+        super::profile_theme::blend_over(t.modal_background, t.modal_inner_stops().1)
+    });
+    div()
+        .parity(parity)
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .h(px(280.))
+        .rounded_tl(px(top_left))
+        .rounded_tr(px(top_right))
+        .overflow_hidden()
+        .child(
+            img(image)
+                .size_full()
+                .rounded_tl(px(top_left))
+                .rounded_tr(px(top_right))
+                .object_fit(gpui::ObjectFit::Cover)
+                .opacity(if light_theme { 0.4 } else { 0.3 }),
+        )
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded_tl(px(top_left))
+                .rounded_tr(px(top_right))
+                .backdrop_blur(px(15.))
+                .bg(gpui::linear_gradient(
+                    180.,
+                    gpui::linear_color_stop(
+                        Rgba {
+                            a: 0.,
+                            ..modal_fade_end
+                        },
+                        0.,
+                    ),
+                    gpui::linear_color_stop(modal_fade_end, 1.),
+                )),
+        )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tab {
     /// `WIDGETS` ("Board"): the profile's widgets, first when it has any.
@@ -318,6 +373,17 @@ struct ConnectedAccount {
     /// The account's `id` on its platform (OpenInApp opens it in the app).
     id: String,
     metadata: Vec<ConnectionMeta>,
+}
+
+/// Options for [`Root::status_bubble_at_with`] (`680581` `e0.A`, `82171` `.container_rmCN9_`).
+pub(super) struct StatusBubbleOptions {
+    pub(super) parity: &'static str,
+    pub(super) probe_id: Option<&'static str>,
+    pub(super) left: f32,
+    pub(super) top: f32,
+    pub(super) max_width: f32,
+    pub(super) prompt: Option<&'static str>,
+    pub(super) click_to_edit: bool,
 }
 
 /// The platforms of module 573648 (`type`, `name`, `icon.lightPNG`, `icon.lightSVG`, `icon.darkSVG`): `isSupported` is a
@@ -1540,19 +1606,24 @@ impl Root {
                 .text_color(default)
                 .child(value)
         };
-        let member = guild.and_then(|guild| {
-            self.stores
-                .guild(guild)
-                .zip(self.stores.members.get(guild, user))
-        });
-        let Some((guild, member)) = member else {
+        let guild_info = guild.and_then(|guild| self.stores.guild(guild));
+        let is_me = self
+            .stores
+            .current_user
+            .as_ref()
+            .is_some_and(|me| me.id == user);
+        let member = guild.and_then(|guild| self.stores.members.get(guild, user));
+        let Some(guild) = guild_info.filter(|_| member.is_some() || is_me) else {
             return text(account_date).into_any_element();
         };
         let guild_id = guild.id;
         let guild_name = guild.name.clone();
         let guild_acronym = guild.acronym();
         let guild_has_icon = guild.icon.is_some();
-        let joined_date = member.joined_at.as_deref().and_then(profile_date);
+        let joined_iso = member
+            .and_then(|m| m.joined_at.as_deref())
+            .or_else(|| (is_me && !guild.joined_at.is_empty()).then_some(guild.joined_at.as_str()));
+        let joined_date = joined_iso.and_then(profile_date);
         let guild_image = self.images.get(&format!("guild:{guild_id}")).cloned();
         let clyde = self.with_tip(
             format!("full-profile-clyde-tip-{user}"),
@@ -1588,7 +1659,7 @@ impl Root {
                 .flex()
                 .items_center()
                 .justify_center()
-                .children(guild_image.map(|image| img(image).size_full()))
+                .children(guild_image.map(|image| img(image).size_full().rounded(px(4.))))
                 .when(!guild_has_icon, |d| {
                     d.text_size(px(8.)).text_color(strong).child(guild_acronym)
                 }),
@@ -1710,25 +1781,71 @@ impl Root {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        self.status_bubble_at_with(
+            user,
+            guild,
+            palette,
+            StatusBubbleOptions {
+                parity,
+                probe_id: None,
+                left,
+                top,
+                max_width: 181.,
+                prompt: None,
+                click_to_edit: false,
+            },
+            window,
+            cx,
+        )
+    }
+
+    /// Official `e0.A` (`680581.js`, `82171` `.container_rmCN9_` / `.outer_rmCN9_` / `.inner_rmCN9_`) shared by full
+    /// profiles, DM profiles and the Settings > Profiles preview card (`927071`).
+    pub(super) fn status_bubble_at_with(
+        &self,
+        user: Id,
+        guild: Option<Id>,
+        palette: &super::dm_profile::Palette,
+        opts: StatusBubbleOptions,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let me = self
             .stores
             .current_user
             .as_ref()
             .is_some_and(|current| current.id == user);
         let light_theme = palette.theme.is_some_and(|t| t.light());
+        let is_light = palette
+            .theme
+            .map_or(super::theme() == dc_tokens::Theme::Light, |t| t.light());
         let strong: Hsla = palette.token("--text-strong").into();
         let default: Hsla = palette.token("--text-default").into();
         let subtle: Hsla = palette.token("--text-subtle").into();
+        let muted: Hsla = palette.token("--text-muted").into();
         let status = self.resolve_custom_status_in(user, guild);
         if status.is_none() && !me {
             return None;
         }
         let bubble_bg = palette.token("--background-surface-highest");
+        // `82171` `.container_rmCN9_.editable_rmCN9_:hover`: blends 4% white (dark) or 4% black (light) over
+        // `--background-surface-highest` on both the bubble and its thought dots.
+        let hover_tint = if is_light {
+            gpui::rgba(0x0000000a)
+        } else {
+            gpui::rgba(0xffffff0a)
+        };
+        let bubble_hover_bg = super::profile_theme::blend_over(bubble_bg, hover_tint);
         let bubble_border = palette.token(if palette.themed && !light_theme {
             "--border-strong"
         } else {
             "--border-muted"
         });
+        let editable = me;
+        let group = opts.probe_id.unwrap_or("profile-custom-status");
+        let max_width = opts.max_width.clamp(42., 181.);
+        // `.inner_rmCN9_` has 12px horizontal padding + 1px border on each side (`181 - 26 = 155px`).
+        let content_max_w = (max_width - 26.).max(16.);
         let small_dot = div()
             .absolute()
             .left(px(-3.))
@@ -1736,6 +1853,9 @@ impl Root {
             .size(px(10.))
             .rounded_full()
             .bg(bubble_bg)
+            .when(editable, |d| {
+                d.group_hover(group, move |s| s.bg(bubble_hover_bg))
+            })
             .border_1()
             .border_color(bubble_border);
         let large_dot = div()
@@ -1745,45 +1865,74 @@ impl Root {
             .size(px(20.))
             .rounded_full()
             .bg(bubble_bg)
+            .when(editable, |d| {
+                d.group_hover(group, move |s| s.bg(bubble_hover_bg))
+            })
             .border_1()
             .border_color(bubble_border);
         let inner: AnyElement = match status {
-            None => div()
-                .id(SharedString::from(format!(
-                    "full-profile-add-status-{user}"
-                )))
-                .group("full-profile-add-status")
-                .relative()
-                .rounded(px(16.))
-                .bg(bubble_bg)
-                .border_1()
-                .border_color(bubble_border)
-                .px(px(10.))
-                .py(px(6.))
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .child(
-                    svg()
-                        .path("icons/status_add.svg")
-                        .size(px(16.))
-                        .text_color(subtle)
-                        .group_hover("full-profile-add-status", move |s| s.text_color(strong)),
-                )
-                .child(
-                    div()
-                        .id("full-profile-add-status-label")
-                        .text_size(px(14.))
-                        .line_height(px(18.))
-                        .text_color(subtle)
-                        .group_hover("full-profile-add-status", move |s| s.text_color(strong))
-                        .child(dc_intl::t!("evw0oz")),
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.open_custom_status(window, cx);
-                }))
-                .into_any_element(),
+            None => {
+                let prompt = opts.prompt;
+                let (idle_color, hover_color, pad_x, pad_y, italic, label) = match prompt {
+                    Some(prompt) => (muted, default, 12., 8., true, dc_intl::tr(prompt)),
+                    None => (subtle, strong, 10., 6., false, dc_intl::t!("evw0oz")),
+                };
+                div()
+                    .id(SharedString::from(format!(
+                        "{}-add-status-{user}",
+                        opts.parity
+                    )))
+                    .relative()
+                    .min_w(px(42.))
+                    .max_w(px(max_width))
+                    .rounded(px(16.))
+                    .bg(bubble_bg)
+                    .when(editable, |d| {
+                        d.group_hover(group, move |s| s.bg(bubble_hover_bg))
+                    })
+                    .border_1()
+                    .border_color(bubble_border)
+                    .shadow(vec![super::shadow_low_in(is_light)])
+                    .px(px(pad_x))
+                    .py(px(pad_y))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(
+                        svg()
+                            .path("icons/status_add.svg")
+                            .size(px(16.))
+                            .flex_none()
+                            .text_color(idle_color)
+                            .group_hover(group, move |s| s.text_color(hover_color)),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "{}-add-status-label",
+                                opts.parity
+                            )))
+                            .min_w(px(0.))
+                            .max_w(px((content_max_w - 20.).max(16.)))
+                            .text_size(px(14.))
+                            .line_height(px(18.))
+                            .when(italic, |d| d.italic())
+                            .line_clamp(2)
+                            .text_ellipsis()
+                            .text_color(idle_color)
+                            .group_hover(group, move |s| s.text_color(hover_color))
+                            .child(label),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some(prompt) = prompt {
+                            this.open_custom_status_with(Some(prompt), window, cx);
+                        } else {
+                            this.open_custom_status(window, cx);
+                        }
+                    }))
+                    .into_any_element()
+            }
             Some(status) => {
                 let emoji_only = status.text.is_empty();
                 // `statusEmoji_rmCN9_`: 32px alone, 16px and a 4px margin before the text.
@@ -1795,13 +1944,21 @@ impl Root {
                     emoji_px,
                     cx,
                 );
+                let click_to_edit = opts.click_to_edit && me;
                 let body = div()
-                    .id(SharedString::from(format!("{parity}-{user}")))
+                    .id(SharedString::from(format!("{}-{user}", opts.parity)))
                     .relative()
+                    .min_w(px(42.))
+                    .max_w(px(max_width))
                     .rounded(px(16.))
                     .bg(bubble_bg)
+                    .when(editable, |d| {
+                        d.group_hover(group, move |s| s.bg(bubble_hover_bg))
+                    })
                     .border_1()
                     .border_color(bubble_border)
+                    .shadow(vec![super::shadow_low_in(is_light)])
+                    .when(click_to_edit, |d| d.cursor_pointer())
                     .map(|d| {
                         if emoji_only {
                             d.px(px(12.))
@@ -1814,16 +1971,18 @@ impl Root {
                             let text = status.text;
                             let line = || {
                                 div()
-                                    .cursor_text()
+                                    .when(!click_to_edit, |d| d.cursor_text())
                                     .text_size(px(14.))
                                     .line_height(px(18.))
                                     .text_color(default)
                             };
                             let has_emoji = emoji_el.is_some();
                             let (first, rest) = if has_emoji {
-                                super::profile_board::float_first_line(&text, 155. - 20., |part| {
-                                    super::threads::measure_text(window, part, 14., 400.)
-                                })
+                                super::profile_board::float_first_line(
+                                    &text,
+                                    (content_max_w - 20.).max(16.),
+                                    |part| super::threads::measure_text(window, part, 14., 400.),
+                                )
                             } else {
                                 (String::new(), text)
                             };
@@ -1853,7 +2012,7 @@ impl Root {
                                 .when(!rest.is_empty(), |column| {
                                     column.child(
                                         line()
-                                            .max_w(px(155.))
+                                            .max_w(px(content_max_w))
                                             .line_clamp(if has_emoji { 1 } else { 2 })
                                             .text_ellipsis()
                                             .child(rest),
@@ -1861,21 +2020,28 @@ impl Root {
                                 })
                         }
                     })
+                    .when(click_to_edit, |d| {
+                        d.on_click(cx.listener(|this, _, window, cx| {
+                            this.open_custom_status_with(None, window, cx);
+                        }))
+                    })
                     .when(me, |d| {
-                        d.group("profile-custom-status")
-                            .child(self.custom_status_actions("profile-custom-status", palette, cx))
+                        d.child(self.custom_status_actions(group, palette, cx))
                     });
                 body.into_any_element()
             }
         };
         Some(
             div()
-                .parity(parity)
+                .parity(opts.parity)
+                .when(editable, |d| d.group(group))
                 .absolute()
-                .top(px(top))
-                .left(px(left))
-                .max_w(px(181.))
+                .top(px(opts.top))
+                .left(px(opts.left))
+                .flex()
+                .max_w(px(max_width))
                 .min_w(px(42.))
+                .when_some(opts.probe_id, |d, id| d.child(self.anchor_probe(id)))
                 .child(small_dot)
                 .child(large_dot)
                 .child(inner)
@@ -2256,6 +2422,7 @@ impl Root {
                                         .children(picture.map(|picture| {
                                             img(picture)
                                                 .size(px(48.))
+                                                .rounded(px(8.))
                                                 .object_fit(gpui::ObjectFit::Cover)
                                         })),
                                 )
@@ -4012,46 +4179,16 @@ impl Root {
         let modal_bg = palette
             .theme
             .map_or_else(|| color("--background-base-lower"), |t| t.modal_background);
-        let modal_fade_end = palette.theme.map_or(modal_bg, |t| {
-            super::profile_theme::blend_over(t.modal_background, t.modal_inner_stops().1)
-        });
         let inner_radius = (geo.radius - 1.).max(0.);
         let top_banner_backdrop = banner_img.map(|image| {
-            // `.backgroundImage_s3DB6Y` (927071.js:7177-7184): top 280px blurred banner backdrop with vertical fade.
-            div()
-                .parity("full-profile-banner-backdrop")
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .h(px(280.))
-                .rounded_t(px(inner_radius))
-                .overflow_hidden()
-                .child(
-                    img(image)
-                        .size_full()
-                        .rounded_t(px(inner_radius))
-                        .object_fit(gpui::ObjectFit::Cover)
-                        .opacity(if light_theme { 0.4 } else { 0.3 }),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .rounded_t(px(inner_radius))
-                        .backdrop_blur(px(15.))
-                        .bg(gpui::linear_gradient(
-                            180.,
-                            gpui::linear_color_stop(
-                                Rgba {
-                                    a: 0.,
-                                    ..modal_fade_end
-                                },
-                                0.,
-                            ),
-                            gpui::linear_color_stop(modal_fade_end, 1.),
-                        )),
-                )
+            modal_banner_backdrop(
+                image,
+                &palette,
+                light_theme,
+                inner_radius,
+                inner_radius,
+                "full-profile-banner-backdrop",
+            )
         });
         let top_band = geo
             .sys_pad

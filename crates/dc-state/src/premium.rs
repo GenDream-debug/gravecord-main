@@ -1461,11 +1461,7 @@ mod tests {
 
     #[test]
     fn billing_handoff_url_encodes_redirect_and_preserves_checkout_url() {
-        let url = billing_handoff_url(
-            "/billing/payment-sources/create",
-            "key-1",
-            "tok+en/=",
-        );
+        let url = billing_handoff_url("/billing/payment-sources/create", "key-1", "tok+en/=");
         assert_eq!(
             url,
             "https://discord.com/billing/login/handoff?handoff_key=key-1&redirect_to=%2Fbilling%2Fpayment-sources%2Fcreate&handoff_token=tok%2Ben%2F%3D"

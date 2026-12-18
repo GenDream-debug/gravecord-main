@@ -142,6 +142,11 @@ fn clipped(text: &str, max: usize) -> Option<String> {
     (text.chars().count() > max).then(|| text.chars().take(max).collect())
 }
 
+/// The left edge of the chat column around a composer whose padding box starts at `left`: `inset` (`--space-xs`) and 1px of border.
+fn column_left_of(left: f32, inset: f32) -> f32 {
+    left - inset - 1.
+}
+
 impl Root {
     /// The open guild channel's or thread's text area (module 989161 `nS`); `None` in a DM, where it is never
     /// disabled.
@@ -228,6 +233,7 @@ impl Root {
             let mut style = super::editor_style();
             style.placeholder = "--input-placeholder-text-default".into();
             let mut editor = Editor::new(style, cx);
+            editor.set_scrolling_single_line();
             editor.set_placeholder_message("Type your answer");
             editor
         });
@@ -406,9 +412,13 @@ impl Root {
     }
 
     /// The left edge of the chat column whose composer owns the "+" button: the chat beside the sidebars, or an opened
-    /// message request's panel, which sits on the window's right edge.
+    /// message request's panel, which sits on the window's right edge. A drawn composer says it itself, since a voice
+    /// channel's chat sits at the right of the call.
     pub(super) fn composer_column_left(&self) -> f32 {
-        if self.message_requests_active() && self.channel.is_some() {
+        let composer = self.tip_anchors.borrow().get("composer-box").copied();
+        if let Some(composer) = composer {
+            column_left_of(f32::from(composer.left()), self.ui_density().space_xs())
+        } else if self.message_requests_active() && self.channel.is_some() {
             self.viewport.0 - self.mr_panel_width(self.viewport.0)
         } else {
             self.combined_sidebar_width()
@@ -843,7 +853,13 @@ impl Root {
                             )
                             .child(leading),
                     )
-                    .child(div().flex_1().min_w(px(0.)).child(editor.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .overflow_hidden()
+                            .child(editor.clone()),
+                    )
                     .when(many, |this| {
                         this.child(
                             div()
@@ -1130,6 +1146,16 @@ mod tests {
                 "layout_type": 1,
             }})
         );
+    }
+
+    #[test]
+    fn the_plus_menu_starts_at_its_composer() {
+        // Beside 312px of sidebars, and in a voice channel's chat at the right of a call.
+        assert_eq!(column_left_of(321., 8.), 312.);
+        assert_eq!(column_left_of(1589., 8.), 1580.);
+        // List Spacing moves the composer in, not the column: 6px at Compact, 10px at Spacious.
+        assert_eq!(column_left_of(319., 6.), 312.);
+        assert_eq!(column_left_of(323., 10.), 312.);
     }
 
     #[test]

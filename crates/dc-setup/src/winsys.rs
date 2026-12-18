@@ -280,14 +280,16 @@ fn startup_command() -> Option<String> {
     read_hkcu_string(RUN_KEY, Some(STARTUP_VALUE))
 }
 
-pub(crate) fn discord_protocol_values(exe: &Path) -> [(&'static str, Option<&'static str>, String); 4] {
+pub(crate) fn discord_protocol_values(
+    exe: &Path,
+) -> [(&'static str, Option<&'static str>, String); 4] {
     [
-        (DISCORD_PROTOCOL_KEY, None, "URL:discord Protocol".to_owned()),
         (
             DISCORD_PROTOCOL_KEY,
-            Some("URL Protocol"),
-            String::new(),
+            None,
+            "URL:discord Protocol".to_owned(),
         ),
+        (DISCORD_PROTOCOL_KEY, Some("URL Protocol"), String::new()),
         (
             r"Software\Classes\discord\DefaultIcon",
             None,
@@ -609,10 +611,7 @@ fn post_close_to_known(processes: &[Running]) -> usize {
         posted: 0,
     };
     unsafe {
-        let _ = EnumWindows(
-            Some(close_window),
-            LPARAM(&raw mut scan as isize),
-        );
+        let _ = EnumWindows(Some(close_window), LPARAM(&raw mut scan as isize));
     }
     scan.posted
 }
@@ -918,7 +917,8 @@ impl SetupLock {
         use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
         use windows::core::HSTRING;
 
-        let active_h = unsafe { CreateEventW(None, true, false, &HSTRING::from(active_name)) }.ok()?;
+        let active_h =
+            unsafe { CreateEventW(None, true, false, &HSTRING::from(active_name)) }.ok()?;
         let existed = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
         let active = OwnedEvent(active_h);
         let show_h = unsafe { CreateEventW(None, false, false, &HSTRING::from(show_name)) }.ok()?;
@@ -977,8 +977,14 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let active = format!("Local\\gravecord-test-setup-{}-{suffix}.active", std::process::id());
-        let show = format!("Local\\gravecord-test-setup-{}-{suffix}.show", std::process::id());
+        let active = format!(
+            "Local\\gravecord-test-setup-{}-{suffix}.active",
+            std::process::id()
+        );
+        let show = format!(
+            "Local\\gravecord-test-setup-{}-{suffix}.show",
+            std::process::id()
+        );
         let wakes = std::sync::Arc::new(AtomicUsize::new(0));
         let wakes_cb = wakes.clone();
         let first = SetupLock::try_claim_named(&active, &show, move || {

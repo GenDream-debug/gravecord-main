@@ -6,7 +6,7 @@ mod editor;
 mod editor_view;
 mod gallery;
 mod gallery_view;
-mod model;
+pub(in crate::ui) mod model;
 mod panels;
 mod player;
 mod reminder;
@@ -38,6 +38,7 @@ pub(in crate::ui) struct State {
     pub quick_bar_open: bool,
     /// Thumbnails by clip id, decoded from the clips data URLs when first drawn.
     pub pictures: RefCell<HashMap<String, Option<Arc<gpui::RenderImage>>>>,
+    picture_use: RefCell<panels::PictureUse>,
     /// Bounded background fallback queue for clips whose stored metadata thumbnail is empty.
     pub thumb_fallback: RefCell<panels::ThumbFallback>,
     /// The gallery modal (module 657766), open while a clip is edited or the gallery is shown.
@@ -270,6 +271,8 @@ impl Root {
     pub(in crate::ui) fn close_clips_modal(&mut self, cx: &mut Context<Self>) {
         self.clips_close_editor(cx);
         self.clips.engine.ui.modal = None;
+        self.clips.engine.ui.picture_use.borrow_mut().modal.clear();
+        self.retire_clip_pictures(cx);
         cx.notify();
     }
 
@@ -400,6 +403,18 @@ impl Root {
             }
             ["reminder"] => Some(format!("reminder open {}", self.clips_reminder_open())),
             ["grid"] => Some(self.clips_grid_status()),
+            ["pictures"] => {
+                let pictures = self.clips.engine.ui.pictures.borrow();
+                let bytes: usize = pictures
+                    .values()
+                    .flatten()
+                    .map(|image| crate::mem_size::render_bytes(image))
+                    .sum();
+                Some(format!(
+                    "pictures {} bytes {bytes}",
+                    pictures.values().flatten().count()
+                ))
+            }
             // The editor's Back button; `clips edit <index|id>` opens the editor from the grid as a card press does,
             // `clips scroll <y>` scrolls the grid.
             ["back"] => {
@@ -510,7 +525,11 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let modal = self.clips.engine.ui.modal.as_ref()?;
+        self.clips.engine.ui.picture_use.borrow_mut().modal.clear();
+        let Some(modal) = self.clips.engine.ui.modal.as_ref() else {
+            self.retire_clip_pictures(cx);
+            return None;
+        };
         let (width, height, full) = modal_size(self.viewport);
         let pose = motion::modal_pose(MODAL_ID);
         let content = match (modal.editor.as_ref(), modal.gallery.as_ref()) {
@@ -518,6 +537,7 @@ impl Root {
             (None, Some(state)) => self.clips_gallery_view(state, (width, height), cx),
             (None, None) => div().into_any_element(),
         };
+        self.retire_clip_pictures(cx);
         let shell = div()
             .id(MODAL_ID)
             .parity_with_border("clips-modal", 1.)
@@ -1031,6 +1051,8 @@ impl Root {
                                                     this.clips
                                                         .set_clips_capture_mode(enabled, auto);
                                                     this.clips_sync_engine();
+                                                    #[cfg(windows)]
+                                                    this.clips_sync_capture(cx);
                                                     this.sync_clips_hook();
                                                     if let Some(call) = this.call.as_ref() {
                                                         this.send_voice_state(

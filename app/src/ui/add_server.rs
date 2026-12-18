@@ -457,6 +457,7 @@ impl Root {
         let mut field = |placeholder: &str, text: &str, cx: &mut Context<Self>| {
             let editor = cx.new(|cx| {
                 let mut editor = Editor::new(editor_style(), cx);
+                editor.set_scrolling_single_line();
                 editor.set_placeholder(placeholder.to_owned());
                 editor.set_text(text);
                 editor
@@ -812,7 +813,7 @@ impl Root {
             })
             .flex()
             .items_center()
-            .child(div().flex_1().min_w(px(0.)).child(editor))
+            .child(div().flex_1().min_w(px(0.)).overflow_hidden().child(editor))
             .into_any_element()
     }
 
@@ -1734,6 +1735,7 @@ impl Root {
             .unwrap_or_else(|| "My Server".to_owned());
         let name_editor = cx.new(|cx| {
             let mut ed = Editor::new(editor_style(), cx);
+            ed.set_scrolling_single_line();
             ed.set_placeholder(dc_intl::t("dBih7e").to_owned());
             ed.set_text(&default_name);
             ed
@@ -2060,7 +2062,13 @@ impl Root {
                             .bg(color("--input-background-default"))
                             .flex()
                             .items_center()
-                            .child(modal.name.clone()),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .overflow_hidden()
+                                    .child(modal.name.clone()),
+                            ),
                     ),
             )
             .when_some(modal.error.clone(), |col, err| {

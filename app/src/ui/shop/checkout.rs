@@ -237,7 +237,7 @@ impl Root {
         if gift {
             let filter_editor = cx.new(|cx| {
                 let mut editor = Editor::new(editor_style(), cx);
-                editor.set_single_line(true);
+                editor.set_scrolling_single_line();
                 editor.set_placeholder(dc_intl::t("R0vK0N").to_owned());
                 editor.set_reports_all_edits(true);
                 editor
@@ -257,6 +257,7 @@ impl Root {
                 let mut style = editor_style();
                 style.text = "--text-strong".into();
                 let mut editor = Editor::new(style, cx);
+                editor.set_max_height(px(92.));
                 editor.set_max_utf16(GIFT_MESSAGE_LIMIT);
                 editor.set_reports_all_edits(true);
                 editor.set_text(dc_intl::t("ZkOo1U"));
@@ -1000,7 +1001,10 @@ impl Root {
                                     .overflow_hidden()
                                     .bg(holder_banner_fill)
                                     .children(holder_banner_img.map(|image| {
-                                        img(image).size_full().object_fit(gpui::ObjectFit::Cover)
+                                        img(image)
+                                            .size_full()
+                                            .rounded_t(px(7.))
+                                            .object_fit(gpui::ObjectFit::Cover)
                                     }))
                                     .children(holder_banner_live),
                             )
@@ -1035,6 +1039,7 @@ impl Root {
                                     .top_0()
                                     .left_0()
                                     .size_full()
+                                    .rounded(px(7.))
                                     .object_fit(gpui::ObjectFit::Cover)
                             })),
                     )
@@ -1364,6 +1369,8 @@ impl Root {
                     }))
                     .children(filter_editor.map(|editor| {
                         div()
+                            .min_w(px(0.))
+                            .overflow_hidden()
                             .px(px(8.))
                             .py(px(6.))
                             .rounded(px(6.))

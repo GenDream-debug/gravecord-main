@@ -372,6 +372,7 @@ impl Root {
                             .children(reward_img.as_ref().map(|im| {
                                 img(im.clone())
                                     .size_full()
+                                    .rounded(px(6.))
                                     .object_fit(gpui::ObjectFit::Cover)
                             }))
                             .when(reward_img.is_none(), |this| {

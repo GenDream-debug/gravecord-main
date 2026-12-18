@@ -423,7 +423,9 @@ impl Root {
                             .flex_none()
                             .rounded(px(8.))
                             .overflow_hidden()
-                            .children(picture.map(|image| img(image).size(px(40.)))),
+                            .children(
+                                picture.map(|image| img(image).size(px(40.)).rounded(px(8.))),
+                            ),
                     )
                     .child(
                         div()

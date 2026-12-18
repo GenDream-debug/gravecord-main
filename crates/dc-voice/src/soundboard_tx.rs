@@ -54,10 +54,16 @@ impl SoundboardTx {
         self.active.is_some()
     }
 
+    /// Immediately clear any queued/active soundboard clip and reset the playback offset.
+    pub fn flush(&mut self) {
+        self.active = None;
+        self.offset = 0;
+    }
+
     pub fn mix(&mut self, captured: &mut Captured) {
         let Some(clip) = &self.active else { return };
         if clip.cancel.is_stopped() {
-            self.active = None;
+            self.flush();
             return;
         }
         // Never open the microphone as a side effect of playing a sound, even on the last partial frame.
@@ -65,21 +71,34 @@ impl SoundboardTx {
             captured.frame.fill(0.);
         }
         for (sample, fx) in captured.frame.iter_mut().zip(&clip.pcm[self.offset..]) {
-            let x = *sample + fx;
-            *sample = if !x.is_finite() {
-                0.
-            } else if x.abs() <= 0.9 {
-                x
-            } else {
-                x.signum() * (0.9 + 0.1 * ((x.abs() - 0.9) * 10.).tanh())
-            };
+            *sample = mix_sample(*sample, *fx);
             self.offset += 1;
             captured.open = true;
         }
         if self.offset >= clip.pcm.len() {
-            self.active = None;
+            self.flush();
         }
     }
+}
+
+/// Smooth soft-knee limiter keeping combined voice + soundboard peaks strictly bounded within `[-1.0, 1.0]`.
+#[inline]
+pub(crate) fn soft_limit(x: f32) -> f32 {
+    if !x.is_finite() {
+        0.0
+    } else if x.abs() <= 0.9 {
+        x
+    } else {
+        // C1-continuous rational soft knee (slope 1.0 at |x| = 0.9, asymptotically approaches ±1.0).
+        let excess = (x.abs() - 0.9) * 10.0;
+        x.signum() * (0.9 + 0.1 * excess / (1.0 + excess))
+    }
+}
+
+/// Mix a single voice sample and soundboard FX sample through the soft-knee limiter.
+#[inline]
+pub(crate) fn mix_sample(voice: f32, fx: f32) -> f32 {
+    soft_limit(voice + fx)
 }
 
 #[cfg(test)]
@@ -208,6 +227,64 @@ mod tests {
         tx.update(&mut rx, true);
         assert!(!tx.queued());
         controls.send_soundboard(&clip, 1., Handle::new());
+        tx.update(&mut rx, true);
+        assert!(!tx.queued());
+    }
+
+    #[test]
+    fn soft_limiter_prevents_hard_clipping_and_handles_non_finite() {
+        assert_eq!(soft_limit(f32::NAN), 0.0);
+        assert_eq!(soft_limit(f32::INFINITY), 0.0);
+        assert_eq!(soft_limit(f32::NEG_INFINITY), 0.0);
+        assert_eq!(soft_limit(0.5), 0.5);
+        assert_eq!(soft_limit(-0.9), -0.9);
+        let peak = soft_limit(2.5);
+        assert!(peak > 0.9 && peak < 1.0, "soft_limit(2.5) = {peak}");
+        let neg = soft_limit(-2.5);
+        assert!(neg < -0.9 && neg > -1.0, "soft_limit(-2.5) = {neg}");
+        assert!((peak + neg).abs() < 1e-6, "limiter must be odd-symmetric");
+        assert!(mix_sample(0.85, 0.85) < 1.0);
+        assert!(mix_sample(-0.85, -0.85) > -1.0);
+    }
+
+    #[test]
+    fn soundboard_stop_flush_and_split_tx_gain() {
+        let controls = Controls::new();
+        let mut rx = controls.board.subscribe();
+        let mut tx = SoundboardTx::default();
+        let clip = sound::Decoded {
+            rate: 48_000,
+            channels: 1,
+            samples: vec![0.8; 1920],
+        };
+        // Zero TX gain must not queue outgoing soundboard audio.
+        controls.send_soundboard(&clip, 0.0, Handle::new());
+        tx.update(&mut rx, true);
+        assert!(!tx.queued());
+
+        // Split TX gain scales outgoing PCM independently of local monitor gain.
+        controls.send_soundboard(&clip, 0.25, Handle::new());
+        tx.update(&mut rx, true);
+        assert!(tx.queued());
+        let mut c = Captured {
+            frame: [0.0; 960],
+            open: false,
+        };
+        tx.mix(&mut c);
+        assert!(c.open);
+        assert!(c.frame.iter().all(|&s| (s - 0.2).abs() < 1e-4));
+
+        // Explicit flush (Stop Sound / Stage upgrade / reconnect) clears remaining samples immediately.
+        assert!(tx.queued());
+        tx.flush();
+        assert!(!tx.queued());
+        assert_eq!(tx.offset, 0);
+
+        // Controls::stop_soundboard cancels queued clip across watch channel.
+        controls.send_soundboard(&clip, 0.5, Handle::new());
+        tx.update(&mut rx, true);
+        assert!(tx.queued());
+        controls.stop_soundboard();
         tx.update(&mut rx, true);
         assert!(!tx.queued());
     }

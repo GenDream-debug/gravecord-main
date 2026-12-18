@@ -535,10 +535,49 @@ pub(crate) fn video(
     )
 }
 
-/// Op 15 media sink wants: `{any: 100}` asks for every video source at full quality, `{any: 0}`
-/// for none (`e5` and `e7` in module 921747).
+/// A Go Live connection uses a single op 15 media default. In a voice
+/// call use camera_sink_wants to pause individual cameras (921747).
 pub(crate) fn media_sink_wants(any: u8) -> String {
     op(VoiceOp::MediaSinkWants, json!({"any": any}))
+}
+
+/// Call op 15 includes overrides for individual camera SSRCs (921747).
+pub(crate) fn camera_sink_wants(wants: &crate::video::camera_wants::Wants) -> String {
+    let mut body = json!({"any": wants.any});
+    for (ssrc, level) in &wants.overrides {
+        body[ssrc.to_string()] = json!(level);
+    }
+    op(VoiceOp::MediaSinkWants, body)
+}
+
+/// The desktop call's getLocalWant (904986) prefers a positive request
+/// for our SSRC, then "any". The camera defaults to full size.
+pub(crate) fn camera_level(data: &Value, ssrc: u32) -> u8 {
+    let positive = |v: &Value| v.as_u64().filter(|n| *n > 0).map(|n| n.min(100) as u8);
+    positive(&data[ssrc.to_string()])
+        .or_else(|| positive(&data["any"]))
+        .unwrap_or(100)
+}
+
+/// Whether a remote Op 15 `MediaSinkWants` payload expresses an active want for video
+/// (`hasActiveRemoteWants` of module 921747 and `RTC_CONNECTION_REMOTE_VIDEO_SINK_WANTS` of
+/// modules 495867 and 753181): `"any"` is ignored; returns `true` when any numeric SSRC key or
+/// any `"pixelCounts"` entry has a positive integer value.
+pub(crate) fn has_active_remote_wants(data: &Value) -> bool {
+    let Some(obj) = data.as_object() else {
+        return false;
+    };
+    obj.iter().any(|(key, value)| {
+        if key == "any" {
+            return false;
+        }
+        if key == "pixelCounts" {
+            return value
+                .as_object()
+                .is_some_and(|counts| counts.values().any(|v| v.as_u64().is_some_and(|n| n > 0)));
+        }
+        key.parse::<u32>().is_ok() && value.as_u64().is_some_and(|n| n > 0)
+    })
 }
 
 /// Op 5. Flag 1 is microphone speech.
@@ -1363,6 +1402,36 @@ mod tests {
             parsed(&media_sink_wants(100)),
             json!({"op": 15, "d": {"any": 100}})
         );
+    }
+
+    #[test]
+    fn camera_preferences_only_override_the_requested_video_sources() {
+        let prefs = crate::video::camera_wants::Preferences {
+            disabled: [2].into_iter().collect(),
+            focus: Some(3),
+        };
+        let wants = prefs.wants([(1, 10), (2, 20), (3, 30)].into_iter());
+        let body = parsed(&camera_sink_wants(&wants));
+        assert_eq!(body, json!({"op":15, "d":{"any":90,"20":0,"30":100}}));
+        assert_eq!(camera_level(&body["d"], 10), 90);
+        assert_eq!(camera_level(&body["d"], 30), 100);
+        assert_eq!(camera_level(&body["d"], 20), 90);
+        assert_eq!(camera_level(&json!({"any":0,"10":0}), 10), 100);
+        assert_eq!(camera_level(&json!({"any":-1,"10":"70"}), 10), 100);
+        assert_eq!(camera_level(&json!({"any":90,"10":60}), 10), 60);
+
+        // `has_active_remote_wants` (modules 921747, 495867, 753181): ignores "any".
+        assert!(!has_active_remote_wants(&json!({"any": 100})));
+        assert!(!has_active_remote_wants(&json!({"any": 0})));
+        assert!(!has_active_remote_wants(&json!({"any": 100, "10": 0})));
+        assert!(!has_active_remote_wants(
+            &json!({"10": 0, "pixelCounts": {"10": 0}})
+        ));
+        assert!(has_active_remote_wants(&json!({"10": 100})));
+        assert!(has_active_remote_wants(&json!({"any": 0, "10": 50})));
+        assert!(has_active_remote_wants(
+            &json!({"10": 0, "pixelCounts": {"10": 921600}})
+        ));
     }
 
     #[test]

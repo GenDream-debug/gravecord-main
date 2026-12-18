@@ -266,8 +266,12 @@ pub fn sps_info(sps: &[u8]) -> Option<SpsInfo> {
             _ => return None,
         }
     };
-    let trim_x = crop_left.checked_add(crop_right)?.checked_mul(sub_width_c)?;
-    let trim_y = crop_top.checked_add(crop_bottom)?.checked_mul(sub_height_c)?;
+    let trim_x = crop_left
+        .checked_add(crop_right)?
+        .checked_mul(sub_width_c)?;
+    let trim_y = crop_top
+        .checked_add(crop_bottom)?
+        .checked_mul(sub_height_c)?;
     let width = pic_width.checked_sub(trim_x)?;
     let height = pic_height.checked_sub(trim_y)?;
     if width == 0 || height == 0 {
@@ -495,10 +499,34 @@ mod tests {
     #[test]
     fn hevc_nal_detection_and_parameter_set_extraction() {
         let au = [
-            0, 0, 0, 1, NAL_VPS << 1, 0x01, 0xaa,
-            0, 0, 0, 1, NAL_SPS << 1, 0x01, 0xbb,
-            0, 0, 0, 1, NAL_PPS << 1, 0x01, 0xcc,
-            0, 0, 0, 1, NAL_IDR_W_RADL << 1, 0x01, 0xdd,
+            0,
+            0,
+            0,
+            1,
+            NAL_VPS << 1,
+            0x01,
+            0xaa,
+            0,
+            0,
+            0,
+            1,
+            NAL_SPS << 1,
+            0x01,
+            0xbb,
+            0,
+            0,
+            0,
+            1,
+            NAL_PPS << 1,
+            0x01,
+            0xcc,
+            0,
+            0,
+            0,
+            1,
+            NAL_IDR_W_RADL << 1,
+            0x01,
+            0xdd,
         ];
         assert_eq!(nal_types(&au), [NAL_VPS, NAL_SPS, NAL_PPS, NAL_IDR_W_RADL]);
         assert!(is_keyframe(&au));

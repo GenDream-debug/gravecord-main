@@ -180,22 +180,25 @@ impl Root {
             })
             .and_then(|guild| self.stores.read_states.typed.get(&(guild, 1)))
             .map_or(0, |state| state.mention_count);
+        let density = self.ui_density();
+        let row_h = density.channel_row_height();
+        let space_xs = density.space_xs();
         div()
             .flex_none()
-            .h(px(34.))
+            .h(px(row_h))
             .pt(px(1.))
-            .pl(px(8.))
+            .pl(px(space_xs))
             .child(
                 div()
                     .id("guild-events-row")
                     .group("guild-events-row")
-                    .h(px(32.))
-                    .w(px(self.sidebar_row_width()))
-                    .px(px(8.))
-                    .rounded(px(8.))
+                    .h(px(row_h - 2.))
+                    .w(px(self.sidebar_row_width() + 8. - space_xs))
+                    .px(px(space_xs))
+                    .rounded(px(super::theme_radii().sm_or(8.)))
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(px(space_xs))
                     .cursor_pointer()
                     // A channel-like row: `.wrapper:hover .link` and `:active .link` (f4b2f93f8f92b7).
                     .hover(|style| style.bg(color("--interactive-background-hover")))

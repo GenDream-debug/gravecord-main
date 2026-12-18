@@ -158,10 +158,11 @@ pub struct DetectableGame {
 impl DetectableGame {
     /// Reads one server entry; `None` without an id and a name.
     pub fn from_json(value: &Value) -> Option<Self> {
-        let id: Box<str> = value["id"]
-            .as_str()
-            .map(Box::from)
-            .or_else(|| value["id"].as_u64().map(|id| id.to_string().into_boxed_str()))?;
+        let id: Box<str> = value["id"].as_str().map(Box::from).or_else(|| {
+            value["id"]
+                .as_u64()
+                .map(|id| id.to_string().into_boxed_str())
+        })?;
         let name: Box<str> = Box::from(value["name"].as_str()?);
         let mut executables: Vec<Executable> = value["executables"]
             .as_array()
@@ -402,11 +403,8 @@ impl RawDetectableGame {
                             }
                         }
                         Some(other) => {
-                            if let Some(fallback) = sku
-                                .sku
-                                .as_deref()
-                                .map(str::trim)
-                                .filter(|v| !v.is_empty())
+                            if let Some(fallback) =
+                                sku.sku.as_deref().map(str::trim).filter(|v| !v.is_empty())
                             {
                                 Box::from(fallback)
                             } else {
@@ -600,6 +598,8 @@ pub enum Kind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Detected {
     pub pid: u32,
+    /// Root-to-self process ancestor chain (`pidPath`, modules 253400 and 596339).
+    pub pid_path: Vec<u32>,
     /// Lower-case with `/` separators, as the native side reports `exePath`.
     pub exe_path: String,
     pub exe_name: String,
@@ -720,10 +720,9 @@ impl Detectables {
         let path = normalize_path(exe_path);
         if let Some(id) = id
             && let Some(game) = self.games.iter().find(|game| game.id.as_ref() == id)
-            && game
-                .executables
-                .iter()
-                .any(|executable| executable.os.as_ref() == os && ends_with_name(&path, &executable.name))
+            && game.executables.iter().any(|executable| {
+                executable.os.as_ref() == os && ends_with_name(&path, &executable.name)
+            })
         {
             return false;
         }
@@ -798,6 +797,7 @@ impl Detectables {
     /// Sorts the process list using a prebuilt [`Index`] (the hot path for repeated scans).
     pub fn scan_with_index(&self, processes: &[Process], os: &str, index: &Index) -> Scan {
         let mut scan = Scan::default();
+        let pid_paths = crate::processes::build_pid_paths(processes);
         for process in processes {
             let exe_path = normalize_path(&process.path);
             let bare_name = normalize_path(&process.name);
@@ -819,6 +819,10 @@ impl Detectables {
                 .map_or_else(|| process.name.clone(), |found| found.game.name.to_string());
             let detected = Detected {
                 pid: process.pid,
+                pid_path: pid_paths
+                    .get(&process.pid)
+                    .cloned()
+                    .unwrap_or_else(|| vec![process.pid]),
                 exe_path: exe_path.clone(),
                 exe_name: exe_name.clone(),
                 id,
@@ -993,6 +997,7 @@ mod tests {
     fn a_console_tool_with_a_games_executable_name_is_not_a_game() {
         let detected = |pid: u32, launcher: bool| Detected {
             pid,
+            pid_path: vec![pid],
             exe_path: "c:/winlibs/mingw64/bin/ninja.exe".into(),
             exe_name: "ninja.exe".into(),
             id: Some("1124353358434684998".into()),
@@ -1013,6 +1018,7 @@ mod tests {
     fn process(pid: u32, path: &str) -> Process {
         Process {
             pid,
+            parent_pid: 0,
             name: path.rsplit(['\\', '/']).next().unwrap().to_owned(),
             path: path.to_owned(),
             cmdline: None,
@@ -1229,7 +1235,10 @@ mod tests {
                 "patterns": []
             })),
         };
-        assert_eq!(list.games[0].executables[0].name.as_ref(), "hytaleclient.exe");
+        assert_eq!(
+            list.games[0].executables[0].name.as_ref(),
+            "hytaleclient.exe"
+        );
         assert_eq!(
             list.games[0].executables[1].name.as_ref(),
             "win64/hytalelauncher.exe"
@@ -1248,6 +1257,7 @@ mod tests {
                 ),
                 Process {
                     pid: 12,
+                    parent_pid: 0,
                     name: "HytaleLauncher.exe".to_owned(),
                     path: "HytaleLauncher.exe".to_owned(),
                     cmdline: None,
@@ -1353,6 +1363,7 @@ mod tests {
         };
         let without_cmd = Process {
             pid: 1,
+            parent_pid: 0,
             name: "hl2.exe".into(),
             path: r"C:\Games\hl2.exe".into(),
             cmdline: None,
@@ -1362,6 +1373,7 @@ mod tests {
 
         let wrong_cmd = Process {
             pid: 2,
+            parent_pid: 0,
             name: "hl2.exe".into(),
             path: r"C:\Games\hl2.exe".into(),
             cmdline: Some(r#""C:\Games\hl2.exe" -game tf"#.into()),
@@ -1371,6 +1383,7 @@ mod tests {
 
         let right_cmd = Process {
             pid: 3,
+            parent_pid: 0,
             name: "hl2.exe".into(),
             path: r"C:\Games\hl2.exe".into(),
             cmdline: Some(r#""C:\Games\hl2.exe" -game cstrike -novid"#.into()),

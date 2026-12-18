@@ -325,7 +325,8 @@ mod tests {
         assert!(!store.new_forum_threads_created(1, 12, None));
         // Toggling flags preserves unrelated bits (e.g. OPT_IN_ENABLED = 1 << 12).
         let base = 1u64 << 12;
-        let on = GuildSettingsStore::set_new_forum_threads_flags(base | NEW_FORUM_THREADS_OFF, true);
+        let on =
+            GuildSettingsStore::set_new_forum_threads_flags(base | NEW_FORUM_THREADS_OFF, true);
         assert_eq!(on, base | NEW_FORUM_THREADS_ON);
         let off = GuildSettingsStore::set_new_forum_threads_flags(on, false);
         assert_eq!(off, base | NEW_FORUM_THREADS_OFF);

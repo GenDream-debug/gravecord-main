@@ -752,73 +752,54 @@ impl Root {
         // Right Panel (454px, hero + logotype + game tile + 491145/870273 copy + CTA)
         let right_link = quest.config.cta_link.clone();
         let right_opens_nitro = right.opens_nitro;
-        let right_panel =
-            div()
-                .relative()
-                .flex_1()
-                .min_w(px(0.))
-                .h_full()
-                .rounded_r(px(11.))
-                .bg(color("--background-base-lowest"))
-                .flex()
-                .flex_col()
-                .justify_between()
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .rounded_r(px(11.))
-                        .overflow_hidden()
-                        .child(super::quests::render_quest_tile_banner(
-                            &quest.config.quest_name,
-                            hero_img,
-                            super::quests::QuestBannerVariant::Banner,
-                            false,
-                        )),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .rounded_r(px(11.))
-                        .bg(linear_gradient(
-                            0.,
-                            linear_color_stop(color("--background-base-lowest"), 0.25),
-                            linear_color_stop(rgba(0x00000033), 1.),
-                        )),
-                )
-                // Top-right floating buttons (`Q`, `.modalButtons_e3bXMB`: Copy Link `WqhZss` + Close)
-                .child(
-                    div()
-                        .relative()
-                        .w_full()
-                        .p(px(12.))
-                        .flex()
-                        .justify_end()
-                        .gap(px(8.))
-                        .when(shareable, |row| {
-                            let share_id = qid.clone();
-                            row.child(
-                                div()
-                                    .id("quest-split-copy-link")
-                                    .size(px(32.))
-                                    .rounded_full()
-                                    .bg(rgba(0x11121499))
-                                    .hover(|s| s.bg(rgba(0x111214cc)))
-                                    .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.share_quest_link(&share_id, cx);
-                                    }))
-                                    .child(icon("share_link", 16., "--white"))
-                                    .when(false, |el| el.child(dc_intl::t("WqhZss"))),
-                            )
-                        })
-                        .child(
+        let right_panel = div()
+            .relative()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .rounded_r(px(11.))
+            .bg(color("--background-base-lowest"))
+            .flex()
+            .flex_col()
+            .justify_between()
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded_r(px(11.))
+                    .overflow_hidden()
+                    .child(super::quests::render_quest_tile_banner(
+                        &quest.config.quest_name,
+                        hero_img,
+                        super::quests::QuestBannerVariant::Banner,
+                        false,
+                    )),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded_r(px(11.))
+                    .bg(linear_gradient(
+                        0.,
+                        linear_color_stop(color("--background-base-lowest"), 0.25),
+                        linear_color_stop(rgba(0x00000033), 1.),
+                    )),
+            )
+            // Top-right floating buttons (`Q`, `.modalButtons_e3bXMB`: Copy Link `WqhZss` + Close)
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .p(px(12.))
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .when(shareable, |row| {
+                        let share_id = qid.clone();
+                        row.child(
                             div()
-                                .id("quest-split-close")
+                                .id("quest-split-copy-link")
                                 .size(px(32.))
                                 .rounded_full()
                                 .bg(rgba(0x11121499))
@@ -827,133 +808,154 @@ impl Root {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.quests.split_modal = None;
-                                    cx.notify();
-                                }))
-                                .child(icon("modal_close", 16., "--white")),
-                        ),
-                )
-                // Centered partner logotype (`.partnerLogotype_IBNVLQ`, height 69px)
-                .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .children(logo_img.map(|im| img(im).max_h(px(69.)).max_w(px(220.))))
-                        .when(
-                            quest.config.assets_logotype_dark.is_none()
-                                && quest.config.assets_logotype.is_none(),
-                            |el| {
-                                el.child(
-                                    div()
-                                        .px(px(16.))
-                                        .py(px(8.))
-                                        .rounded(px(8.))
-                                        .bg(rgba(0x11121480))
-                                        .text_size(px(22.))
-                                        .font_weight(FontWeight(800.))
-                                        .text_color(color("--white"))
-                                        .child(quest.config.game_title.clone()),
-                                )
-                            },
-                        )
-                        .when(false, |el| el.child(logo_alt)),
-                )
-                // Partner content row + bottom CTA (`.partnerContentContainer_IBNVLQ`, `.rightCtaSlot_IBNVLQ`)
-                .child(
-                    div()
-                        .relative()
-                        .w_full()
-                        .p(px(24.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(16.))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(14.))
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .size(px(42.))
-                                        .rounded(px(8.))
-                                        .overflow_hidden()
-                                        .bg(color("--background-surface-high"))
-                                        .border_1()
-                                        .border_color(color("--border-subtle"))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .children(game_tile_img.map(|im| {
-                                            img(im).size_full().object_fit(ObjectFit::Cover)
-                                        }))
-                                        .when(
-                                            quest.config.assets_game_tile.is_none()
-                                                && quest.config.assets_reward_tile.is_none(),
-                                            |el| {
-                                                el.child(icon(
-                                                    "bot_game_controller",
-                                                    20.,
-                                                    "--text-brand",
-                                                ))
-                                            },
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(2.))
-                                        .child(
-                                            div()
-                                                .text_size(px(15.))
-                                                .line_height(px(20.))
-                                                .font_weight(FontWeight(600.))
-                                                .text_color(color("--text-strong"))
-                                                .child(right.title),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(13.))
-                                                .line_height(px(18.))
-                                                .font_weight(FontWeight(500.))
-                                                .text_color(color("--text-subtle"))
-                                                .child(right.subtitle),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id("quest-split-right-cta")
-                                .w_full()
-                                .h(px(38.))
-                                .rounded(px(8.))
-                                .bg(color("--control-secondary-background-default"))
-                                .hover(|s| s.bg(color("--control-secondary-background-hover")))
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(px(14.))
-                                .font_weight(FontWeight(600.))
-                                .text_color(color("--control-secondary-text-default"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if right_opens_nitro {
-                                        this.quests.split_modal = None;
-                                        this.open_nitro(cx);
-                                    } else if !right_link.is_empty() {
-                                        cx.open_url(&right_link);
-                                    }
+                                    this.share_quest_link(&share_id, cx);
                                 }))
-                                .child(right.cta_label),
-                        ),
-                );
+                                .child(icon("share_link", 16., "--white"))
+                                .when(false, |el| el.child(dc_intl::t("WqhZss"))),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("quest-split-close")
+                            .size(px(32.))
+                            .rounded_full()
+                            .bg(rgba(0x11121499))
+                            .hover(|s| s.bg(rgba(0x111214cc)))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.quests.split_modal = None;
+                                cx.notify();
+                            }))
+                            .child(icon("modal_close", 16., "--white")),
+                    ),
+            )
+            // Centered partner logotype (`.partnerLogotype_IBNVLQ`, height 69px)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .children(logo_img.map(|im| img(im).max_h(px(69.)).max_w(px(220.))))
+                    .when(
+                        quest.config.assets_logotype_dark.is_none()
+                            && quest.config.assets_logotype.is_none(),
+                        |el| {
+                            el.child(
+                                div()
+                                    .px(px(16.))
+                                    .py(px(8.))
+                                    .rounded(px(8.))
+                                    .bg(rgba(0x11121480))
+                                    .text_size(px(22.))
+                                    .font_weight(FontWeight(800.))
+                                    .text_color(color("--white"))
+                                    .child(quest.config.game_title.clone()),
+                            )
+                        },
+                    )
+                    .when(false, |el| el.child(logo_alt)),
+            )
+            // Partner content row + bottom CTA (`.partnerContentContainer_IBNVLQ`, `.rightCtaSlot_IBNVLQ`)
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .p(px(24.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(16.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(14.))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .size(px(42.))
+                                    .rounded(px(8.))
+                                    .overflow_hidden()
+                                    .bg(color("--background-surface-high"))
+                                    .border_1()
+                                    .border_color(color("--border-subtle"))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .children(game_tile_img.map(|im| {
+                                        img(im)
+                                            .size_full()
+                                            .rounded(px(7.))
+                                            .object_fit(ObjectFit::Cover)
+                                    }))
+                                    .when(
+                                        quest.config.assets_game_tile.is_none()
+                                            && quest.config.assets_reward_tile.is_none(),
+                                        |el| {
+                                            el.child(icon(
+                                                "bot_game_controller",
+                                                20.,
+                                                "--text-brand",
+                                            ))
+                                        },
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .child(
+                                        div()
+                                            .text_size(px(15.))
+                                            .line_height(px(20.))
+                                            .font_weight(FontWeight(600.))
+                                            .text_color(color("--text-strong"))
+                                            .child(right.title),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(13.))
+                                            .line_height(px(18.))
+                                            .font_weight(FontWeight(500.))
+                                            .text_color(color("--text-subtle"))
+                                            .child(right.subtitle),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("quest-split-right-cta")
+                            .w_full()
+                            .h(px(38.))
+                            .rounded(px(8.))
+                            .bg(color("--control-secondary-background-default"))
+                            .hover(|s| s.bg(color("--control-secondary-background-hover")))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight(600.))
+                            .text_color(color("--control-secondary-text-default"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if right_opens_nitro {
+                                    this.quests.split_modal = None;
+                                    this.open_nitro(cx);
+                                } else if !right_link.is_empty() {
+                                    cx.open_url(&right_link);
+                                }
+                            }))
+                            .child(right.cta_label),
+                    ),
+            );
 
         Some(
             gpui::deferred(

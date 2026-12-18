@@ -65,11 +65,7 @@ impl SpinnerClip {
         if width == 0 || height == 0 {
             return None;
         }
-        let (bg_r, bg_g, bg_b) = (
-            SPLASH_BG.0 as u32,
-            SPLASH_BG.1 as u32,
-            SPLASH_BG.2 as u32,
-        );
+        let (bg_r, bg_g, bg_b) = (SPLASH_BG.0 as u32, SPLASH_BG.1 as u32, SPLASH_BG.2 as u32);
         let mut frames = Vec::with_capacity(decoded.len());
         for frame in decoded {
             let (num, den) = frame.delay().numer_denom_ms();
@@ -1075,7 +1071,10 @@ mod tests {
         assert_eq!(clip.frames.len(), 144);
         assert_eq!(clip.frames[0].len(), 200 * 200 * 4);
         // Top-left transparent corner is composited cleanly onto SPLASH_BG in BGRX order.
-        assert_eq!(&clip.frames[0][0..4], &[SPLASH_BG.2, SPLASH_BG.1, SPLASH_BG.0, 0]);
+        assert_eq!(
+            &clip.frames[0][0..4],
+            &[SPLASH_BG.2, SPLASH_BG.1, SPLASH_BG.0, 0]
+        );
         assert_ne!(clip.frames[0], clip.frames[72]);
     }
 }

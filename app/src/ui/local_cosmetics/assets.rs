@@ -49,13 +49,17 @@ pub(in crate::ui) struct AssetInfo {
 }
 
 impl AssetInfo {
-    pub fn badge_text(&self) -> String {
+    pub fn size_label(&self) -> String {
         let mib = self.bytes_len as f64 / (1024.0 * 1024.0);
-        let size_str = if mib >= 0.95 {
+        if mib >= 0.95 {
             format!("{mib:.1} MiB")
         } else {
             format!("{} KiB", (self.bytes_len / 1024).max(1))
-        };
+        }
+    }
+
+    pub fn badge_text(&self) -> String {
+        let size_str = self.size_label();
         if self.animated {
             format!(
                 "Animated {} detected · {} ({}×{})",
@@ -66,6 +70,23 @@ impl AssetInfo {
                 "Static {} · {} ({}×{})",
                 self.format_label, size_str, self.width, self.height
             )
+        }
+    }
+
+    /// Friendly validation pill for the Quick Banner Popover, e.g. `"Animated GIF · 1.6 MiB · Shareable"`.
+    pub fn shareable_badge_text(&self, is_local_file: bool) -> String {
+        let kind = if self.animated {
+            format!("Animated {}", self.format_label)
+        } else {
+            format!("Static {}", self.format_label)
+        };
+        let size_str = self.size_label();
+        if is_local_file && self.bytes_len > LIMIT {
+            format!("{kind} · {size_str} · Too large to share (max 8 MiB)")
+        } else if is_local_file {
+            format!("{kind} · {size_str} · Auto-shared on publish")
+        } else {
+            format!("{kind} · {size_str} · Shareable")
         }
     }
 }
@@ -521,6 +542,33 @@ mod tests {
         assert_eq!(
             canonical_cache_key(a1),
             "https://cdn.discordapp.com/attachments/10/20/cat.gif"
+        );
+    }
+
+    #[test]
+    fn shareable_badge_text_formats_animated_and_size_limits() {
+        let gif = AssetInfo {
+            animated: true,
+            width: 600,
+            height: 240,
+            bytes_len: (1.6 * 1024.0 * 1024.0) as usize,
+            format_label: "GIF",
+        };
+        assert_eq!(
+            gif.shareable_badge_text(false),
+            "Animated GIF · 1.6 MiB · Shareable"
+        );
+        assert_eq!(
+            gif.shareable_badge_text(true),
+            "Animated GIF · 1.6 MiB · Auto-shared on publish"
+        );
+        let huge = AssetInfo {
+            bytes_len: LIMIT + 1024,
+            ..gif
+        };
+        assert!(
+            huge.shareable_badge_text(true)
+                .contains("Too large to share")
         );
     }
 }

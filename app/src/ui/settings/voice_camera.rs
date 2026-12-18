@@ -55,7 +55,7 @@ pub(in crate::ui) struct Test {
     camera: Option<Camera>,
     latest: Arc<Latest>,
     image: Option<Arc<RenderImage>>,
-    error: Option<String>,
+    pub(in crate::ui) error: Option<String>,
     _task: Task<()>,
 }
 
@@ -98,8 +98,12 @@ impl Root {
         self.video.images.image(&key).cloned()
     }
 
-    /// The newest picture of the running test camera, as an image.
+    /// A preview uses the call's existing camera, or a separate local test
+    /// if the camera hasn't been turned on in the call yet.
     pub(in crate::ui) fn camera_test_image(&self) -> Option<Arc<RenderImage>> {
+        if self.voice.camera.call_preview && self.call.as_ref().is_some_and(|call| call.camera) {
+            return self.call_camera_image();
+        }
         self.voice
             .camera
             .test
@@ -188,6 +192,15 @@ impl Root {
     }
 
     pub(in crate::ui) fn camera_test_start(&mut self, cx: &mut Context<Self>) {
+        let devices = dc_voice::camera_devices();
+        self.camera_test_start_with(&devices, cx);
+    }
+
+    pub(in crate::ui) fn camera_test_start_with(
+        &mut self,
+        devices: &[CameraDevice],
+        cx: &mut Context<Self>,
+    ) {
         self.camera_test_stop(cx);
         // The stored Video Background is on the engine before the camera opens.
         self.video_background_restore(cx);
@@ -197,8 +210,18 @@ impl Root {
             cx.notify();
             return;
         }
-        let devices = dc_voice::camera_devices();
-        let device = chosen(&devices);
+        let device = chosen(devices);
+        if self.own_stream_uses_camera_device(device.as_deref().unwrap_or_default(), devices) {
+            self.voice.camera.test = Some(Test {
+                camera: None,
+                latest: Arc::default(),
+                image: None,
+                error: Some(crate::ui::voice_video::GO_LIVE_CAMERA_CONFLICT.to_owned()),
+                _task: Task::ready(()),
+            });
+            cx.notify();
+            return;
+        }
         let latest: Arc<Latest> = Arc::default();
         let sink = latest.clone();
         let watched = latest.clone();
@@ -301,11 +324,7 @@ impl Root {
         let in_call = self.call.as_ref().is_some_and(|call| call.camera);
         let from_call = in_call && self.voice.camera.call_preview;
         let running = test.is_some() || from_call;
-        let image = if from_call {
-            self.call_camera_image()
-        } else {
-            test.and_then(|test| test.image.clone())
-        };
+        let image = self.camera_test_image();
         let message = test.and_then(|test| test.error.clone());
         div()
             .h(px(236.))
@@ -325,6 +344,7 @@ impl Root {
                     .children(image.map(|image| {
                         gpui::img(image)
                             .size_full()
+                            .rounded(px(3.))
                             .object_fit(gpui::ObjectFit::Contain)
                     }))
                     .children(message.map(|message| {
@@ -596,7 +616,7 @@ impl Root {
     /// The live picture of the preview modal: 430x242 (module 308229), fed by the same worker as Test Video.
     pub(in crate::ui) fn camera_preview_box(&self) -> AnyElement {
         let test = self.voice.camera.test.as_ref();
-        let image = test.and_then(|test| test.image.clone());
+        let image = self.camera_test_image();
         let message = test.and_then(|test| test.error.clone());
         div()
             .relative()
@@ -608,6 +628,7 @@ impl Root {
             .children(image.map(|image| {
                 gpui::img(image)
                     .size_full()
+                    .rounded(px(4.))
                     .object_fit(gpui::ObjectFit::Contain)
             }))
             .children(message.map(|message| {

@@ -296,6 +296,10 @@ pub(super) fn spoiler_cover(id: &str, blur: bool) -> gpui::Stateful<gpui::Div> {
 }
 
 pub(super) fn attachment_url(attachment: &Attachment, width: u32, height: u32) -> String {
+    attachment_url_at(attachment, width, height, pixel_ratio())
+}
+
+fn attachment_url_at(attachment: &Attachment, width: u32, height: u32, ratio: f32) -> String {
     // Not in the pinned client: FixImagesQuality's full-resolution picture (`plugin_hooks.rs`).
     if let Some(url) = super::plugin_hooks::fixed_image_url(
         &attachment.proxy_url,
@@ -308,16 +312,24 @@ pub(super) fn attachment_url(attachment: &Attachment, width: u32, height: u32) -
     ) {
         return url;
     }
-    scaled_image_url(
+    scaled_image_url_at(
         &attachment.proxy_url,
         attachment.is_animated(),
         width,
         height,
+        ratio,
     )
 }
 
 /// `window.devicePixelRatio` (module 835517) as the main window last drew: f32 bits, 1.0 until the first frame.
+#[cfg(not(test))]
 static PIXEL_RATIO: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
+
+// Tests run in parallel and some draw a 2x window, so each test thread keeps its own ratio.
+#[cfg(test)]
+thread_local! {
+    static PIXEL_RATIO: std::cell::Cell<u32> = const { std::cell::Cell::new(0x3f80_0000) };
+}
 
 /// Records the main window's scale factor (with the UI zoom); pictures asked for afterwards are sized for it. Returns
 /// whether it changed, so the pictures already sized for the old one can be asked for again.
@@ -325,7 +337,11 @@ pub(super) fn set_pixel_ratio(ratio: f32) -> bool {
     if !ratio.is_finite() || ratio <= 0. {
         return false;
     }
-    PIXEL_RATIO.swap(ratio.to_bits(), std::sync::atomic::Ordering::Relaxed) != ratio.to_bits()
+    #[cfg(not(test))]
+    let old = PIXEL_RATIO.swap(ratio.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    let old = PIXEL_RATIO.replace(ratio.to_bits());
+    old != ratio.to_bits()
 }
 
 /// Whether a picture's address is a media proxy copy sized for the pixel ratio (`scaled_image_url`).
@@ -381,7 +397,11 @@ pub(super) fn emoji_url_at_ratio(url: &str, ratio: f32) -> Option<String> {
 }
 
 pub(super) fn pixel_ratio() -> f32 {
-    f32::from_bits(PIXEL_RATIO.load(std::sync::atomic::Ordering::Relaxed))
+    #[cfg(not(test))]
+    let bits = PIXEL_RATIO.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    let bits = PIXEL_RATIO.get();
+    f32::from_bits(bits)
 }
 
 /// Whether `url` is served by Discord's media proxy (`media.discordapp.net`, `images-ext-*.discordapp.net`),
@@ -883,13 +903,14 @@ impl Root {
             }
         });
         let failed = image.is_none() && attachment.is_image() && self.image_has_failed(&key);
+        let radius = super::theme_radii().sm_or(8.);
         let inner_media = div()
             .relative()
             .size_full()
-            .rounded(px(8.))
+            .rounded(px(radius))
             .overflow_hidden()
             .children(image.map(|image| {
-                self.media_image_frozen(image, &key, (w, h), 8., (mosaic_cell, hidden), cx)
+                self.media_image_frozen(image, &key, (w, h), radius, (mosaic_cell, hidden), cx)
             }))
             .when(failed && !hidden, |this| this.child(self.image_failed(cx)))
             .when(!hidden && attachment.is_clip(), |this| {
@@ -944,7 +965,7 @@ impl Root {
             .w(w)
             .h(h)
             .when(mosaic_cell, |this| this.flex_none())
-            .rounded(px(8.))
+            .rounded(px(radius))
             .overflow_hidden()
             .when(!hidden, |this| this.cursor_pointer())
             .bg(base_bg)
@@ -1834,17 +1855,21 @@ mod tests {
             32,
             "https://media.discordapp.net/attachments/1/2/motion.gif?signature=preserve&",
         );
-        let url = reqwest::Url::parse(&attachment_url(&attachment, 160, 96)).unwrap();
-        let pairs: std::collections::HashMap<_, _> = url.query_pairs().collect();
-        assert_eq!(pairs.get("signature").unwrap(), "preserve");
-        assert_eq!(pairs.get("width").unwrap(), "160");
-        assert!(!pairs.contains_key("format"));
+        // A preceding window test may have left the process at any display scale.
+        for (ratio, width, height) in [(1., "160", "96"), (2., "320", "192")] {
+            let url = reqwest::Url::parse(&attachment_url_at(&attachment, 160, 96, ratio)).unwrap();
+            let pairs: std::collections::HashMap<_, _> = url.query_pairs().collect();
+            assert_eq!(pairs.get("signature").unwrap(), "preserve");
+            assert_eq!(pairs.get("width").unwrap(), width);
+            assert_eq!(pairs.get("height").unwrap(), height);
+            assert!(!pairs.contains_key("format"));
+        }
         attachment.filename = "motion.webp".into();
         assert!(attachment.is_animated());
         attachment.flags = 0;
         assert!(!attachment.is_animated());
         attachment.proxy_url = "https://media.discordapp.net/attachments/1/2/static.webp".into();
-        let url = attachment_url(&attachment, 160, 96);
+        let url = attachment_url_at(&attachment, 160, 96, 1.);
         assert!(url.contains("?format=webp&width=160&height=96"));
         assert!(!url.contains("quality=lossless"));
 
@@ -1853,7 +1878,7 @@ mod tests {
             "https://media.discordapp.net/attachments/1/2/photo.JPEG",
         ] {
             attachment.proxy_url = photo.into();
-            let u = attachment_url(&attachment, 320, 240);
+            let u = attachment_url_at(&attachment, 320, 240, 1.);
             assert!(u.contains("?format=webp&width=320&height=240"));
             assert!(!u.contains("quality=lossless"));
         }
@@ -1863,7 +1888,7 @@ mod tests {
             "https://media.discordapp.net/attachments/1/2/shot.AVIF",
         ] {
             attachment.proxy_url = lossless.into();
-            let u = attachment_url(&attachment, 320, 240);
+            let u = attachment_url_at(&attachment, 320, 240, 1.);
             assert!(u.contains("?format=webp&quality=lossless&width=320&height=240"));
         }
     }

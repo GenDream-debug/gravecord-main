@@ -139,7 +139,12 @@ impl Root {
                     .relative()
                     .size_full()
                     .opacity(if hovered || selected { 0.85 } else { 0.65 })
-                    .child(img(pic.clone()).size_full().object_fit(ObjectFit::Cover))
+                    .child(
+                        img(pic.clone())
+                            .size_full()
+                            .rounded(px(8.))
+                            .object_fit(ObjectFit::Cover),
+                    )
                     .child(self.gif_art_pixels(
                         &format!("banners-everywhere-loop:{key}:{}x{}", pixels.0, pixels.1),
                         pic,
@@ -152,6 +157,7 @@ impl Root {
             } else {
                 img(pic)
                     .size_full()
+                    .rounded(px(8.))
                     .object_fit(ObjectFit::Cover)
                     .opacity(if hovered || selected { 0.85 } else { 0.65 })
                     .into_any_element()

@@ -57,6 +57,8 @@ mod system;
 pub(in crate::ui) mod theme_mix_tokens;
 mod theme_state;
 mod themes;
+#[cfg(target_os = "windows")]
+pub(in crate::ui) use themes::sync_opaque_window;
 mod voice;
 #[cfg(feature = "capture")]
 pub(in crate::ui) use voice::{Talk, set_push_to_talk_held};
@@ -70,7 +72,7 @@ pub(super) use voice::{
 };
 
 use super::motion::Transitions as _;
-use super::{Root, SANS, avatar_source, color, kerning, motion, scrollbar};
+use super::{Root, avatar_source, color, kerning, motion, scrollbar};
 use crate::net::Request;
 use crate::parity::Parity;
 use dc_proto::pin;
@@ -81,7 +83,7 @@ use gpui::{
 };
 pub(super) use model::Choice;
 use model::{ButtonKind, Runs};
-use scroll_spring::ScrollSpring;
+pub(in crate::ui) use scroll_spring::ScrollSpring;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -113,15 +115,11 @@ pub(super) enum Page {
     /// Not in the pinned client for an account that is not a developer: the Experiments plugin's page
     /// (`plugin_hooks/experiments.rs`).
     Experiments,
-    /// The Gravecord group (`mods.rs`): built-in plugins, not in the pinned client.
-    Mods,
+    /// The Gravecord group (`tester.rs`, `mods.rs`, `themes.rs`): not in the pinned client.
+    Gravecord,
     Plugins,
     Decorations,
     Themes,
-    Backup,
-    /// The Gravecord group (`tester.rs`): the updater and bug reports, not in the pinned client.
-    Updates,
-    ReportBug,
 }
 
 /// Every page that is drawn from the generated rows.
@@ -161,6 +159,14 @@ impl Entry {
             Page::Decorations => "decorations-local",
             Page::Themes => "themes",
             _ => self.icon,
+        }
+    }
+
+    fn icon_path(&self) -> SharedString {
+        if self.page == Page::Gravecord {
+            SharedString::from("branding/gravecord/ui/rail_home.svg")
+        } else {
+            SharedString::from(format!("icons/settings_{}.svg", self.icon))
         }
     }
 }
@@ -251,19 +257,15 @@ const SECTIONS: &[(Option<&str>, &[Entry])] = &[
     ),
 ];
 
-/// The Gravecord group: built-in plugins (`mods.rs`, `crate::plugins`), the updater and bug reports (`tester.rs`),
-/// which the pinned client does not have. It goes after
-/// the official groups and before Developer and Log Out, so the official entries keep their places; its labels are
-/// not official messages, so it stays out of `SECTIONS`.
+/// The Gravecord group: Gravecord (`tester.rs`), Plugins (`mods.rs`) and Themes (`themes.rs`), which the pinned
+/// client does not have. It goes after the official groups and before Developer and Log Out, so the official entries
+/// keep their places; its labels are not official messages, so it stays out of `SECTIONS`.
 const GRAVECORD_SECTION: (Option<&str>, &[Entry]) = (
     Some("Gravecord"),
     &[
-        entry(Page::Mods, "Gravecord", "mods"),
+        entry(Page::Gravecord, "Gravecord", "gravecord"),
         entry(Page::Plugins, "Plugins", "plugins"),
         entry(Page::Themes, "Themes", "appearance"),
-        entry(Page::Backup, "Backup & Restore", "backup"),
-        entry(Page::Updates, "Updates", "updates"),
-        entry(Page::ReportBug, "Report a Bug", "report_bug"),
     ],
 );
 
@@ -682,7 +684,11 @@ pub(in crate::ui) fn popout_button(
 }
 
 /// `md` text button: 40 tall, at least 100 wide, 15px inside a 1px border.
-fn button(id: impl Into<ElementId>, label: &'static str, kind: ButtonKind) -> impl IntoElement {
+fn button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    kind: ButtonKind,
+) -> impl IntoElement {
     let (background, border, text, hover_background, hover_border) = match kind {
         ButtonKind::Primary => (
             "--control-primary-background-default",
@@ -736,7 +742,7 @@ fn button(id: impl Into<ElementId>, label: &'static str, kind: ButtonKind) -> im
         .line_height(px(20.))
         .font_weight(FontWeight(500.))
         .text_color(color(text))
-        .child(label)
+        .child(label.into())
 }
 
 pub(super) fn mask_icon(path: &str, size: f32, tint: &str) -> gpui::Svg {
@@ -1279,17 +1285,33 @@ impl Root {
         cx.notify();
     }
 
-    /// Opens settings on the page with this sidebar label ("Data & Privacy", "Server Boost").
+    /// Opens settings on the page with this sidebar label ("Data & Privacy", "Server Boost"), or a nested Gravecord
+    /// section ("Updates", "Report a Bug", "Backup & Restore").
     pub(super) fn open_settings_section(&mut self, label: &str, cx: &mut Context<Self>) {
         self.open_settings(cx);
-        let page = sections()
-            .flat_map(|(_, entries)| entries.iter())
-            .filter(|entry| entry.page != Page::Clips || self.clips_listed())
-            .find(|entry| entry.label == label)
-            .map(|entry| entry.page);
+        let (page, subpage) = match label {
+            "Updates" => (Some(Page::Gravecord), None),
+            "Report a Bug" | "Report a bug" => {
+                (Some(Page::Gravecord), Some(actions::Subpage::ReportBug))
+            }
+            "Backup & Restore" => (Some(Page::Plugins), Some(actions::Subpage::BackupRestore)),
+            _ => (
+                sections()
+                    .flat_map(|(_, entries)| entries.iter())
+                    .filter(|entry| entry.page != Page::Clips || self.clips_listed())
+                    .find(|entry| entry.label == label)
+                    .map(|entry| entry.page),
+                None,
+            ),
+        };
         if let (Some(open), Some(page)) = (self.settings.as_mut(), page) {
             *open = Open::new(page);
+            self.settings_extra.subpage = subpage;
+            if page == Page::Plugins && subpage.is_none() {
+                self.plugins_scroll_to_top();
+            }
         }
+        self.sync_gravecord_memory_timer(motion::window_visible(), cx);
         cx.notify();
     }
 
@@ -1320,24 +1342,86 @@ impl Root {
                 PENDING_SCROLL.set(anchor.key);
             }
         }
+        self.sync_gravecord_memory_timer(motion::window_visible(), cx);
         cx.notify();
     }
 
-    /// Opens settings on the page whose label, lower case with dashes, is `slug`: "data-privacy", "voice-video".
+    /// Opens settings on the page whose label, lower case with dashes, is `slug`: "data-privacy", "voice-video",
+    /// or one of the moved/nested Gravecord pages ("updates", "report-a-bug", "backup-restore").
     pub(crate) fn open_settings_page(&mut self, slug: &str, cx: &mut Context<Self>) {
         self.open_settings(cx);
-        let page = sections()
-            .flat_map(|(_, entries)| entries.iter())
-            .filter(|entry| entry.page != Page::Clips || self.clips_listed())
-            .find(|entry| page_slug(entry.label) == slug)
-            .map(|entry| entry.page);
+        let (page, subpage) = match slug {
+            "updates" => (Some(Page::Gravecord), None),
+            "report-a-bug" => (Some(Page::Gravecord), Some(actions::Subpage::ReportBug)),
+            "backup-restore" | "backup" => {
+                (Some(Page::Plugins), Some(actions::Subpage::BackupRestore))
+            }
+            _ => (
+                sections()
+                    .flat_map(|(_, entries)| entries.iter())
+                    .filter(|entry| entry.page != Page::Clips || self.clips_listed())
+                    .find(|entry| page_slug(entry.label) == slug)
+                    .map(|entry| entry.page),
+                None,
+            ),
+        };
         if let (Some(open), Some(page)) = (self.settings.as_mut(), page) {
             *open = Open::new(page);
-            if page == Page::Plugins {
+            self.settings_extra.subpage = subpage;
+            if page == Page::Plugins && subpage.is_none() {
                 self.plugins_scroll_to_top();
             }
         }
+        self.sync_gravecord_memory_timer(motion::window_visible(), cx);
         cx.notify();
+    }
+
+    /// Opens a nested subpage inside Gravecord or Plugins, saving the parent scroll offset.
+    pub(super) fn settings_subpage_open(
+        &mut self,
+        subpage: actions::Subpage,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(open) = self.settings.as_ref() {
+            self.settings_extra.nested_return = Some(open.content.offset());
+            open.content.set_offset(point(px(0.), px(0.)));
+        }
+        self.settings_extra.subpage = Some(subpage);
+        self.sync_gravecord_memory_timer(motion::window_visible(), cx);
+        cx.notify();
+    }
+
+    /// Returns from a nested subpage (`ReportBug` or `BackupRestore`) to its parent page.
+    pub(super) fn settings_subpage_back(&mut self, cx: &mut Context<Self>) {
+        self.settings_extra.subpage = None;
+        if let (Some(open), Some(offset)) = (
+            self.settings.as_ref(),
+            self.settings_extra.nested_return.take(),
+        ) {
+            open.content.set_offset(offset);
+        }
+        self.sync_gravecord_memory_timer(motion::window_visible(), cx);
+        cx.notify();
+    }
+
+    /// Makes an element a keyboard tab stop inside the open settings layer (`modal_open() <= 1`), ringed in keyboard
+    /// mode. Enter and Space activate its `on_click`.
+    pub(super) fn settings_stop<E: gpui::InteractiveElement + Styled + gpui::ParentElement>(
+        &self,
+        element: E,
+        key: &str,
+        radius: f32,
+        cx: &mut gpui::App,
+    ) -> E {
+        let handle = self.stop(key, cx);
+        let ringed = self.keyboard_mode() && self.keys.stops.has_focus(&handle);
+        let element =
+            super::keyboard::tab_stop(element.relative(), &handle, self.modal_open() <= 1);
+        if ringed {
+            element.child(super::keyboard::hollow_ring(radius))
+        } else {
+            element
+        }
     }
 
     /// Closes settings. The layer's exit (opacity to 0, scale to 1.1) is drawn from a copy of its last frame by
@@ -1348,6 +1432,9 @@ impl Root {
             self.profile_editor = Some(editor);
         }
         self.settings = None;
+        self.settings_extra.panel = None;
+        self.settings_extra.subpage = None;
+        self.settings_extra.memory.stop();
         self.close_plugin_filter();
         self.settings_extra.authorized_apps_query.clear();
         self.settings_extra.authorized_apps_search = None;
@@ -1362,6 +1449,10 @@ impl Root {
     /// 12px of padding; its subnav has no height yet). The open page's item goes to its first category, gliding.
     fn settings_nav_clicked(&mut self, page: Page, icon: &'static str) {
         self.settings_extra.panel = None;
+        self.settings_extra.subpage = None;
+        if page != Page::Gravecord {
+            self.settings_extra.memory.stop();
+        }
         if page != Page::Accessibility {
             self.dismiss_high_contrast_badge_on_leave();
         }
@@ -1474,6 +1565,8 @@ impl Root {
         let anchors = anchors_of(entry);
         let page = entry.page;
         let nav_id = entry.nav_id();
+        let slide =
+            super::theme_interactions::slide(super::theme_interactions::Row::Setting, nav_id);
         // The sidebar is a list: one tab stop on the open page, the arrows, Home and End move between items.
         let handle = self.stop(&format!("settings-nav-{nav_id}"), cx);
         self.join("settings-nav", super::keyboard::Nav::List, &handle);
@@ -1485,8 +1578,10 @@ impl Root {
             false,
         )
         .relative()
+        .children(slide.probe())
         .h(px(36.))
         .p(px(8.))
+        .pl(px(8. + slide.offset))
         .rounded(px(8.))
         .flex()
         .items_center()
@@ -1548,6 +1643,7 @@ impl Root {
                 this.logout_confirm = true;
             } else {
                 this.settings_nav_clicked(page, nav_id);
+                this.sync_gravecord_memory_timer(motion::window_visible(), cx);
             }
             cx.notify();
         }))
@@ -1558,7 +1654,7 @@ impl Root {
                 .gap(px(8.))
                 .child(
                     svg()
-                        .path(format!("icons/settings_{}.svg", entry.icon))
+                        .path(entry.icon_path())
                         .size(px(20.))
                         .flex_none()
                         .text_color(color(if destructive {
@@ -1877,6 +1973,11 @@ impl Root {
         let typed = !editor.read(cx).text().is_empty();
         let clear = editor.clone();
         div()
+            .cursor_text()
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                crate::editor::Editor::focus_on_padding(&editor, cx),
+            )
             .h(px(40.))
             .pl(px(4.))
             .pr(px(4.))
@@ -2830,12 +2931,21 @@ impl Root {
         // Streamer Mode hiding personal information: the panel is the notice of module 369143.
         let cover = self.streamer_cover(page, cx);
         // A nested panel's header is a back button and the breadcrumb (`contentHeaderLeft_3Rvb29`).
-        let nested = (page == Page::Account)
+        let nested_account = (page == Page::Account)
             .then_some(self.settings_extra.panel)
             .flatten()
             .filter(|panel| panel.has_breadcrumb());
+        let nested_subpage = self.settings_extra.subpage.filter(|subpage| {
+            matches!(
+                (page, subpage),
+                (Page::Gravecord, actions::Subpage::ReportBug)
+                    | (Page::Plugins, actions::Subpage::BackupRestore)
+            )
+        });
+        let has_nested = nested_account.is_some() || nested_subpage.is_some();
+        self.sync_gravecord_memory_timer(motion::window_visible(), cx);
         let full = viewport_width <= FULL_WINDOW_MODAL;
-        let body_area: AnyElement = if page == Page::Plugins {
+        let body_area: AnyElement = if page == Page::Plugins && nested_subpage.is_none() {
             div()
                 .relative()
                 .flex_1()
@@ -2865,13 +2975,16 @@ impl Root {
                 Page::Clips => self.clips_page(window, cx),
                 // Not in the pinned client: Experiments (`plugin_hooks/experiments.rs`).
                 Page::Experiments => self.experiments_page(cx),
-                Page::Mods => self.mods_page(cx),
                 Page::Decorations => self.decorations_page(panel_width, window, cx),
-                Page::Plugins => unreachable!(),
-                Page::Themes => self.themes_page(cx),
-                Page::Backup => self.backup_page(cx),
-                Page::Updates => self.updates_page(cx),
-                Page::ReportBug => self.report_bug_page(cx),
+                Page::Gravecord => match nested_subpage {
+                    Some(actions::Subpage::ReportBug) => self.report_bug_page(cx),
+                    _ => self.gravecord_page(cx),
+                },
+                Page::Plugins => match nested_subpage {
+                    Some(actions::Subpage::BackupRestore) => self.backup_page(cx),
+                    _ => unreachable!(),
+                },
+                Page::Themes => self.themes_page(panel_width, cx),
                 page => {
                     let mut els: Vec<AnyElement> = pages::nodes(page)
                         .iter()
@@ -2951,6 +3064,7 @@ impl Root {
             };
             if page == Page::Appearance {
                 body.insert(0, self.icon_set_picker(cx));
+                body.insert(1, self.desktop_tabs_switch(cx));
                 if !crate::storage::is_capture_run() {
                     body.push(self.performance_gpu_section(cx));
                 }
@@ -3067,22 +3181,30 @@ impl Root {
                     .parity_below("settings-header", 1.)
                     .flex_none()
                     .h(px(49.))
-                    .pl(px(if nested.is_some() { 8. } else { 16. }))
+                    .pl(px(if has_nested { 8. } else { 16. }))
                     .pr(px(8.))
                     .border_b_1()
                     .border_color(color("--border-muted"))
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(match nested {
-                        Some(panel) => self.nested_header(panel.title(), cx),
-                        None => div()
+                    .child(if let Some(panel) = nested_account {
+                        self.nested_header(panel.title(), cx)
+                    } else if let Some(subpage) = nested_subpage {
+                        self.nested_header_with_parent(
+                            subpage.parent_label(),
+                            subpage.title(),
+                            false,
+                            cx,
+                        )
+                    } else {
+                        div()
                             .text_size(px(16.))
                             .line_height(px(20.))
                             .font_weight(FontWeight(500.))
                             .text_color(color("--text-strong"))
                             .child(dc_intl::tr(label_of(page)))
-                            .into_any_element(),
+                            .into_any_element()
                     })
                     .child(
                         div()
@@ -3184,7 +3306,10 @@ impl Root {
             .bg(client_theme::solid("--background-base-lower"))
             .overflow_hidden()
             .flex()
-            .font_family(SANS)
+            .font_family(super::ui_font())
+            .when_some(super::ui_font_weight(), |this, weight| {
+                this.font_weight(weight)
+            })
             .font_features(kerning())
             .child(
                 div()
@@ -3755,5 +3880,131 @@ mod scroll_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn gravecord_section_has_three_entries() {
+        assert_eq!(GRAVECORD_SECTION.0, Some("Gravecord"));
+        let labels: Vec<&str> = GRAVECORD_SECTION.1.iter().map(|e| e.label).collect();
+        let pages: Vec<Page> = GRAVECORD_SECTION.1.iter().map(|e| e.page).collect();
+        assert_eq!(labels, vec!["Gravecord", "Plugins", "Themes"]);
+        assert_eq!(pages, vec![Page::Gravecord, Page::Plugins, Page::Themes]);
+    }
+}
+
+#[cfg(all(test, feature = "capture"))]
+mod gravecord_gpui_tests {
+    use super::*;
+
+    #[gpui::test]
+    fn gravecord_memory_refresh_stops_when_page_closes_or_hides(cx: &mut gpui::TestAppContext) {
+        let (requests, _queue) = crate::net::request_channel();
+        let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+        let cx = cx.add_empty_window();
+        let root = cx.update(|_, cx| cx.new(|cx| Root::new(requests, updates, cx)));
+
+        root.update_in(cx, |root, _, cx| {
+            motion::set_window_visible(true);
+            root.open_settings_page("gravecord", cx);
+            assert!(
+                root.settings
+                    .as_ref()
+                    .is_some_and(|open| open.page == Page::Gravecord)
+            );
+            let supported = crate::mem_report::private_working_set().is_some();
+            assert_eq!(root.settings_extra.memory.is_running(), supported);
+
+            // Opening nested Report a Bug stops the Gravecord memory refresh.
+            root.settings_subpage_open(actions::Subpage::ReportBug, cx);
+            assert!(!root.settings_extra.memory.is_running());
+
+            // Escape exits Report a Bug back to Gravecord and resumes refresh.
+            root.settings_escape(cx);
+            assert_eq!(root.settings_extra.subpage, None);
+            assert_eq!(root.settings_extra.memory.is_running(), supported);
+
+            // Hiding the window stops the refresh; showing resumes it.
+            motion::set_window_visible(false);
+            root.sync_gravecord_memory_timer(false, cx);
+            assert!(!root.settings_extra.memory.is_running());
+            motion::set_window_visible(true);
+            root.sync_gravecord_memory_timer(true, cx);
+            assert_eq!(root.settings_extra.memory.is_running(), supported);
+
+            // Switching to another page stops the refresh.
+            root.settings_nav_clicked(Page::Plugins, "plugins");
+            assert!(!root.settings_extra.memory.is_running());
+
+            // Re-opening via the legacy "Updates" name starts it again; closing Settings stops it.
+            root.open_settings_section("Updates", cx);
+            assert_eq!(root.settings_extra.memory.is_running(), supported);
+            root.close_settings(cx);
+            assert!(!root.settings_extra.memory.is_running());
+        });
+    }
+
+    #[gpui::test]
+    fn old_page_openers_and_nested_escape_route_correctly(cx: &mut gpui::TestAppContext) {
+        let (requests, _queue) = crate::net::request_channel();
+        let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+        let cx = cx.add_empty_window();
+        let root = cx.update(|_, cx| cx.new(|cx| Root::new(requests, updates, cx)));
+
+        root.update_in(cx, |root, _, cx| {
+            motion::set_window_visible(false);
+            root.open_settings_section("Report a Bug", cx);
+            assert_eq!(
+                root.settings.as_ref().map(|o| o.page),
+                Some(Page::Gravecord)
+            );
+            assert_eq!(
+                root.settings_extra.subpage,
+                Some(actions::Subpage::ReportBug)
+            );
+            root.settings_escape(cx);
+            assert_eq!(
+                root.settings.as_ref().map(|o| o.page),
+                Some(Page::Gravecord)
+            );
+            assert_eq!(root.settings_extra.subpage, None);
+            root.settings_escape(cx);
+            assert!(root.settings.is_none());
+
+            root.open_settings_section("Backup & Restore", cx);
+            assert_eq!(root.settings.as_ref().map(|o| o.page), Some(Page::Plugins));
+            assert_eq!(
+                root.settings_extra.subpage,
+                Some(actions::Subpage::BackupRestore)
+            );
+            root.settings_escape(cx);
+            assert_eq!(root.settings.as_ref().map(|o| o.page), Some(Page::Plugins));
+            assert_eq!(root.settings_extra.subpage, None);
+
+            root.open_settings_page("updates", cx);
+            assert_eq!(
+                root.settings.as_ref().map(|o| o.page),
+                Some(Page::Gravecord)
+            );
+            assert_eq!(root.settings_extra.subpage, None);
+
+            root.open_settings_page("report-a-bug", cx);
+            assert_eq!(
+                root.settings.as_ref().map(|o| o.page),
+                Some(Page::Gravecord)
+            );
+            assert_eq!(
+                root.settings_extra.subpage,
+                Some(actions::Subpage::ReportBug)
+            );
+
+            root.open_settings_page("backup-restore", cx);
+            assert_eq!(root.settings.as_ref().map(|o| o.page), Some(Page::Plugins));
+            assert_eq!(
+                root.settings_extra.subpage,
+                Some(actions::Subpage::BackupRestore)
+            );
+
+            root.close_settings(cx);
+        });
     }
 }

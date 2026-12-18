@@ -248,7 +248,8 @@ pub struct Client {
     api_pool: Arc<std::sync::Mutex<PoolSlot>>,
     /// Per-host CDN/media connection pools (`cdn.discordapp.com`, `media.discordapp.net`, etc.), each with its own
     /// independent HTTP/2 connection and generation counter for coalesced hedging.
-    cdn_pools: std::sync::RwLock<std::collections::HashMap<String, Arc<std::sync::Mutex<PoolSlot>>>>,
+    cdn_pools:
+        std::sync::RwLock<std::collections::HashMap<String, Arc<std::sync::Mutex<PoolSlot>>>>,
     /// Replaced when the account's token is renewed (`UPDATE_TOKEN`, module 631670 `KD`).
     token: std::sync::RwLock<Token>,
     identity: Identity,
@@ -333,7 +334,13 @@ impl PoolSlot {
         }
     }
 
-    fn replace_client(&mut self, fresh: wreq::Client, compact_tls: bool, doh: bool, warm_now: bool) {
+    fn replace_client(
+        &mut self,
+        fresh: wreq::Client,
+        compact_tls: bool,
+        doh: bool,
+        warm_now: bool,
+    ) {
         self.client = fresh;
         self.compact_tls = compact_tls;
         self.doh = doh;
@@ -365,11 +372,7 @@ impl PoolSlot {
         )
     }
 
-    fn snapshot(
-        &mut self,
-        identity: &Identity,
-        profile: PoolProfile,
-    ) -> (wreq::Client, u64, bool) {
+    fn snapshot(&mut self, identity: &Identity, profile: PoolProfile) -> (wreq::Client, u64, bool) {
         let (client, gen_id, compact, _) = self.snapshot_state(identity, profile);
         (client, gen_id, compact)
     }
@@ -606,12 +609,7 @@ pub fn set_locale(code: &str) {
     if code.is_empty() {
         return;
     }
-    if LOCALE
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_deref()
-        == Some(code)
-    {
+    if LOCALE.read().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(code) {
         return;
     }
     let mut slot = LOCALE.write().unwrap_or_else(|e| e.into_inner());
@@ -628,7 +626,11 @@ pub fn locale() -> Option<String> {
 /// The connection pool of a client. Every request to a host rides one HTTP/2 connection: one that stops answering (a
 /// sleep, a changed network) is found by its pings and dropped, so the next requests open a new one instead of waiting
 /// on it. The connect timeout covers the TCP connect and the TLS handshake.
-fn build_pool(identity: &Identity, profile: PoolProfile, compact: bool) -> Result<wreq::Client, Error> {
+fn build_pool(
+    identity: &Identity,
+    profile: PoolProfile,
+    compact: bool,
+) -> Result<wreq::Client, Error> {
     build_pool_with_dns(identity, profile, compact, chromium::doh_fallback_active())
 }
 
@@ -645,16 +647,14 @@ fn build_pool_with_dns(
 
 /// [`build_pool`] with its own retry policy, for the requests that must go out once ([`spends_money`]).
 fn pool_with(identity: &Identity, retry: wreq::retry::Policy) -> Result<wreq::Client, Error> {
-    Ok(
-        pool_builder_with_dns(
-            identity,
-            API_POOL,
-            chromium::compact_tls_active(),
-            chromium::doh_fallback_active(),
-        )?
-        .retry(retry)
-        .build()?,
-    )
+    Ok(pool_builder_with_dns(
+        identity,
+        API_POOL,
+        chromium::compact_tls_active(),
+        chromium::doh_fallback_active(),
+    )?
+    .retry(retry)
+    .build()?)
 }
 
 fn pool_builder_with_dns(
@@ -841,9 +841,7 @@ impl Client {
     }
 
     fn api_base_for(&self, alt: bool) -> &str {
-        if alt
-            && let Some(alt_base) = self.alt_api_base.as_deref()
-        {
+        if alt && let Some(alt_base) = self.alt_api_base.as_deref() {
             alt_base
         } else {
             &self.api_base
@@ -927,9 +925,12 @@ impl Client {
         expected_gen: u64,
         use_compact: bool,
     ) -> Result<(wreq::Client, bool), Error> {
-        slot.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .shared_hedge(expected_gen, use_compact, &self.identity, profile)
+        slot.lock().unwrap_or_else(|e| e.into_inner()).shared_hedge(
+            expected_gen,
+            use_compact,
+            &self.identity,
+            profile,
+        )
     }
 
     fn mark_slot_ok(&self, slot: &std::sync::Mutex<PoolSlot>, expected_gen: u64) {
@@ -947,9 +948,11 @@ impl Client {
         primary_compact: bool,
         is_https: bool,
     ) {
-        slot.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .adopt_if_gen(expected_gen, http, compact_tls);
+        slot.lock().unwrap_or_else(|e| e.into_inner()).adopt_if_gen(
+            expected_gen,
+            http,
+            compact_tls,
+        );
         if is_https && compact_tls != primary_compact {
             if compact_tls {
                 chromium::enable_compact_tls_fallback();
@@ -975,9 +978,11 @@ impl Client {
         profile: PoolProfile,
         expected_gen: u64,
     ) -> bool {
-        slot.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .reset_if_gen(expected_gen, &self.identity, profile)
+        slot.lock().unwrap_or_else(|e| e.into_inner()).reset_if_gen(
+            expected_gen,
+            &self.identity,
+            profile,
+        )
     }
 
     fn api_http(&self) -> (wreq::Client, u64, bool) {
@@ -1724,48 +1729,44 @@ impl Client {
                     error_chain(&error)
                 );
                 let want_compact = should_hedge_compact_https(is_https, primary_compact);
-                let hedged = match self.slot_hedge(
-                    &self.api_pool,
-                    API_POOL,
-                    generation,
-                    want_compact,
-                ) {
-                    Ok((hedge, hedge_compact)) => {
-                        match self
-                            .send_on_origin(
-                                Some(&hedge),
-                                method,
-                                route,
-                                primary_alt,
-                                body,
-                                context,
-                                captcha,
-                                super_properties,
-                            )
-                            .await
-                        {
-                            Ok(response) => {
-                                self.promote_slot(
-                                    &self.api_pool,
-                                    generation,
-                                    hedge,
-                                    hedge_compact,
-                                    primary_compact,
-                                    is_https,
-                                );
-                                return Ok(response);
-                            }
-                            Err(_) => {
-                                self.reset_slot_if_gen(&self.api_pool, API_POOL, generation);
-                                Err(error)
+                let hedged =
+                    match self.slot_hedge(&self.api_pool, API_POOL, generation, want_compact) {
+                        Ok((hedge, hedge_compact)) => {
+                            match self
+                                .send_on_origin(
+                                    Some(&hedge),
+                                    method,
+                                    route,
+                                    primary_alt,
+                                    body,
+                                    context,
+                                    captcha,
+                                    super_properties,
+                                )
+                                .await
+                            {
+                                Ok(response) => {
+                                    self.promote_slot(
+                                        &self.api_pool,
+                                        generation,
+                                        hedge,
+                                        hedge_compact,
+                                        primary_compact,
+                                        is_https,
+                                    );
+                                    return Ok(response);
+                                }
+                                Err(_) => {
+                                    self.reset_slot_if_gen(&self.api_pool, API_POOL, generation);
+                                    Err(error)
+                                }
                             }
                         }
-                    }
-                    Err(_) => {
-                        self.reset_slot_if_gen(&self.api_pool, API_POOL, generation);
-                        Err(error)
-                    }
-                };
+                        Err(_) => {
+                            self.reset_slot_if_gen(&self.api_pool, API_POOL, generation);
+                            Err(error)
+                        }
+                    };
                 match hedged {
                     Ok(response) => Ok(response),
                     Err(error) => match self
@@ -1848,8 +1849,17 @@ impl Client {
         context: Option<&str>,
         captcha: Option<&CaptchaHeaders>,
     ) -> Result<Value, Error> {
-        self.request_with_client(None, method, route, self.use_alt_origin(), body, context, captcha)
-            .await
+        self.request_with_client(
+            None,
+            method,
+            route,
+            self.use_alt_origin(),
+            body,
+            context,
+            captcha,
+            MAX_RATE_LIMIT_RETRIES,
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1863,8 +1873,17 @@ impl Client {
         context: Option<&str>,
         captcha: Option<&CaptchaHeaders>,
     ) -> Result<Value, Error> {
-        self.request_with_client(Some(client), method, route, alt_origin, body, context, captcha)
-            .await
+        self.request_with_client(
+            Some(client),
+            method,
+            route,
+            alt_origin,
+            body,
+            context,
+            captcha,
+            MAX_RATE_LIMIT_RETRIES,
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1877,11 +1896,12 @@ impl Client {
         body: Option<&Value>,
         context: Option<&str>,
         captcha: Option<&CaptchaHeaders>,
+        rate_limit_retries: u32,
     ) -> Result<Value, Error> {
         let diagnostic = diagnostic_route(route);
         let super_props = self.resolve_super_properties(route, captcha);
         let mut last_retry_after = None;
-        for attempt in 0..=MAX_RATE_LIMIT_RETRIES {
+        for attempt in 0..=rate_limit_retries {
             let asked = std::time::Instant::now();
             let response = match client {
                 Some(client) => {
@@ -1918,7 +1938,10 @@ impl Client {
             }
             if status == StatusCode::TOO_MANY_REQUESTS {
                 let body: Value = response.json().await.unwrap_or(Value::Null);
-                if single_shot(&method, route) || captcha.is_some() || relationship_write(&method, route) {
+                if single_shot(&method, route)
+                    || captcha.is_some()
+                    || relationship_write(&method, route)
+                {
                     // A purchase, quest claim/enroll, solved CAPTCHA token or friend request is never sent a second
                     // time.
                     return Err(Error::RateLimited {
@@ -1939,7 +1962,7 @@ impl Client {
                     "{} rate limited for {wait:?}, attempt {attempt}",
                     log_path(route)
                 );
-                if attempt == MAX_RATE_LIMIT_RETRIES {
+                if attempt == rate_limit_retries {
                     // No attempt follows; the caller gets the wait instead.
                     break;
                 }
@@ -2137,8 +2160,7 @@ impl Client {
         let is_https = target.starts_with("https://");
         let slot = self.cdn_slot(url)?;
         let _leader = acquire_cold_gate(&slot, is_https).await;
-        let (first_http, generation, primary_compact, _) =
-            self.snapshot_slot(&slot, CDN_POOL);
+        let (first_http, generation, primary_compact, _) = self.snapshot_slot(&slot, CDN_POOL);
         match build(&first_http).send().await {
             Ok(response) => {
                 self.mark_slot_ok(&slot, generation);
@@ -2207,7 +2229,10 @@ impl Client {
             return self.fetch_plain_timed(url).await;
         }
         let primary_url = self.effective_public_url(url).into_owned();
-        match self.fetch_public_hedged_on(url, &primary_url, hedge_after).await {
+        match self
+            .fetch_public_hedged_on(url, &primary_url, hedge_after)
+            .await
+        {
             Ok(fetched) => Ok(fetched),
             Err(error)
                 if is_connect_or_timeout_transport(&error)
@@ -2218,7 +2243,9 @@ impl Client {
                     log_path(&primary_url),
                     log_path(&alt_url)
                 );
-                let fetched = self.fetch_public_hedged_on(url, &alt_url, hedge_after).await?;
+                let fetched = self
+                    .fetch_public_hedged_on(url, &alt_url, hedge_after)
+                    .await?;
                 if alt_url.starts_with("https://discord.com/") {
                     self.set_alt_api_origin(true);
                 }
@@ -2408,6 +2435,22 @@ impl Client {
         })
     }
 
+    /// For callers that already schedule their own retries and need the first
+    /// 429's retry_after before they schedule the next batch of reads.
+    pub async fn get_without_rate_limit_retry(&self, route: &str) -> Result<Value, Error> {
+        self.request_with_client(
+            None,
+            Method::GET,
+            route,
+            self.use_alt_origin(),
+            None,
+            None,
+            None,
+            0,
+        )
+        .await
+    }
+
     pub async fn get(&self, route: &str) -> Result<Value, Error> {
         self.request(Method::GET, route, None).await
     }
@@ -2487,8 +2530,8 @@ impl Client {
             )
         });
 
-        let auth_url = dc_proto::replay::rewrite(&format!("{origin}/.proxy/acf/authorize"))
-            .into_owned();
+        let auth_url =
+            dc_proto::replay::rewrite(&format!("{origin}/.proxy/acf/authorize")).into_owned();
         let mut auth_req = http
             .post(&auth_url)
             .header("origin", origin)
@@ -3514,19 +3557,40 @@ mod tests {
         let client = Client::new(Token::new("fixture"), Identity::new()).unwrap();
         assert!(
             client
-                .quest_activity_complete_at("http://127.0.0.1:1", "not-a-snowflake", "987654321098765432", "code", 1, None)
+                .quest_activity_complete_at(
+                    "http://127.0.0.1:1",
+                    "not-a-snowflake",
+                    "987654321098765432",
+                    "code",
+                    1,
+                    None
+                )
                 .await
                 .is_err()
         );
         assert!(
             client
-                .quest_activity_complete_at("http://127.0.0.1:1", "123456789012345678", "987654321098765432", "bad code!", 1, None)
+                .quest_activity_complete_at(
+                    "http://127.0.0.1:1",
+                    "123456789012345678",
+                    "987654321098765432",
+                    "bad code!",
+                    1,
+                    None
+                )
                 .await
                 .is_err()
         );
         assert!(
             client
-                .quest_activity_complete_at("http://127.0.0.1:1", "123456789012345678", "987654321098765432", "code", 0, None)
+                .quest_activity_complete_at(
+                    "http://127.0.0.1:1",
+                    "123456789012345678",
+                    "987654321098765432",
+                    "code",
+                    0,
+                    None
+                )
                 .await
                 .is_err()
         );
@@ -3694,7 +3758,10 @@ mod tests {
     }
 
     /// One request read whole (head and `content-length` body), answered `reply`.
-    async fn capture_one(listener: tokio::net::TcpListener, reply: &'static str) -> (String, String) {
+    async fn capture_one(
+        listener: tokio::net::TcpListener,
+        reply: &'static str,
+    ) -> (String, String) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let (mut stream, _) = listener.accept().await.unwrap();
         let mut raw = Vec::new();
@@ -3711,7 +3778,8 @@ mod tests {
                     .and_then(|value| value.trim().parse::<usize>().ok())
                     .unwrap_or(0);
                 if raw.len() >= end + 4 + length {
-                    let body = String::from_utf8_lossy(&raw[end + 4..end + 4 + length]).into_owned();
+                    let body =
+                        String::from_utf8_lossy(&raw[end + 4..end + 4 + length]).into_owned();
                     let _ = stream.write_all(reply.as_bytes()).await;
                     return (head, body);
                 }
@@ -3751,10 +3819,15 @@ mod tests {
             .await
             .expect("the request is answered");
         let (head, body) = server.await.unwrap();
-        assert!(head.starts_with("POST /users/@me/relationships HTTP/1.1"), "{head}");
+        assert!(
+            head.starts_with("POST /users/@me/relationships HTTP/1.1"),
+            "{head}"
+        );
         let sent = header(&head, "x-context-properties").expect("context header");
         assert_eq!(sent, "eyJsb2NhdGlvbiI6IkFkZCBGcmllbmQifQ==");
-        let decoded = base64::engine::general_purpose::STANDARD.decode(sent).unwrap();
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(sent)
+            .unwrap();
         assert_eq!(
             serde_json::from_slice::<Value>(&decoded).unwrap(),
             serde_json::json!({"location": "Add Friend"})
@@ -3794,9 +3867,14 @@ mod tests {
             .await
             .expect("the retry is answered");
         let (head, body) = server.await.unwrap();
-        assert!(head.starts_with("PUT /users/@me/relationships/41 HTTP/1.1"), "{head}");
+        assert!(
+            head.starts_with("PUT /users/@me/relationships/41 HTTP/1.1"),
+            "{head}"
+        );
         let sent = header(&head, "x-context-properties").expect("context header");
-        let decoded = base64::engine::general_purpose::STANDARD.decode(sent).unwrap();
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(sent)
+            .unwrap();
         assert_eq!(
             serde_json::from_slice::<Value>(&decoded).unwrap(),
             serde_json::json!({"location": "ContextMenu"})
@@ -3883,8 +3961,17 @@ mod tests {
         let (first_hedge, _) = client.cdn_hedge(&slot, generation, false).unwrap();
         let (second_hedge, _) = client.cdn_hedge(&slot, generation, false).unwrap();
         assert_eq!(slot.lock().unwrap().hedge_builds, 1);
-        assert!(slot.lock().unwrap().adopt_if_gen(generation, first_hedge, false));
-        assert!(!slot.lock().unwrap().adopt_if_gen(generation, second_hedge, false));
+        assert!(
+            slot.lock()
+                .unwrap()
+                .adopt_if_gen(generation, first_hedge, false)
+        );
+        assert!(
+            !slot
+                .lock()
+                .unwrap()
+                .adopt_if_gen(generation, second_hedge, false)
+        );
         assert_eq!(slot.lock().unwrap().generation, generation + 1);
     }
 
@@ -3968,14 +4055,73 @@ mod tests {
         assert!(!single_shot(&Method::POST, "/channels/123/messages"));
     }
 
+    #[tokio::test]
+    async fn caller_scheduled_reads_return_the_first_rate_limit_without_sleeping() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            let mut buf = [0; 2048];
+            while !head.windows(4).any(|part| part == b"\r\n\r\n") {
+                let n = socket.read(&mut buf).await.unwrap();
+                assert!(n > 0);
+                head.extend_from_slice(&buf[..n]);
+            }
+            assert!(head.starts_with(b"GET /channels/42/messages?limit=1 "));
+            let body = r#"{"retry_after":45.5}"#;
+            let response = format!(
+                "HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+        let client = Client::new(Token::new("fixture"), Identity::new())
+            .unwrap()
+            .with_api_base(format!("http://{address}"));
+        let answer = tokio::time::timeout(
+            Duration::from_secs(5),
+            client.get_without_rate_limit_retry("/channels/42/messages?limit=1"),
+        )
+        .await
+        .expect("no internal retry timer");
+        server.await.unwrap();
+        assert!(matches!(
+            answer,
+            Err(Error::RateLimited {
+                retry_after: Some(45.5),
+                ..
+            })
+        ));
+    }
+
     #[test]
     fn a_rate_limited_friend_request_is_not_sent_again() {
-        assert!(relationship_write(&Method::POST, "/users/@me/relationships"));
-        assert!(relationship_write(&Method::PUT, "/users/@me/relationships/41"));
-        assert!(!relationship_write(&Method::GET, "/users/@me/relationships"));
-        assert!(!relationship_write(&Method::DELETE, "/users/@me/relationships/41"));
-        assert!(!relationship_write(&Method::PATCH, "/users/@me/relationships/41"));
-        assert!(!relationship_write(&Method::PUT, "/users/@me/relationships/41/ignore"));
+        assert!(relationship_write(
+            &Method::POST,
+            "/users/@me/relationships"
+        ));
+        assert!(relationship_write(
+            &Method::PUT,
+            "/users/@me/relationships/41"
+        ));
+        assert!(!relationship_write(
+            &Method::GET,
+            "/users/@me/relationships"
+        ));
+        assert!(!relationship_write(
+            &Method::DELETE,
+            "/users/@me/relationships/41"
+        ));
+        assert!(!relationship_write(
+            &Method::PATCH,
+            "/users/@me/relationships/41"
+        ));
+        assert!(!relationship_write(
+            &Method::PUT,
+            "/users/@me/relationships/41/ignore"
+        ));
         // Only the 429 retry changes: the request keeps the ordinary pool and its connection recovery.
         assert!(!single_shot(&Method::POST, "/users/@me/relationships"));
     }
@@ -3987,11 +4133,10 @@ mod tests {
         let unfocused_props = client.identity.super_properties_header(false);
         assert_ne!(focused_props, unfocused_props);
 
-        client
-            .captcha_super_properties
-            .lock()
-            .unwrap()
-            .insert("/quests/999/claim-reward".to_owned(), unfocused_props.clone());
+        client.captcha_super_properties.lock().unwrap().insert(
+            "/quests/999/claim-reward".to_owned(),
+            unfocused_props.clone(),
+        );
 
         let plain_captcha = CaptchaHeaders {
             key: "tok".to_owned(),
@@ -4019,8 +4164,14 @@ mod tests {
     #[test]
     fn sync_kept_cookies_mirrors_cf_uid_pairs_between_discord_origins() {
         let jar = chromium::cookies();
-        jar.add("__dcfduid=test_dcfd; Path=/; Secure; HttpOnly", "https://discord.com/");
-        jar.add("__sdcfduid=test_sdcfd; Path=/; Secure; HttpOnly", "https://discordapp.com/");
+        jar.add(
+            "__dcfduid=test_dcfd; Path=/; Secure; HttpOnly",
+            "https://discord.com/",
+        );
+        jar.add(
+            "__sdcfduid=test_sdcfd; Path=/; Secure; HttpOnly",
+            "https://discordapp.com/",
+        );
         chromium::sync_kept_cookies();
         let com_names = chromium::cookie_names("https://discord.com/");
         let app_names = chromium::cookie_names("https://discordapp.com/");
@@ -4069,7 +4220,10 @@ mod tests {
         assert!(client.use_alt_origin());
 
         let posted = client
-            .post("/channels/1/messages", &serde_json::json!({"content": "hi"}))
+            .post(
+                "/channels/1/messages",
+                &serde_json::json!({"content": "hi"}),
+            )
             .await
             .expect("subsequent POST must stay on promoted alt origin");
         assert_eq!(posted["ok"], true);

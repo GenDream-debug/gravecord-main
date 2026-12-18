@@ -356,7 +356,7 @@ pub(super) const TABLE: &[Entry] = &[
         Open,
         "158781",
     ),
-    // With the channel tabs experiment off, `mod+t` opens the quick switcher (158781 `OPEN_CHANNEL_TAB`).
+    // Desktop tabs (158781). A plugin that provides its own tabs gets first refusal.
     entry(
         A::OpenChannelTab,
         "OPEN_CHANNEL_TAB",
@@ -364,25 +364,19 @@ pub(super) const TABLE: &[Entry] = &[
         Open,
         "158781",
     ),
-    with(
-        entry(
-            A::CloseChannelTab,
-            "CLOSE_CHANNEL_TAB",
-            &["mod+w"],
-            Open,
-            "158781",
-        ),
-        Availability::Disabled("channel tabs are off (ChannelTabsStore.isEnabled)"),
+    entry(
+        A::CloseChannelTab,
+        "CLOSE_CHANNEL_TAB",
+        &["mod+w"],
+        Open,
+        "158781",
     ),
-    with(
-        entry(
-            A::ToggleChannelTabPin,
-            "TOGGLE_CHANNEL_TAB_PIN",
-            &["mod+shift+p"],
-            Open,
-            "158781",
-        ),
-        Availability::Disabled("channel tabs are off (ChannelTabsStore.isEnabled)"),
+    entry(
+        A::ToggleChannelTabPin,
+        "TOGGLE_CHANNEL_TAB_PIN",
+        &["mod+shift+p"],
+        Open,
+        "158781",
     ),
     entry(
         A::SearchEmojis,
@@ -601,6 +595,10 @@ impl Combo {
             return false;
         }
         let key = keystroke.key.as_str();
+        // AltGr+Shift+N types `Ń`: the letter wins over a Ctrl+Alt bind on that key.
+        if key.chars().count() == 1 && crate::editor::is_altgr_text(keystroke) {
+            return false;
+        }
         match self.key.as_str() {
             // The plus key is Shift and the equals key on most layouts; the bind does not care about Shift.
             "plus" => {
@@ -788,6 +786,15 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn an_altgr_letter_is_no_ctrl_alt_bind() {
+        let parsed = parse("mod+shift+alt+n").unwrap();
+        let mut press = stroke("ctrl-alt-shift-n");
+        assert!(parsed.matches(&press));
+        press.key_char = Some("Ń".to_owned());
+        assert!(!parsed.matches(&press));
     }
 
     #[test]

@@ -7,6 +7,7 @@
 //! box (module 489496 `VO`, "mp4boxInputFile" loop) and keeps its first 24 bytes.
 use crate::sps::SpsInfo;
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::sync::Arc;
 
 pub const VIDEO_TIMESCALE: u32 = 90_000;
 pub const AUDIO_TIMESCALE: u32 = 48_000;
@@ -14,8 +15,7 @@ pub const AUDIO_TIMESCALE: u32 = 48_000;
 pub const AUDIO_PACKET_TICKS: u32 = 960;
 /// Official client clip metadata box UUID (`a1c85299-3346-4db8-88f0-83f57a75a5ef`).
 pub const METADATA_UUID: [u8; 16] = [
-    0xa1, 0xc8, 0x52, 0x99, 0x33, 0x46, 0x4d, 0xb8, 0x88, 0xf0, 0x83, 0xf5, 0x7a, 0x75, 0xa5,
-    0xef,
+    0xa1, 0xc8, 0x52, 0x99, 0x33, 0x46, 0x4d, 0xb8, 0x88, 0xf0, 0x83, 0xf5, 0x7a, 0x75, 0xa5, 0xef,
 ];
 /// Legacy clip metadata box UUID written by earlier versions; still accepted on read.
 pub const LEGACY_METADATA_UUID: [u8; 16] = *b"gravecord/clip06";
@@ -27,19 +27,37 @@ fn is_metadata_uuid(user: &[u8; 16]) -> bool {
 const CHUNK_TICKS: u64 = VIDEO_TIMESCALE as u64;
 const CHUNK_PACKETS: usize = 50;
 
-pub struct VideoSample {
+/// Bytes for one H.264 access unit. A recorder can source a unit from an
+/// existing clip, while editing a loaded file still uses in-memory samples.
+pub trait SampleBytes {
+    fn size_bytes(&self) -> usize;
+    fn write_sample(&self, out: &mut impl Write, scratch: &mut Vec<u8>) -> io::Result<()>;
+}
+
+impl SampleBytes for Arc<[u8]> {
+    fn size_bytes(&self) -> usize {
+        self.len()
+    }
+
+    fn write_sample(&self, out: &mut impl Write, _: &mut Vec<u8>) -> io::Result<()> {
+        out.write_all(self)
+    }
+}
+
+pub struct VideoSample<D = Arc<[u8]>> {
     /// Length-prefixed NAL units (four byte lengths), without parameter sets and access unit delimiters.
-    pub data: Vec<u8>,
+    /// Shared by the rolling buffer, overlapping saves and non-destructive trims.
+    pub data: D,
     /// Duration in `VIDEO_TIMESCALE` ticks.
     pub duration: u32,
     pub sync: bool,
 }
 
-pub struct VideoInput {
+pub struct VideoInput<D = Arc<[u8]>> {
     pub sps: Vec<u8>,
     pub pps: Vec<u8>,
     pub info: SpsInfo,
-    pub samples: Vec<VideoSample>,
+    pub samples: Vec<VideoSample<D>>,
 }
 
 pub struct AudioInput {
@@ -53,16 +71,21 @@ pub struct AudioInput {
 
 /// Annex B to length-prefixed NAL units, leaving out the SPS, PPS and access unit delimiters (the parameter sets live in
 /// the sample entry).
-pub fn to_length_prefixed(annex_b: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(annex_b.len());
-    for nal in dc_media::h264::nals(annex_b) {
+pub fn to_length_prefixed(annex_b: &[u8]) -> Arc<[u8]> {
+    pack_nals(annex_b.len(), dc_media::h264::nals(annex_b))
+}
+
+/// Let the ring read the SPS and PPS during the same pass that packages a frame for MP4.
+pub(crate) fn pack_nals<'a>(size: usize, nals: impl Iterator<Item = &'a [u8]>) -> Arc<[u8]> {
+    let mut out = Vec::with_capacity(size);
+    for nal in nals {
         if matches!(nal[0] & 31, 7..=9) {
             continue;
         }
         out.extend_from_slice(&(nal.len() as u32).to_be_bytes());
         out.extend_from_slice(nal);
     }
-    out
+    out.into()
 }
 
 // ----- writing -----
@@ -120,7 +143,7 @@ struct Table {
     timescale: u32,
 }
 
-fn video_table(video: &VideoInput) -> Table {
+fn video_table(video: &VideoInput<impl SampleBytes>) -> Table {
     let mut table = Table {
         sizes: Vec::new(),
         deltas: Vec::new(),
@@ -138,7 +161,7 @@ fn video_table(video: &VideoInput) -> Table {
                 .chunk_start_ms
                 .push(table.duration * 1000 / u64::from(VIDEO_TIMESCALE));
         }
-        table.sizes.push(sample.data.len() as u32);
+        table.sizes.push(sample.data.size_bytes() as u32);
         match table.deltas.last_mut() {
             Some((count, delta)) if *delta == sample.duration => *count += 1,
             _ => table.deltas.push((1, sample.duration)),
@@ -237,7 +260,7 @@ fn sample_tables(table: &Table, entry: Vec<u8>, offsets: &[u32]) -> Vec<u8> {
     bx(b"stbl", &stbl)
 }
 
-fn avc1_entry(video: &VideoInput) -> Vec<u8> {
+fn avc1_entry<D>(video: &VideoInput<D>) -> Vec<u8> {
     let info = &video.info;
     let mut avcc = vec![1, info.profile, info.compatibility, info.level, 0xFF, 0xE1];
     avcc.u16(video.sps.len() as u16)
@@ -383,9 +406,21 @@ fn build_moov(plans: &[TrackPlan], offsets: &[Vec<u32>]) -> Vec<u8> {
 /// Writes the clip. Returns the file's size in bytes. The video is the first track, then one track per audio input.
 pub fn write(
     out: &mut impl Write,
-    video: &VideoInput,
+    video: &VideoInput<impl SampleBytes>,
     audio: &[AudioInput],
     metadata: &[u8],
+) -> io::Result<u64> {
+    write_indexed(out, video, audio, metadata, |_| {})
+}
+
+/// Report each video sample's absolute file offset as it is written. A saved
+/// recording can then refer to its own bytes without parsing or reopening it.
+pub(crate) fn write_indexed(
+    out: &mut impl Write,
+    video: &VideoInput<impl SampleBytes>,
+    audio: &[AudioInput],
+    metadata: &[u8],
+    mut record_offset: impl FnMut(u64),
 ) -> io::Result<u64> {
     let mut plans = vec![TrackPlan {
         id: 1,
@@ -459,6 +494,7 @@ pub fn write(
     out.write_all(&moov)?;
     out.write_all(&(mdat_size as u32).to_be_bytes())?;
     out.write_all(b"mdat")?;
+    let mut scratch = Vec::new();
     let mut video_at = 0usize;
     let mut audio_at = vec![0usize; audio.len()];
     let mut next_chunk = vec![0usize; plans.len()];
@@ -467,8 +503,11 @@ pub fn write(
         next_chunk[*track] += 1;
         let count = plans[*track].table.chunks[*chunk] as usize;
         if *track == 0 {
+            let mut at = u64::from(offsets[*track][*chunk]);
             for sample in &video.samples[video_at..video_at + count] {
-                out.write_all(&sample.data)?;
+                sample.data.write_sample(out, &mut scratch)?;
+                record_offset(at);
+                at += sample.data.size_bytes() as u64;
             }
             video_at += count;
         } else {
@@ -926,6 +965,8 @@ pub fn read_first_keyframe(file: &mut (impl Read + Seek)) -> io::Result<Vec<u8>>
 /// Where one video sample lies in the file and when it starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IndexedSample {
+    /// Original timing in VIDEO_TIMESCALE units, needed for lossless cutting.
+    pub duration_ticks: u32,
     pub offset: u64,
     pub size: u32,
     pub start_ms: u64,
@@ -1036,6 +1077,7 @@ fn index_from_moov(body: &[u8], file_size: u64) -> io::Result<VideoIndex> {
                 return Err(bad("sample offset out of range"));
             }
             samples.push(IndexedSample {
+                duration_ticks: delta,
                 offset,
                 size,
                 start_ms: ticks * 1000 / u64::from(VIDEO_TIMESCALE),
@@ -1119,8 +1161,8 @@ impl VideoIndex {
 
 /// A clip file read back: its video and audio as the writer takes them, and its metadata document. What the editor
 /// plays and what a trimmed copy is cut from.
-pub struct ClipFile {
-    pub video: VideoInput,
+pub struct ClipFile<D = Arc<[u8]>> {
+    pub video: VideoInput<D>,
     pub audio: Vec<AudioInput>,
     pub metadata: Option<Vec<u8>>,
 }
@@ -1188,6 +1230,27 @@ fn read_samples_sorted(
 /// Reads a whole clip file (the video track, every audio track and the metadata document) in a single
 /// top-level scan plus one linear pass over `mdat`.
 pub fn read_clip(file: &mut (impl Read + Seek)) -> io::Result<ClipFile> {
+    let parts = read_inputs(file, true)?;
+    Ok(ClipFile {
+        video: parts.video.ok_or_else(|| bad("no video track"))?,
+        audio: parts.audio,
+        metadata: parts.metadata,
+    })
+}
+
+/// Read just the Opus packets for indexed playback. The video decoder
+/// fetches its own samples and the editor already has the clip metadata.
+pub fn read_audio_tracks(file: &mut (impl Read + Seek)) -> io::Result<Vec<AudioInput>> {
+    Ok(read_inputs(file, false)?.audio)
+}
+
+struct Inputs {
+    video: Option<VideoInput>,
+    audio: Vec<AudioInput>,
+    metadata: Option<Vec<u8>>,
+}
+
+fn read_inputs(file: &mut (impl Read + Seek), whole: bool) -> io::Result<Inputs> {
     let size = file.seek(SeekFrom::End(0))?;
     let mut at = 0u64;
     let mut moov_body: Option<Vec<u8>> = None;
@@ -1217,7 +1280,7 @@ pub fn read_clip(file: &mut (impl Read + Seek)) -> io::Result<ClipFile> {
                 file.read_exact(&mut body)?;
                 moov_body = Some(body);
             }
-            b"uuid" if body_len >= 16 => {
+            b"uuid" if whole && body_len >= 16 => {
                 let mut user = [0u8; 16];
                 file.read_exact(&mut user)?;
                 if is_metadata_uuid(&user) {
@@ -1259,6 +1322,9 @@ pub fn read_clip(file: &mut (impl Read + Seek)) -> io::Result<ClipFile> {
         let mdia = children(find(&trak, b"mdia").ok_or_else(|| bad("no mdia"))?)?;
         let hdlr = find(&mdia, b"hdlr").ok_or_else(|| bad("no hdlr"))?;
         let handler = hdlr.get(8..12).ok_or_else(|| bad("short hdlr"))?;
+        if !whole && handler != b"soun" {
+            continue;
+        }
         let name = String::from_utf8_lossy(
             hdlr.get(24..)
                 .unwrap_or(&[])
@@ -1279,8 +1345,7 @@ pub fn read_clip(file: &mut (impl Read + Seek)) -> io::Result<ClipFile> {
                 let avcc = find(&inner, b"avcC").ok_or_else(|| bad("no avcC"))?;
                 let sps_len = u16::from_be_bytes([avcc[6], avcc[7]]) as usize;
                 let sps = avcc[8..8 + sps_len].to_vec();
-                let pps_len =
-                    u16::from_be_bytes([avcc[9 + sps_len], avcc[10 + sps_len]]) as usize;
+                let pps_len = u16::from_be_bytes([avcc[9 + sps_len], avcc[10 + sps_len]]) as usize;
                 let pps = avcc[11 + sps_len..11 + sps_len + pps_len].to_vec();
                 let deltas = stts_deltas(&stbl, places.len())?;
                 let sync: Option<Vec<u32>> = match find(&stbl, b"stss") {
@@ -1310,8 +1375,7 @@ pub fn read_clip(file: &mut (impl Read + Seek)) -> io::Result<ClipFile> {
                 let channels = entry
                     .get(16..18)
                     .map(|b| u16::from_be_bytes([b[0], b[1]]))
-                    .ok_or_else(|| bad("short audio entry"))?
-                    as u8;
+                    .ok_or_else(|| bad("short audio entry"))? as u8;
                 let inner = children(entry.get(28..).unwrap_or(&[]))?;
                 let pre_skip = find(&inner, b"dOps")
                     .and_then(|dops| dops.get(2..4))
@@ -1329,28 +1393,31 @@ pub fn read_clip(file: &mut (impl Read + Seek)) -> io::Result<ClipFile> {
         }
     }
 
-    let pending_video = pending_video.ok_or_else(|| bad("no video track"))?;
+    if whole && pending_video.is_none() {
+        return Err(bad("no video track"));
+    }
     let mut track_data = read_samples_sorted(file, &track_places)?;
-
-    let video_samples = std::mem::take(&mut track_data[pending_video.track_idx])
-        .into_iter()
-        .zip(pending_video.deltas)
-        .enumerate()
-        .map(|(index, (data, duration))| VideoSample {
-            data,
-            duration,
-            sync: pending_video
-                .sync
-                .as_ref()
-                .is_none_or(|list| list.binary_search(&(index as u32 + 1)).is_ok()),
-        })
-        .collect();
-    let video = VideoInput {
-        sps: pending_video.sps,
-        pps: pending_video.pps,
-        info: pending_video.info,
-        samples: video_samples,
-    };
+    let video = pending_video.map(|pending_video| {
+        let video_samples = std::mem::take(&mut track_data[pending_video.track_idx])
+            .into_iter()
+            .zip(pending_video.deltas)
+            .enumerate()
+            .map(|(index, (data, duration))| VideoSample {
+                data: data.into(),
+                duration,
+                sync: pending_video
+                    .sync
+                    .as_ref()
+                    .is_none_or(|list| list.binary_search(&(index as u32 + 1)).is_ok()),
+            })
+            .collect();
+        VideoInput {
+            sps: pending_video.sps,
+            pps: pending_video.pps,
+            info: pending_video.info,
+            samples: video_samples,
+        }
+    });
     let audio = pending_audio
         .into_iter()
         .map(|a| AudioInput {
@@ -1361,14 +1428,78 @@ pub fn read_clip(file: &mut (impl Read + Seek)) -> io::Result<ClipFile> {
         })
         .collect();
 
-    Ok(ClipFile {
+    Ok(Inputs {
         video,
         audio,
         metadata,
     })
 }
 
-impl ClipFile {
+/// File-backed MP4 samples used by the export worker. A range cut only
+/// clones offsets. Its writer never has to read discarded picture data.
+#[derive(Clone)]
+struct ExportSample {
+    source: Arc<std::sync::Mutex<std::fs::File>>,
+    offset: u64,
+    len: usize,
+}
+
+impl SampleBytes for ExportSample {
+    fn size_bytes(&self) -> usize {
+        self.len
+    }
+
+    fn write_sample(&self, out: &mut impl Write, scratch: &mut Vec<u8>) -> io::Result<()> {
+        let mut input = self.source.lock().unwrap_or_else(|e| e.into_inner());
+        input.seek(SeekFrom::Start(self.offset))?;
+        let mut remaining = self.len;
+        while remaining != 0 {
+            let count = remaining.min(64 * 1024);
+            scratch.resize(count, 0);
+            input.read_exact(scratch)?;
+            out.write_all(scratch)?;
+            remaining -= count;
+        }
+        Ok(())
+    }
+}
+
+/// Open the source once, including when a concurrent edit replaces its
+/// original path. Preserve the original tick deltas to avoid rounding
+/// errors when copying 60 fps video. Exports omit the metadata document.
+pub fn read_for_export(
+    mut source: std::fs::File,
+) -> io::Result<ClipFile<impl SampleBytes + Clone>> {
+    let index = read_video_index(&mut source)?;
+    let info = crate::sps::parse(&index.sps).ok_or_else(|| bad("unreadable SPS"))?;
+    let audio = read_audio_tracks(&mut std::io::BufReader::new(&mut source))?;
+    let source = Arc::new(std::sync::Mutex::new(source));
+    let samples = index
+        .samples
+        .into_iter()
+        .map(|sample| VideoSample {
+            data: ExportSample {
+                source: source.clone(),
+                offset: sample.offset,
+                len: sample.size as usize,
+            },
+            duration: sample.duration_ticks,
+            sync: sample.sync,
+        })
+        .collect();
+    Ok(ClipFile {
+        video: VideoInput {
+            sps: index.sps,
+            pps: index.pps,
+            info,
+            samples,
+        },
+        audio,
+        metadata: None,
+    })
+}
+
+impl<D: SampleBytes + Clone> ClipFile<D> {
     /// The start of each video sample in milliseconds, and the clip's length.
     pub fn video_starts_ms(&self) -> (Vec<u64>, u64) {
         let mut ticks = 0u64;
@@ -1384,7 +1515,7 @@ impl ClipFile {
     /// start (a picture cannot be decoded without it), so a copy may run up to one group of pictures longer at the
     /// front than asked; it ends with the last picture that starts before `end_ms`. The audio follows the same
     /// instants. `None` when the range holds no picture.
-    pub fn trimmed(&self, start_ms: u64, end_ms: u64) -> Option<ClipFile> {
+    pub fn trimmed(&self, start_ms: u64, end_ms: u64) -> Option<Self> {
         let (starts, _) = self.video_starts_ms();
         let first = starts
             .iter()
@@ -1397,7 +1528,7 @@ impl ClipFile {
         if last < first {
             return None;
         }
-        let samples: Vec<VideoSample> = self.video.samples[first..=last]
+        let samples: Vec<VideoSample<D>> = self.video.samples[first..=last]
             .iter()
             .map(|sample| VideoSample {
                 data: sample.data.clone(),
@@ -1453,7 +1584,8 @@ impl ClipFile {
             if keep.is_some_and(|names| !names.contains(&track.name.as_str())) {
                 continue;
             }
-            let pcm = crate::audio::decode_track_mono(track.channels, track.pre_skip, &track.packets);
+            let pcm =
+                crate::audio::decode_track_mono(track.channels, track.pre_skip, &track.packets);
             accumulate_pcm(&mut mixed, &pcm);
         }
         clamp_pcm(&mut mixed);
@@ -1635,6 +1767,14 @@ mod tests {
         write(&mut raw, &video, &audio, &[]).unwrap();
         let mut read_back = read_clip(&mut Cursor::new(&raw)).unwrap();
         assert_eq!(read_back.audio.len(), 2);
+        let streamed = read_audio_tracks(&mut Cursor::new(&raw)).unwrap();
+        assert_eq!(streamed.len(), 2);
+        for (indexed, full) in streamed.iter().zip(&read_back.audio) {
+            assert_eq!(indexed.name, full.name);
+            assert_eq!(indexed.channels, full.channels);
+            assert_eq!(indexed.pre_skip, full.pre_skip);
+            assert_eq!(indexed.packets, full.packets);
+        }
 
         let only_app = read_back.decode_mixed_mono(Some(&["application"]));
         let only_voice = read_back.decode_mixed_mono(Some(&["voice"]));

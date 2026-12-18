@@ -167,6 +167,40 @@ impl UserCosmetics {
         out
     }
 
+    /// Friendly pill badges for UI cards (distinguishes GIF/animated banners when known).
+    pub fn badge_chips(&self, banner_animated: bool) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.banner.is_some() {
+            out.push(if banner_animated {
+                "GIF Banner"
+            } else {
+                "Banner"
+            });
+        }
+        if self.avatar_decoration.is_some() {
+            out.push("Avatar Deco");
+        }
+        if self.nameplate_picture.is_some() {
+            out.push("Nameplate");
+        }
+        if self.profile_effect_sku.is_some() {
+            out.push("Effect");
+        }
+        if self.profile_frame_sku.is_some() {
+            out.push("Frame");
+        }
+        if self.custom_avatar.is_some() {
+            out.push("Avatar");
+        }
+        if self.theme_colors.is_some() {
+            out.push("Theme");
+        }
+        if self.name_style.is_some() {
+            out.push("Name Style");
+        }
+        out
+    }
+
     /// Clones cosmetics into a portable form for sharing, stripping local `file://` or invalid URLs.
     pub fn sanitized_for_share(&self) -> (Self, bool) {
         let mut stripped_local = false;
@@ -401,6 +435,48 @@ impl SyncRegistry {
         self.guilds.get(&guild_id).map_or(&[], Vec::as_slice)
     }
 
+    /// Returns the preferred sync channel for a server (pinned first, otherwise most recently active).
+    pub fn primary_channel_for_guild(&self, guild_id: Id) -> Option<&SyncChannelConfig> {
+        let list = self.guilds.get(&guild_id)?;
+        list.iter().find(|c| c.pinned).or_else(|| list.first())
+    }
+
+    /// Sets a single primary pinned sync channel for a server, preserving metadata if already registered.
+    pub fn set_primary_channel(&mut self, guild_id: Id, channel_id: Id) -> bool {
+        if guild_id == 0 || channel_id == 0 {
+            return false;
+        }
+        let list = self.guilds.entry(guild_id).or_default();
+        let mut changed = false;
+        let mut found = false;
+        for cfg in list.iter_mut() {
+            if cfg.channel_id == channel_id {
+                found = true;
+                if !cfg.pinned {
+                    cfg.pinned = true;
+                    changed = true;
+                }
+            } else if cfg.pinned {
+                cfg.pinned = false;
+                changed = true;
+            }
+        }
+        if !found {
+            list.insert(
+                0,
+                SyncChannelConfig {
+                    channel_id,
+                    pinned: true,
+                    ..Default::default()
+                },
+            );
+            changed = true;
+        } else {
+            list.sort_by_key(|c| !c.pinned);
+        }
+        changed
+    }
+
     pub fn all_channels(&self) -> Vec<(Id, SyncChannelConfig)> {
         let mut out = Vec::new();
         for (&gid, list) in &self.guilds {
@@ -530,6 +606,62 @@ impl PersonalQolStore {
         self.recents.insert(0, k);
         self.recents.truncate(16);
     }
+
+    pub fn save_preset(
+        &mut self,
+        id: String,
+        name: &str,
+        cosmetics: UserCosmetics,
+        updated_at: u64,
+    ) -> Option<CosmeticPreset> {
+        let trimmed = truncate_str(name.to_owned(), 48);
+        if trimmed.is_empty() {
+            return None;
+        }
+        let preset = CosmeticPreset {
+            id,
+            name: trimmed,
+            cosmetics,
+            updated_at,
+        };
+        self.presets.push(preset.clone());
+        Some(preset)
+    }
+
+    pub fn update_preset(
+        &mut self,
+        preset_id: &str,
+        cosmetics: UserCosmetics,
+        updated_at: u64,
+    ) -> bool {
+        if let Some(p) = self.presets.iter_mut().find(|p| p.id == preset_id) {
+            p.cosmetics = cosmetics;
+            p.updated_at = updated_at;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn rename_preset(&mut self, preset_id: &str, new_name: &str, updated_at: u64) -> bool {
+        let trimmed = truncate_str(new_name.to_owned(), 48);
+        if trimmed.is_empty() {
+            return false;
+        }
+        if let Some(p) = self.presets.iter_mut().find(|p| p.id == preset_id) {
+            p.name = trimmed;
+            p.updated_at = updated_at;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn delete_preset(&mut self, preset_id: &str) -> bool {
+        let before = self.presets.len();
+        self.presets.retain(|p| p.id != preset_id);
+        self.presets.len() != before
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -579,6 +711,27 @@ impl SharedCosmeticsStore {
                 crate::storage::set(&Self::key(owner), value);
             }
         }
+    }
+
+    pub fn toggle_muted(&mut self, user_id: Id) -> Option<bool> {
+        let entry = self.entries.get_mut(&user_id)?;
+        entry.muted = !entry.muted;
+        Some(entry.muted)
+    }
+
+    pub fn set_muted(&mut self, user_id: Id, muted: bool) -> bool {
+        if let Some(entry) = self.entries.get_mut(&user_id)
+            && entry.muted != muted
+        {
+            entry.muted = muted;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn visible_count(&self) -> usize {
+        self.entries.values().filter(|e| !e.muted).count()
     }
 }
 
@@ -1091,5 +1244,116 @@ mod tests {
         qol.push_recent(2, 200);
         qol.push_recent(2, 100);
         assert_eq!(qol.recents, vec!["2:100", "2:200"]);
+    }
+
+    #[test]
+    fn preset_crud_and_serde_defaults_preserve_existing_data() {
+        let mut qol: PersonalQolStore = serde_json::from_str("{}").unwrap();
+        assert!(qol.presets.is_empty());
+        assert!(!qol.auto_publish_presets);
+
+        let look_a = UserCosmetics {
+            banner: Some("https://cdn.example.com/a.gif".into()),
+            profile_effect_sku: Some(11),
+            ..Default::default()
+        };
+        let look_b = UserCosmetics {
+            banner: Some("https://cdn.example.com/b.webp".into()),
+            profile_frame_sku: Some(22),
+            ..Default::default()
+        };
+        assert!(
+            qol.save_preset("p1".into(), "   ", look_a.clone(), 100)
+                .is_none()
+        );
+        let created = qol
+            .save_preset("p1".into(), "  Cozy Night  ", look_a.clone(), 100)
+            .unwrap();
+        assert_eq!(created.name, "Cozy Night");
+        assert_eq!(qol.presets.len(), 1);
+
+        assert!(qol.rename_preset("p1", "Starry Vibes", 110));
+        assert!(!qol.rename_preset("p1", "   ", 115));
+        assert_eq!(qol.presets[0].name, "Starry Vibes");
+        assert_eq!(qol.presets[0].updated_at, 110);
+
+        assert!(qol.update_preset("p1", look_b.clone(), 120));
+        assert_eq!(qol.presets[0].cosmetics, look_b);
+        assert_eq!(qol.presets[0].updated_at, 120);
+        assert!(!qol.update_preset("missing", look_a, 130));
+
+        assert!(qol.delete_preset("p1"));
+        assert!(!qol.delete_preset("p1"));
+        assert!(qol.presets.is_empty());
+    }
+
+    #[test]
+    fn friend_mute_hide_and_primary_sync_channel_selection() {
+        let mut store = SharedCosmeticsStore::default();
+        store.entries.insert(
+            42,
+            SharedEntry {
+                user_id: 42,
+                label: Some("Friend".into()),
+                cosmetics: UserCosmetics {
+                    banner: Some("https://cdn.example.com/banner.gif".into()),
+                    profile_frame_sku: Some(7),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        assert_eq!(store.visible_count(), 1);
+        assert_eq!(
+            store.entries[&42].cosmetics.badge_chips(true),
+            vec!["GIF Banner", "Frame"]
+        );
+        assert_eq!(store.toggle_muted(42), Some(true));
+        assert_eq!(store.visible_count(), 0);
+        assert!(!store.set_muted(42, true));
+        assert!(store.set_muted(42, false));
+        assert_eq!(store.visible_count(), 1);
+        assert_eq!(store.toggle_muted(999), None);
+
+        let mut reg = SyncRegistry::default();
+        assert!(reg.register(10, 100, false));
+        assert!(reg.set_primary_channel(10, 200));
+        assert_eq!(reg.primary_channel_for_guild(10).unwrap().channel_id, 200);
+        assert!(reg.primary_channel_for_guild(10).unwrap().pinned);
+        assert!(reg.set_primary_channel(10, 100));
+        assert_eq!(reg.primary_channel_for_guild(10).unwrap().channel_id, 100);
+        assert!(
+            !reg.channels_for_guild(10)
+                .iter()
+                .find(|c| c.channel_id == 200)
+                .unwrap()
+                .pinned
+        );
+    }
+
+    #[test]
+    fn v1_share_code_with_attachment_banner_flag_round_trips() {
+        let item = ShareItem {
+            user_id: 555_666_777,
+            label: Some("Nova".into()),
+            editable: true,
+            updated_at: 1_750_000_123,
+            cosmetics: UserCosmetics {
+                profile_effect_sku: Some(404),
+                nameplate_picture: Some("909".into()),
+                nameplate_palette: Some("cobalt".into()),
+                ..Default::default()
+            },
+            banner_from_attachment: true,
+        };
+        let code = encode_share(&[item]).unwrap();
+        let parsed = parse_message_share(&format!("updated look! {code}")).unwrap();
+        assert_eq!(parsed.entries.len(), 1);
+        assert!(parsed.entries[0].banner_from_attachment);
+        assert_eq!(parsed.entries[0].cosmetics.profile_effect_sku, Some(404));
+        assert_eq!(
+            parsed.entries[0].cosmetics.nameplate_picture.as_deref(),
+            Some("909")
+        );
     }
 }

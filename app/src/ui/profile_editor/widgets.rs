@@ -574,6 +574,7 @@ fn cover(image: Option<std::sync::Arc<gpui::Image>>) -> Div {
             img(image)
                 .w(px(56.))
                 .h(px(74.66))
+                .rounded(px(8.))
                 .object_fit(gpui::ObjectFit::Cover)
         }))
 }
@@ -791,8 +792,8 @@ impl Root {
                 color("--text-default").into(),
                 color("--input-placeholder-text-default").into(),
             );
-            let mut editor = Editor::new(style, cx);
-            editor.set_single_line(true);
+            let mut editor = Editor::search(style, cx);
+            editor.set_keeps_text(true);
             editor.set_placeholder(dc_intl::t!("fBRUk1").to_owned());
             editor
         });
@@ -838,8 +839,8 @@ impl Root {
                 color("--text-default").into(),
                 color("--input-placeholder-text-default").into(),
             );
-            let mut editor = Editor::new(style, cx);
-            editor.set_single_line(true);
+            let mut editor = Editor::search(style, cx);
+            editor.set_keeps_text(true);
             editor.set_placeholder(dc_intl::t!("5h0QOP").to_owned());
             editor
         });
@@ -1034,10 +1035,12 @@ impl Root {
                             .rounded(px(8.))
                             .overflow_hidden()
                             .bg(palette.token("--background-mod-subtle"))
-                            .children(
-                                self.widget_image(&format!("{CDN}{url}"))
-                                    .map(|image| img(image).size(px(art_width - 32.)).opacity(0.2)),
-                            ),
+                            .children(self.widget_image(&format!("{CDN}{url}")).map(|image| {
+                                img(image)
+                                    .size(px(art_width - 32.))
+                                    .rounded(px(8.))
+                                    .opacity(0.2)
+                            })),
                     ),
                     Art::Skeleton => div().w(px(art_width)).p(px(16.)).child(skeleton(
                         art_width - 32.,
@@ -1138,7 +1141,7 @@ impl Root {
                     .overflow_hidden()
                     .children(
                         self.widget_image(&format!("{CDN}{path}"))
-                            .map(|image| img(image).size(px(16.))),
+                            .map(|image| img(image).size(px(16.)).rounded(px(2.))),
                     )
             }))
             .child(
@@ -1234,7 +1237,7 @@ impl Root {
                         .size(px(20.))
                         .rounded(px(4.))
                         .overflow_hidden()
-                        .child(img(image).size(px(20.)))
+                        .child(img(image).size(px(20.)).rounded(px(4.)))
                 }),
             _ => None,
         };
@@ -1441,6 +1444,7 @@ impl Root {
                                             img(image)
                                                 .w(px(64.))
                                                 .h(px(85.))
+                                                .rounded(px(8.))
                                                 .object_fit(gpui::ObjectFit::Cover)
                                         })),
                                 )
@@ -1645,6 +1649,7 @@ impl Root {
                                             img(image)
                                                 .w(px(72.))
                                                 .h(px(96.))
+                                                .rounded(px(8.))
                                                 .object_fit(gpui::ObjectFit::Cover)
                                         }))
                                         .child(
@@ -1718,11 +1723,12 @@ impl Root {
                             ),
                     )
                     .children(art.map(|image| {
-                        div()
-                            .size(px(56.))
-                            .rounded(px(8.))
-                            .overflow_hidden()
-                            .child(img(image).size(px(56.)).object_fit(gpui::ObjectFit::Cover))
+                        div().size(px(56.)).rounded(px(8.)).overflow_hidden().child(
+                            img(image)
+                                .size(px(56.))
+                                .rounded(px(8.))
+                                .object_fit(gpui::ObjectFit::Cover),
+                        )
                     }))
                     .into_any_element()
             }
@@ -1954,7 +1960,10 @@ impl Root {
                             .cursor_pointer()
                             .children(cover_img.map(|image| {
                                 div().size(px(22.)).rounded(px(4.)).overflow_hidden().child(
-                                    img(image).size(px(22.)).object_fit(gpui::ObjectFit::Cover),
+                                    img(image)
+                                        .size(px(22.))
+                                        .rounded(px(4.))
+                                        .object_fit(gpui::ObjectFit::Cover),
                                 )
                             }))
                             .child(icon("plus_small", 14., "--text-strong"))
@@ -2419,7 +2428,7 @@ impl Root {
                                                     .size(px(20.))
                                                     .rounded(px(4.))
                                                     .overflow_hidden()
-                                                    .child(img(image).size(px(20.)))
+                                                    .child(img(image).size(px(20.)).rounded(px(4.)))
                                             }))
                                             .child(text(
                                                 gpui::SharedString::from(name),
@@ -2718,6 +2727,7 @@ impl Root {
         Some(
             div()
                 .id("profile-editor-widget-modal-backdrop")
+                .occlude()
                 .absolute()
                 .inset_0()
                 .bg(color("--background-scrim"))
@@ -2789,7 +2799,10 @@ impl Root {
                             .items_center()
                             .justify_center()
                             .children(icon_img.map(|image| {
-                                img(image).size(px(24.)).object_fit(gpui::ObjectFit::Cover)
+                                img(image)
+                                    .size(px(24.))
+                                    .rounded(px(4.))
+                                    .object_fit(gpui::ObjectFit::Cover)
                             })),
                     )
                     .child(
@@ -2881,6 +2894,7 @@ impl Root {
         Some(
             div()
                 .id("profile-editor-game-picker-away")
+                .occlude()
                 .absolute()
                 .inset_0()
                 .bg(color("--background-scrim"))
@@ -3169,6 +3183,7 @@ pub(super) fn render_clip_gallery_media(
         .children(thumb.map(|image| {
             gpui::img(image)
                 .size_full()
+                .rounded(px(8.))
                 .object_fit(fit)
                 .when(is_uploading, |img| img.opacity(0.45))
         }))

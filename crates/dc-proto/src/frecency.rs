@@ -505,14 +505,17 @@ fn entry_has_key(entry: &[u8], key: EntryKey<'_>) -> bool {
     let Some(parts) = raw_fields(entry) else {
         return false;
     };
-    parts.iter().filter(|part| part.number == 1).any(|part| match key {
-        EntryKey::Text(text) => part.varint.is_none() && part.payload == text.as_bytes(),
-        EntryKey::Id(id) => {
-            part.varint == Some(id)
-                || <[u8; 8]>::try_from(part.payload)
-                    .is_ok_and(|bytes| u64::from_le_bytes(bytes) == id)
-        }
-    })
+    parts
+        .iter()
+        .filter(|part| part.number == 1)
+        .any(|part| match key {
+            EntryKey::Text(text) => part.varint.is_none() && part.payload == text.as_bytes(),
+            EntryKey::Id(id) => {
+                part.varint == Some(id)
+                    || <[u8; 8]>::try_from(part.payload)
+                        .is_ok_and(|bytes| u64::from_le_bytes(bytes) == id)
+            }
+        })
 }
 
 /// `delete e[itemsKey][key]` of `updateAsync`: the whole settings again, with the entry of `key` taken out of the map in

@@ -284,13 +284,33 @@ impl MonoResampler {
 pub fn decode_stream<R>(
     reader: R,
     len: Option<u64>,
-    mut sink: impl FnMut(&[f32]) -> bool,
+    sink: impl FnMut(&[f32]) -> bool,
 ) -> Result<(), &'static str>
 where
     R: std::io::Read + std::io::Seek + Send + Sync + 'static,
 {
+    decode_source(Box::new(Streamed { inner: reader, len }), sink)
+}
+
+/// Read interleaved audio in file order. In particular, seeking to
+/// Matroska's cues at the end would stall playback of the opening frames
+/// until the last byte arrived. The VOD player seeks in the decoded clip.
+pub fn decode_sequential<R: std::io::Read + Send + Sync + 'static>(
+    reader: R,
+    sink: impl FnMut(&[f32]) -> bool,
+) -> Result<(), &'static str> {
+    decode_source(
+        Box::new(symphonia::core::io::ReadOnlySource::new(reader)),
+        sink,
+    )
+}
+
+fn decode_source(
+    source: Box<dyn symphonia::core::io::MediaSource>,
+    mut sink: impl FnMut(&[f32]) -> bool,
+) -> Result<(), &'static str> {
     let source = MediaSourceStream::new(
-        Box::new(Streamed { inner: reader, len }),
+        source,
         symphonia::core::io::MediaSourceStreamOptions {
             buffer_len: STREAM_READ_AHEAD,
         },

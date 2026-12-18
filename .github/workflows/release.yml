@@ -45,6 +45,31 @@ jobs:
           $env:GRAVECORD_BUILD_TAG = $tag
           .\tools\package_release.ps1 -Version $tag -OutDir dist
 
+      - name: Audit portable archive (zero user data / no stale app/assets/gravecord.exe)
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead("dist/Gravecord-windows-x64-portable.zip")
+          try {
+            $bad = @()
+            foreach ($e in $zip.Entries) {
+              if (-not $e.Name) { continue }
+              $p = $e.FullName.Replace('\', '/').ToLowerInvariant()
+              if ($p -match '(^|/)(storage\.json(\.bak)?|local_cosmetics_cache|banners|logs)(/|$)' -or
+                  $p -match '\.(db|db-wal|db-shm|sqlite|sqlite3|log|bak)$' -or
+                  ($p.EndsWith('.exe') -and $p -ne 'gravecord.exe')) {
+                $bad += $e.FullName
+              }
+            }
+            if ($bad.Count -gt 0) {
+              Write-Error ("Forbidden entries in release zip:`n" + ($bad -join "`n"))
+              exit 1
+            }
+            Write-Host "Archive audit passed ($($zip.Entries.Count) entries)."
+          } finally {
+            $zip.Dispose()
+          }
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:

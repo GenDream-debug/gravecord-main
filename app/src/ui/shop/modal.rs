@@ -1439,115 +1439,118 @@ impl Root {
                             .bg(color("--status-positive")),
                     }),
             );
-        let profile =
-            div()
-                .relative()
-                .flex_none()
-                .w(px(302.))
-                .h(px(224.))
-                .rounded(px(8.))
-                .p(px(if themed { 2. } else { 0. }))
-                .bg(linear_gradient(
-                    180.,
-                    linear_color_stop(surface_top, 0.),
-                    linear_color_stop(surface_bottom, 1.),
-                ))
-                .shadow(vec![BoxShadow {
-                    color: gpui::hsla(0., 0., 0., 0.35),
-                    offset: point(px(0.), px(8.)),
-                    blur_radius: px(20.),
-                    spread_radius: px(0.),
-                    inset: false,
-                }])
-                .child(
-                    div()
-                        .relative()
-                        .size_full()
-                        .rounded(px(if themed { 6. } else { 8. }))
-                        .overflow_hidden()
-                        .when(!themed, |card| {
-                            card.border_1().border_color(color("--border-subtle"))
-                        })
-                        .bg(surface_overlay)
-                        .child(
-                            div()
-                                .h(px(105.))
-                                .w_full()
-                                .relative()
-                                .overflow_hidden()
-                                .bg(banner_fill)
-                                .children(banner_img.map(|image| {
-                                    img(image).size_full().object_fit(ObjectFit::Cover)
-                                }))
-                                .children(live_banner),
-                        )
-                        .child(
-                            div()
-                                .absolute()
-                                .left(px(9.))
-                                .top(px(54.))
-                                .child(ring(
-                                    // Module 929283: "Avatar Decoration Preview: {label}".
-                                    div()
-                                        .id("shop-modal-decoration-preview")
-                                        .when_some(deco_label, |preview, label| {
-                                            preview.aria_label(label)
-                                        })
-                                        .child(avatar(80., profile_deco))
-                                        .into_any_element(),
-                                ))
-                                .child(status),
-                        )
-                        .child(
-                            div()
-                                .absolute()
-                                .left(px(15.))
-                                .top(px(161.))
-                                .flex()
-                                .flex_col()
-                                .child(
-                                    text(20., 24., 700., "--text-strong")
-                                        .text_color(name_color)
-                                        .child(display_name.clone()),
-                                )
-                                .child(div().h(px(3.)))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(8.))
-                                        .child(
-                                            text(14., 18., 500., "--text-strong")
-                                                .text_color(sub_color)
-                                                .child(handle_name),
-                                        )
-                                        .children((!badge_art.is_empty()).then(|| {
-                                            div()
-                                                .h(px(22.))
-                                                .px(px(3.))
-                                                .rounded(px(6.))
-                                                .bg(color("--background-mod-subtle"))
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(2.))
-                                                .children(badge_art.into_iter().map(|art| {
-                                                    img(art)
-                                                        .size(px(20.))
-                                                        .object_fit(ObjectFit::Contain)
-                                                }))
-                                        })),
-                                ),
-                        )
-                        .children(effect)
-                        .children(frame_art.into_iter().map(|art| {
-                            img(art)
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .size_full()
-                                .object_fit(ObjectFit::Cover)
-                        })),
-                );
+        let profile = div()
+            .relative()
+            .flex_none()
+            .w(px(302.))
+            .h(px(224.))
+            .rounded(px(8.))
+            .p(px(if themed { 2. } else { 0. }))
+            .bg(linear_gradient(
+                180.,
+                linear_color_stop(surface_top, 0.),
+                linear_color_stop(surface_bottom, 1.),
+            ))
+            .shadow(vec![BoxShadow {
+                color: gpui::hsla(0., 0., 0., 0.35),
+                offset: point(px(0.), px(8.)),
+                blur_radius: px(20.),
+                spread_radius: px(0.),
+                inset: false,
+            }])
+            .child(
+                div()
+                    .relative()
+                    .size_full()
+                    .rounded(px(if themed { 6. } else { 8. }))
+                    .overflow_hidden()
+                    .when(!themed, |card| {
+                        card.border_1().border_color(color("--border-subtle"))
+                    })
+                    .bg(surface_overlay)
+                    .child(
+                        div()
+                            .h(px(105.))
+                            .w_full()
+                            .relative()
+                            .overflow_hidden()
+                            .bg(banner_fill)
+                            .children(banner_img.map(|image| {
+                                img(image)
+                                    .size_full()
+                                    .rounded_t(px(if themed { 6. } else { 7. }))
+                                    .object_fit(ObjectFit::Cover)
+                            }))
+                            .children(live_banner),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(9.))
+                            .top(px(54.))
+                            .child(ring(
+                                // Module 929283: "Avatar Decoration Preview: {label}".
+                                div()
+                                    .id("shop-modal-decoration-preview")
+                                    .when_some(deco_label, |preview, label| {
+                                        preview.aria_label(label)
+                                    })
+                                    .child(avatar(80., profile_deco))
+                                    .into_any_element(),
+                            ))
+                            .child(status),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(15.))
+                            .top(px(161.))
+                            .flex()
+                            .flex_col()
+                            .child(
+                                text(20., 24., 700., "--text-strong")
+                                    .text_color(name_color)
+                                    .child(display_name.clone()),
+                            )
+                            .child(div().h(px(3.)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(
+                                        text(14., 18., 500., "--text-strong")
+                                            .text_color(sub_color)
+                                            .child(handle_name),
+                                    )
+                                    .children((!badge_art.is_empty()).then(|| {
+                                        div()
+                                            .h(px(22.))
+                                            .px(px(3.))
+                                            .rounded(px(6.))
+                                            .bg(color("--background-mod-subtle"))
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(2.))
+                                            .children(badge_art.into_iter().map(|art| {
+                                                img(art)
+                                                    .size(px(20.))
+                                                    .object_fit(ObjectFit::Contain)
+                                            }))
+                                    })),
+                            ),
+                    )
+                    .children(effect)
+                    .children(frame_art.into_iter().map(|art| {
+                        img(art)
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .rounded(px(if themed { 6. } else { 7. }))
+                            .object_fit(ObjectFit::Cover)
+                    })),
+            );
         let chat_shown = kind == data::KIND_AVATAR_DECORATION;
         let now = chrono::Local::now();
         let chat_time = crate::ui::timestamps::header_time(now, now);
@@ -1991,7 +1994,7 @@ impl Root {
         let palette = item.map(|item| item.palette.as_str()).unwrap_or_default();
         let plate_label = nameplate_preview_label(item.map(|item| item.label.as_str()));
         // `.density-*` heights for `large` nameplate preview: compact 48, default 52, cozy 58.
-        let plate_height = [48., 52., 58.][self.pref_index("appearance_ui_density", 1).min(2)];
+        let plate_height = self.ui_density().nameplate_preview_large_height();
         let light = crate::ui::theme() == dc_tokens::Theme::Light;
         let grad = nameplate_palette_gradient(palette, light, true);
         let art = self.shop_animated_media(

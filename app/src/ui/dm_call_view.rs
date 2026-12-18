@@ -429,7 +429,7 @@ impl Root {
                     this.child(self.dm_join_tray(channel, people_ring_me, cx))
                 })
                 .when(in_call && !video, |this| {
-                    this.child(self.call_bar(0, channel, shown, cx))
+                    this.child(self.call_bar(0, channel, width, shown, cx))
                 })
                 .when(!video, |this| {
                     this.children(self.voice_menus(channel, width, height, cx))

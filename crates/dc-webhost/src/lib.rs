@@ -1494,6 +1494,10 @@ fn run(
     // Made at the box's whole size; the first `apply` moves it into place.
     let size = placement.frame.snapped();
     let builder = WebViewBuilder::new_with_web_context(&mut context)
+        // An inline embed can arrive while the user is typing. Wry otherwise
+        // calls MoveFocus on the controller even for a WS_EX_NOACTIVATE host.
+        // Leave explicitly opened players and interactive pages alone.
+        .with_focused(!matches!(&page, Page::Url { .. }))
         .with_bounds(physical(Px {
             left: 0,
             top: 0,
@@ -1503,7 +1507,9 @@ fn run(
         .with_transparent(background.is_none())
         .with_autoplay(true);
     let discord_html = match &page {
-        Page::ActivityRelay { html, .. } => Some((ACTIVITY_RELAY_URL, html.clone(), "activity relay")),
+        Page::ActivityRelay { html, .. } => {
+            Some((ACTIVITY_RELAY_URL, html.clone(), "activity relay"))
+        }
         Page::Captcha { html, .. } => Some((CAPTCHA_URL, html.clone(), "captcha")),
         Page::Framed { html, .. } => Some((PLAYER_URL, html.clone(), "player frame")),
         _ => None,
@@ -1522,7 +1528,9 @@ fn run(
         } if youtube.any_enabled() => Some((url.clone(), referer.clone())),
         // The frame page is answered locally; it opens once the interception is on, so the player's own request is
         // never missed.
-        Page::Framed { youtube, .. } if youtube.any_enabled() => Some((PLAYER_URL.to_owned(), None)),
+        Page::Framed { youtube, .. } if youtube.any_enabled() => {
+            Some((PLAYER_URL.to_owned(), None))
+        }
         _ => None,
     };
     let attach_frames = matches!(page, Page::ActivityRelay { .. } | Page::Framed { .. });
@@ -1620,7 +1628,8 @@ fn run(
                 return;
             }
             if youtube_policy.any_enabled()
-                && let Err(error) = install_youtube_cdp(&view, youtube_policy, deferred_url, attach_frames)
+                && let Err(error) =
+                    install_youtube_cdp(&view, youtube_policy, deferred_url, attach_frames)
             {
                 tracing::warn!("webhost: youtube cdp setup failed: {error}");
             }
@@ -2114,7 +2123,8 @@ mod tests {
 
     #[test]
     fn player_page_frames_the_player_with_a_referrer_and_the_official_attributes() {
-        let page = player_page("https://www.youtube.com/embed/abc?autoplay=1&auto_play=1&pageType=2");
+        let page =
+            player_page("https://www.youtube.com/embed/abc?autoplay=1&auto_play=1&pageType=2");
         assert_eq!(PLAYER_URL, "https://discord.com/__gravecord/player");
         assert!(page.contains(
             "<iframe src=\"https://www.youtube.com/embed/abc?autoplay=1&amp;auto_play=1&amp;pageType=2\""

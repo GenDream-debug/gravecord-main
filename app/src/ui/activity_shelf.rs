@@ -338,7 +338,8 @@ impl Root {
         };
         let _ = self.requests.send(Request::Fetch { key, route });
         let search = cx.new(|cx| {
-            let mut editor = Editor::new(editor_style(), cx);
+            let mut editor = Editor::search(editor_style(), cx);
+            editor.set_keeps_text(true);
             editor.set_placeholder(dc_intl::tr("Search").to_owned());
             editor
         });
@@ -470,9 +471,12 @@ impl Root {
                     .flex_none()
                     .overflow_hidden()
                     .bg(color("--background-surface-highest"))
-                    .children(
-                        banner.map(|banner| img(banner).size_full().object_fit(ObjectFit::Cover)),
-                    )
+                    .children(banner.map(|banner| {
+                        img(banner)
+                            .size_full()
+                            .rounded_t(px(12.))
+                            .object_fit(ObjectFit::Cover)
+                    }))
                     .when(card.promoted || card.label != 0, |this| {
                         // `bannerUpperRightContainer`: a row, 4px apart, 8px from the top and the right.
                         let pill = |text: gpui::SharedString, background, border, ink| {
@@ -918,6 +922,7 @@ impl Root {
                                 .absolute()
                                 .inset_0()
                                 .size_full()
+                                .rounded(px(7.))
                                 .object_fit(ObjectFit::Cover)
                         }))
                         .child(
@@ -1008,6 +1013,7 @@ impl Root {
                     .child(match image {
                         Some(picture) => img(picture)
                             .size_full()
+                            .rounded(px(9.))
                             .object_fit(ObjectFit::Cover)
                             .into_any_element(),
                         None => div()

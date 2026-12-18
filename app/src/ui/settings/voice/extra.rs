@@ -60,7 +60,7 @@ pub(in crate::ui) const PREVIEW_PREFERENCE: &str = "camera_preview_preference";
 const ALWAYS_PREVIEW: &str = "audio.always_preview_video";
 /// The preview modal's body scrolls past this height so the dialog stays inside a 720px window (the official modal
 /// scrolls its content too; its exact height was not captured).
-const PREVIEW_BODY_MAX_HEIGHT: f32 = 460.;
+const PREVIEW_BODY_MAX_HEIGHT: f32 = 476.; // 460px form plus the modal's 16px top inset.
 
 /// `MediaEngineStore`'s part of these settings, in storage.json next to the other `audio.*` keys.
 const SILENCE_STORED: &str = "audio.silence_warning";
@@ -594,6 +594,7 @@ impl Root {
         self.self_mute = false;
         self.self_deaf = false;
         crate::ui::local_audio::save_self_voice(false, false);
+        self.clips_sync_mic_muted();
         if let Some(call) = &self.call {
             call.controls.set_self_mute(self.engine_mute());
             call.controls.set_self_deaf(false);
@@ -715,17 +716,35 @@ impl Root {
     ) -> AnyElement {
         let hide_rail = crate::ui::plugin_hooks::collapsible_ui::guild_bar_collapsed();
         let hide_sidebar = crate::ui::plugin_hooks::collapsible_ui::channel_list_collapsed();
+        let mut side_rail = (!hide_rail).then_some(rail);
+        let (above, below) = match crate::ui::horizontal_rail() {
+            Some(list) if list.bottom => (None, side_rail.take()),
+            Some(_) => (side_rail.take(), None),
+            None => (None, None),
+        };
         let top_tabs = self.channel_tabs_bar(true, cx);
         let bottom_tabs = self.channel_tabs_bar(false, cx);
         let top_notice = self.notice_bar(cx);
         let voice_notice = self.voice_notice(cx);
+        // `795186`: `.high-contrast-mode .page_pog62O { border-inline-start: 1px solid var(--border-subtle) }`.
+        let page_divider = !hide_sidebar
+            && crate::ui::theme_layout().is_none()
+            && crate::ui::settings::client_theme::high_contrast_enabled();
+        let page_border = || {
+            div()
+                .flex_none()
+                .w(px(1.))
+                .h_full()
+                .bg(color("--border-subtle"))
+        };
         let inner = if top_notice.is_none() && voice_notice.is_none() {
             div()
                 .flex()
                 .flex_1()
                 .min_h(px(0.))
-                .when(!hide_rail, |r| r.child(rail))
+                .children(side_rail)
                 .when(!hide_sidebar, |r| r.child(sidebar))
+                .when(page_divider, |r| r.child(page_border()))
                 .child(content)
                 .into_any_element()
         } else {
@@ -734,7 +753,7 @@ impl Root {
                 .flex()
                 .flex_1()
                 .min_h(px(0.))
-                .when(!hide_rail, |r| r.child(rail))
+                .children(side_rail)
                 .child(
                     div()
                         .flex()
@@ -743,11 +762,15 @@ impl Root {
                         .min_w(px(0.))
                         .children(top_notice)
                         .children(voice_notice)
-                        .child(row.when(!hide_sidebar, |r| r.child(sidebar)).child(content)),
+                        .child(
+                            row.when(!hide_sidebar, |r| r.child(sidebar))
+                                .when(page_divider, |r| r.child(page_border()))
+                                .child(content),
+                        ),
                 )
                 .into_any_element()
         };
-        if top_tabs.is_none() && bottom_tabs.is_none() {
+        if above.is_none() && below.is_none() && top_tabs.is_none() && bottom_tabs.is_none() {
             return inner;
         }
         div()
@@ -757,7 +780,9 @@ impl Root {
             .min_h(px(0.))
             .min_w(px(0.))
             .children(top_tabs)
+            .children(above)
             .child(inner)
+            .children(below)
             .children(bottom_tabs)
             .into_any_element()
     }
@@ -1048,6 +1073,7 @@ impl Root {
         if matches!(self.voice.extra.dialog, Some(Dialog::PreviewCamera)) {
             self.camera_test_stop(cx);
             self.voice.camera.open = false;
+            self.voice_sync_select_flag();
             // Closed without its button: the background it previewed is dropped.
             self.video_background_drop_pending(cx);
         }
@@ -1141,22 +1167,23 @@ impl Root {
                 this.set_always_preview_video(now);
             },
         );
-        // The dialog is 480 wide with 24px on each side.
-        const BODY_WIDTH: f32 = 432.;
+        // The 480px dialog has 24px padding and a 1px border on each side.
+        const BODY_WIDTH: f32 = 430.;
+        // Keep the form at its natural height. The modal scrolls it as a unit so
+        // the grid cannot squash the camera or clip the selected tile's ring.
         let body = div()
-            .id("voice-camera-preview-body")
-            .max_h(px(PREVIEW_BODY_MAX_HEIGHT))
-            .overflow_y_scroll()
+            .flex_none()
             .flex()
             .flex_col()
             .gap(px(20.))
             .child(self.camera_preview_box())
             .when(!on, |this| this.child(self.camera_select_row(true, cx)))
             .when(self.video_background_shown(), |this| {
-                this.child(self.video_background_modal_section(BODY_WIDTH, cx))
+                this.pb(px(4.))
+                    .child(self.video_background_modal_section(BODY_WIDTH, cx))
             })
             .into_any_element();
-        modal::render_with_input(
+        modal::render_with_limited_body(
             modal::Spec {
                 id: "voice-camera-preview",
                 title: if on {
@@ -1187,6 +1214,7 @@ impl Root {
                 close: handler(|this, _, cx| this.close_voice_dialog(cx)),
             },
             input,
+            PREVIEW_BODY_MAX_HEIGHT,
             cx,
         )
     }

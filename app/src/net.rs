@@ -263,6 +263,12 @@ pub enum Request {
         /// ISO 8601 UTC with milliseconds, as `toISOString()` writes it.
         timestamp: String,
     },
+    /// MessagePeek owns the per-account budget, deadline and rate-limit backoff.
+    MessagePreview {
+        key: String,
+        channel: u64,
+        deadline: std::time::Instant,
+    },
     /// GET a route and hand its JSON back under `key`.
     Fetch {
         key: String,
@@ -1626,6 +1632,7 @@ impl Request {
             Request::RestForm { .. } => "RestForm",
             Request::UploadLogs { .. } => "UploadLogs",
             Request::Schedule { .. } => "Schedule",
+            Request::MessagePreview { .. } => "MessagePreview",
             Request::Fetch { .. } => "Fetch",
             Request::FetchCdn { .. } => "FetchCdn",
             Request::FetchPublicJson { .. } => "FetchPublicJson",
@@ -1699,6 +1706,7 @@ impl Request {
     pub(crate) fn inert(&self) -> Inert {
         match self {
             Request::Fetch { .. }
+            | Request::MessagePreview { .. }
             | Request::FetchCdn { .. }
             | Request::FetchPublicJson { .. }
             | Request::FriendCloud { .. }
@@ -4649,6 +4657,18 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                     }
                 });
             }
+            Request::MessagePreview {
+                key,
+                channel,
+                deadline,
+            } => {
+                let flight = InFlight::start();
+                tokio::spawn(async move {
+                    let _flight = flight;
+                    let body = message_preview(&client, &key, channel, deadline).await;
+                    let _ = updates.send(Update::Fetched { key, body });
+                });
+            }
             Request::Fetch { key, route } => {
                 let Some(fetch_guard) = in_flight_fetches.join(&route, key) else {
                     continue;
@@ -6140,7 +6160,28 @@ fn fetch_failure_from_parts(key: &str, status: u16, body: Value) -> Value {
     out
 }
 
-#[cfg(test)]
+/// A preview belongs to one UI batch. Its absolute deadline includes time
+/// spent in the request queue. Never attach a later batch to a stale GET.
+async fn message_preview(
+    client: &Client,
+    key: &str,
+    channel: u64,
+    deadline: std::time::Instant,
+) -> Value {
+    let expired = || fetch_failure_from_parts(key, 0, Value::Null);
+    if std::time::Instant::now() >= deadline {
+        return expired();
+    }
+    let route = format!("/channels/{channel}/messages?limit=1");
+    match tokio::time::timeout_at(deadline.into(), client.get_without_rate_limit_retry(&route))
+        .await
+    {
+        Ok(Ok(body)) => body,
+        Ok(Err(error)) => fetch_failure(key, &error),
+        Err(_) => expired(),
+    }
+}
+
 pub(crate) fn fetch_failure(key: &str, error: &dc_http::Error) -> Value {
     let (status, body) = fetch_error_parts(error);
     fetch_failure_from_parts(key, status, body)
@@ -7009,7 +7050,9 @@ async fn publish_local_cosmetics(
                     && created["id"].as_str() != Some(&old_id.to_string())
                 {
                     let del_route = format!("/channels/{channel}/messages/{old_id}");
-                    let _ = client.request(reqwest::Method::DELETE, &del_route, None).await;
+                    let _ = client
+                        .request(reqwest::Method::DELETE, &del_route, None)
+                        .await;
                 }
                 json!({
                     "ok": true,
@@ -9404,6 +9447,33 @@ pub(crate) mod warm_page_replay_tests {
     }
 
     #[tokio::test]
+    async fn an_expired_preview_does_not_own_the_next_batch() {
+        use std::time::Instant;
+        let page = json!([{"id": "42", "channel_id": "10", "content": "fresh"}]);
+        let (origin, count, paths) = serve_page(page.clone(), Duration::from_millis(200)).await;
+        let client = client(&origin);
+        let fetch = |key, deadline| super::message_preview(&client, key, 10, deadline);
+        let queued = fetch("message-peek:1:10", Instant::now()).await;
+        assert!(super::is_fetch_failure(&queued));
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+        let slow = fetch(
+            "message-peek:2:10",
+            Instant::now() + Duration::from_millis(50),
+        )
+        .await;
+        assert!(super::is_fetch_failure(&slow));
+        assert_eq!(slow["status"], 0);
+        let fresh = fetch("message-peek:3:10", Instant::now() + Duration::from_secs(5)).await;
+        assert_eq!(fresh, page);
+        let seen = paths.lock().unwrap();
+        assert!(!seen.is_empty());
+        assert!(
+            seen.iter()
+                .all(|path| path == "/channels/10/messages?limit=1")
+        );
+    }
+
+    #[tokio::test]
     async fn a_press_and_the_open_after_it_send_one_request() {
         let page = json!([{"id": "101", "channel_id": "10", "content": "newest"}]);
         let (origin, count, paths) = serve_page(page.clone(), Duration::from_millis(250)).await;
@@ -9525,7 +9595,10 @@ mod publish_local_cosmetics_tests {
 
     #[tokio::test]
     async fn failed_publish_does_not_delete_previous_post() {
-        let path = fixture("cat-banner-fail.gif", b"GIF89a\x01\x00\x01\x00\x00\x00\x00;");
+        let path = fixture(
+            "cat-banner-fail.gif",
+            b"GIF89a\x01\x00\x01\x00\x00\x00\x00;",
+        );
         let (origin, seen, server) = serve_with_messages(
             200,
             Put::Ok,

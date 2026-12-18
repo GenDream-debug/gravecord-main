@@ -4,7 +4,7 @@
 
 use super::model::{ButtonKind, Choice, Node, RadioOption, Runs};
 use super::voice;
-use super::{Root, SANS, button, category_header, color, divider, info_notice, kerning, mask_icon};
+use super::{Root, button, category_header, color, divider, info_notice, kerning, mask_icon};
 use crate::parity::Parity;
 use crate::ui::motion;
 use gpui::{
@@ -35,7 +35,7 @@ pub(super) fn measure_text(window: &mut Window, text: &str, size: f32, weight: f
 fn measure(window: &mut Window, text: &str, size: f32, weight: f32) -> Pixels {
     use std::cell::RefCell;
     use std::collections::HashMap;
-    type MeasureKey = (String, u32, u32, u32, u32);
+    type MeasureKey = (String, u32, u32, u32, u32, u64);
     thread_local! {
         static CACHE: RefCell<HashMap<MeasureKey, Pixels>> = RefCell::new(HashMap::new());
     }
@@ -52,6 +52,7 @@ fn measure(window: &mut Window, text: &str, size: f32, weight: f32) -> Pixels {
     let zoom_bits = window.ui_zoom().to_bits();
     let size_bits = size.to_bits();
     let weight_bits = weight.to_bits();
+    let theme_gen = crate::themes::generation();
     let hit = CACHE.with(|cache| {
         cache
             .borrow()
@@ -61,13 +62,14 @@ fn measure(window: &mut Window, text: &str, size: f32, weight: f32) -> Pixels {
                 weight_bits,
                 scale_bits,
                 zoom_bits,
+                theme_gen,
             ))
             .copied()
     });
     if let Some(width) = hit {
         return width;
     }
-    let mut run_font: Font = font(SANS);
+    let mut run_font: Font = font(crate::ui::ui_font());
     run_font.weight = FontWeight(weight);
     run_font.features = kerning();
     let run = TextRun {
@@ -94,6 +96,7 @@ fn measure(window: &mut Window, text: &str, size: f32, weight: f32) -> Pixels {
                 weight_bits,
                 scale_bits,
                 zoom_bits,
+                theme_gen,
             ),
             width,
         );
@@ -242,6 +245,30 @@ fn label_block_capped(
     label_block_with(label, badge, description, cap, None)
 }
 
+fn toggle_switch(this: &mut Root, key: &'static str, on: bool, cx: &mut Context<Root>) {
+    if key == "focus_mode" {
+        this.toggle_focus_mode(cx);
+        return;
+    }
+    if key == super::clips::DECOUPLED {
+        this.set_clips_decoupled_enabled(!on, cx);
+        cx.notify();
+        return;
+    }
+    if key == super::clips::DECOUPLED_MIC {
+        this.set_clips_decoupled_mic_enabled(!on, cx);
+        cx.notify();
+        return;
+    }
+    this.setting_choices.insert(key, Choice::On(!on));
+    this.voice_setting_changed(key);
+    #[cfg(windows)]
+    if super::clips::is_clips_setting(key) {
+        this.clips_sync_capture(cx);
+    }
+    cx.notify();
+}
+
 /// A switch's title line is the `<label for>` of its checkbox (`label_VhFsFg`, `cursor: pointer` in
 /// voice-video-darker-cozy): a press on the line, as wide as the label column, flips the switch. The description
 /// under it is not part of the label.
@@ -258,13 +285,7 @@ fn label_block_toggling(
         .id(SharedString::from(format!("switch-label-{key}")))
         .cursor_pointer()
         .on_click(cx.listener(move |this, _, _, cx| {
-            this.setting_choices.insert(key, Choice::On(!on));
-            this.voice_setting_changed(key);
-            #[cfg(windows)]
-            if super::clips::is_clips_setting(key) {
-                this.clips_sync_capture(cx);
-            }
-            cx.notify();
+            toggle_switch(this, key, on, cx);
         }));
     label_block_with(label, badge, description, cap, Some(title))
 }
@@ -334,20 +355,22 @@ fn switch(
         .h(px(24.))
         .rounded(px(16.))
         .border_1()
-        .border_color(color("--input-border-default"))
+        .border_color(color(if super::client_theme::high_contrast_enabled() {
+            if on {
+                "--switch-border-selected-default"
+            } else {
+                "--switch-border-default"
+            }
+        } else {
+            "--input-border-default"
+        }))
         .bg(background)
         // `disabled_9AraPt`: half opacity, no clicks.
         .when(disabled, |this| this.opacity(0.5))
         .when(!disabled, |this| {
             this.cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.setting_choices.insert(key, Choice::On(!on));
-                    this.voice_setting_changed(key);
-                    #[cfg(windows)]
-                    if super::clips::is_clips_setting(key) {
-                        this.clips_sync_capture(cx);
-                    }
-                    cx.notify();
+                    toggle_switch(this, key, on, cx);
                 }))
         })
         .child(
@@ -366,6 +389,10 @@ fn switch(
 /// The mark in a switch's thumb when "Show on/off indicators" is on: 16px, `--switch-thumb-icon-default` off and
 /// `--switch-thumb-icon-active` on (module 489718, `hasIcon`).
 fn switch_icon(on: bool) -> Option<AnyElement> {
+    switch_icon_with_color(on, None)
+}
+
+fn switch_icon_with_color(on: bool, glyph: Option<gpui::Rgba>) -> Option<AnyElement> {
     super::client_theme::switch_icons().then(|| {
         super::mask_icon(
             if on {
@@ -380,6 +407,7 @@ fn switch_icon(on: bool) -> Option<AnyElement> {
                 "--switch-thumb-icon-default"
             },
         )
+        .when_some(glyph, |icon, tint| icon.text_color(tint))
         .into_any_element()
     })
 }
@@ -390,7 +418,29 @@ pub(in crate::ui) fn plain_switch(
     on: bool,
     changed: impl Fn(&mut Root, bool) + 'static,
     cx: &mut Context<Root>,
-) -> impl IntoElement {
+) -> gpui::Stateful<gpui::Div> {
+    row_switch(id, on, changed, cx, None)
+}
+
+/// Switches from the plugin and theme pages match the vc-switch rules.
+/// Other settings retain the native switch colors.
+pub(super) fn plugin_switch(
+    id: SharedString,
+    on: bool,
+    changed: impl Fn(&mut Root, bool) + 'static,
+    cx: &mut Context<Root>,
+) -> gpui::Stateful<gpui::Div> {
+    let palette = crate::ui::theme_interactions::plugin_colors(&id, on);
+    row_switch(id, on, changed, cx, palette)
+}
+
+fn row_switch(
+    id: SharedString,
+    on: bool,
+    changed: impl Fn(&mut Root, bool) + 'static,
+    cx: &mut Context<Root>,
+    palette: Option<(gpui::Rgba, gpui::Rgba)>,
+) -> gpui::Stateful<gpui::Div> {
     let reduced = motion::reduced();
     let state = motion::controls::switch_state(&id, on, reduced);
     let thumb = motion::controls::thumb(state, on, reduced);
@@ -408,8 +458,16 @@ pub(in crate::ui) fn plain_switch(
         .h(px(24.))
         .rounded(px(16.))
         .border_1()
-        .border_color(color("--input-border-default"))
-        .bg(background)
+        .border_color(color(if super::client_theme::high_contrast_enabled() {
+            if on {
+                "--switch-border-selected-default"
+            } else {
+                "--switch-border-default"
+            }
+        } else {
+            "--input-border-default"
+        }))
+        .bg(palette.map_or(background, |(track, _)| track))
         .cursor_pointer()
         .on_click(cx.listener(move |this, _, _, cx| {
             changed(this, !on);
@@ -423,8 +481,8 @@ pub(in crate::ui) fn plain_switch(
                 .w(px(thumb.width as f32))
                 .h(px(thumb.height as f32))
                 .rounded(px(thumb.radius as f32))
-                .bg(gpui::white())
-                .children(switch_icon(on)),
+                .bg(palette.map_or_else(gpui::white, |(_, thumb)| thumb.into()))
+                .children(switch_icon_with_color(on, palette.map(|(track, _)| track))),
         )
 }
 
@@ -453,7 +511,15 @@ pub(in crate::ui) fn plain_switch_with(
         .h(px(24.))
         .rounded(px(16.))
         .border_1()
-        .border_color(color("--input-border-default"))
+        .border_color(color(if super::client_theme::high_contrast_enabled() {
+            if on {
+                "--switch-border-selected-default"
+            } else {
+                "--switch-border-default"
+            }
+        } else {
+            "--input-border-default"
+        }))
         .bg(background)
         .when(disabled, |this| this.opacity(0.5))
         .when(!disabled, |this| {
@@ -844,7 +910,7 @@ pub(super) fn slider(
                 .size(px(16.))
                 .rounded_full()
                 .border_1()
-                .border_color(color("--border-normal"))
+                .border_color(color(super::client_theme::slider_grabber_border_token()))
                 .bg(gpui::white()),
         )
 }
@@ -1699,7 +1765,7 @@ impl Root {
                                             && self.unsubscribe_disabled(),
                                         |this| this.opacity(0.5),
                                     )
-                                    .child(button(id, text, *kind))
+                                    .child(button(id, *text, *kind))
                             })),
                     );
                 }

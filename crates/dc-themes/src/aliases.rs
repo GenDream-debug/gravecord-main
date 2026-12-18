@@ -57,10 +57,7 @@ const LEGACY_TO_MODERN: &[(&str, &[&str])] = &[
         "--background-modifier-hover",
         &["--background-mod-subtle", "--background-mod-muted"],
     ),
-    (
-        "--background-modifier-active",
-        &["--background-mod-normal"],
-    ),
+    ("--background-modifier-active", &["--background-mod-normal"]),
     (
         "--background-modifier-selected",
         &["--background-mod-strong", "--background-mod-normal"],
@@ -77,18 +74,12 @@ const LEGACY_TO_MODERN: &[(&str, &[&str])] = &[
             "--background-surface-high",
         ],
     ),
-    (
-        "--header-primary",
-        &["--text-strong", "--header-primary"],
-    ),
+    ("--header-primary", &["--text-strong", "--header-primary"]),
     (
         "--header-secondary",
         &["--text-muted", "--header-secondary"],
     ),
-    (
-        "--text-normal",
-        &["--text-default", "--text-normal"],
-    ),
+    ("--text-normal", &["--text-default", "--text-normal"]),
     ("--text-muted", &["--text-muted"]),
     ("--text-link", &["--text-link"]),
     (
@@ -125,11 +116,7 @@ const LEGACY_TO_MODERN: &[(&str, &[&str])] = &[
     ),
     (
         "--interactive-muted",
-        &[
-            "--interactive-muted",
-            "--text-subtle",
-            "--icon-subtle",
-        ],
+        &["--interactive-muted", "--text-subtle", "--icon-subtle"],
     ),
     (
         "--brand-experiment",
@@ -171,18 +158,9 @@ const LEGACY_TO_MODERN: &[(&str, &[&str])] = &[
         "--bg-overlay-chat",
         &["--background-base-low", "--chat-background-default"],
     ),
-    (
-        "--bg-overlay-1",
-        &["--background-surface-high"],
-    ),
-    (
-        "--bg-overlay-2",
-        &["--background-base-lower"],
-    ),
-    (
-        "--bg-overlay-3",
-        &["--background-base-lowest"],
-    ),
+    ("--bg-overlay-1", &["--background-surface-high"]),
+    ("--bg-overlay-2", &["--background-base-lower"]),
+    ("--bg-overlay-3", &["--background-base-lowest"]),
     // Popular theme-framework root vars (ClearVision / Midnight / FrostedGlass fallbacks)
     (
         "--main-color",
@@ -234,15 +212,21 @@ pub fn expand_aliases(tokens: &mut HashMap<String, u32>) {
             "--background-base-low",
             &["--chat-background-default", "--chat-background"],
         ),
-        (
-            "--background-base-lower",
-            &["--channel-background-default"],
-        ),
+        ("--background-base-lower", &["--channel-background-default"]),
         ("--background-base-lowest", &["--app-frame-background"]),
-        ("--background-brand", &["--brand-500", "--control-primary-background-default"]),
-        ("--brand-500", &["--background-brand", "--control-primary-background-default"]),
+        (
+            "--background-brand",
+            &["--brand-500", "--control-primary-background-default"],
+        ),
+        (
+            "--brand-500",
+            &["--background-brand", "--control-primary-background-default"],
+        ),
         ("--text-default", &["--text-normal"]),
-        ("--interactive-text-default", &["--channels-default", "--icon-default"]),
+        (
+            "--interactive-text-default",
+            &["--channels-default", "--icon-default"],
+        ),
         ("--interactive-text-hover", &["--interactive-icon-hover"]),
         ("--interactive-text-active", &["--interactive-icon-active"]),
     ];

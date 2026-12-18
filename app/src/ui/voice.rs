@@ -305,7 +305,7 @@ impl Root {
         self.send_voice_state(guild, Some(channel));
         self.video_call_started(cx);
         self.sync_ptt_hook();
-        self.vv.invite_dismissed = false;
+        self.vv.invite_suggestions.clear();
         if show {
             self.show_call_channel(guild, channel, cx);
         }
@@ -324,6 +324,7 @@ impl Root {
     /// hub and playout that running Go Live streams were given (a fresh one left their sound on a playout no longer
     /// played).
     fn open_call_with(&mut self, guild: Id, channel: Id, controls: dc_voice::Controls) {
+        self.clips_stop_mic();
         controls.set_self_mute(self.engine_mute());
         controls.set_self_deaf(self.self_deaf);
         self.give_call_the_mix(&controls);
@@ -371,6 +372,7 @@ impl Root {
         let controls = call.controls.rejoin();
         call.controls.disconnect();
         self.speaking.clear();
+        self.vv.invite_suggestions.on_disconnect_for_reconnect();
         let server = self.stores.voice_server.take();
         self.open_call_with(call.guild, call.channel, controls);
         if let Some(restarted) = self.call.as_mut() {
@@ -496,6 +498,7 @@ impl Root {
     /// for frames of the in-call screens. Nothing leaves the process.
     #[cfg(feature = "capture")]
     pub(super) fn fake_dm_call(&mut self, channel: Id, cx: &mut Context<Self>) {
+        self.clips_stop_mic();
         let rtc_users = self.fake_call_rtc_users(0, channel);
         self.call = Some(Call {
             stats: Default::default(),
@@ -529,6 +532,7 @@ impl Root {
     /// process (`ch call <channel>`).
     #[cfg(feature = "capture")]
     pub(super) fn fake_guild_call(&mut self, guild: Id, channel: Id) {
+        self.clips_stop_mic();
         let rtc_users = self.fake_call_rtc_users(guild, channel);
         let dave_version = u16::from(!self.is_stage_voice_channel(guild, channel));
         self.call = Some(Call {
@@ -554,6 +558,12 @@ impl Root {
             ever_multi: true,
             used_background: false,
         });
+        self.vv.invite_suggestions.on_connected(
+            channel,
+            true,
+            std::time::Instant::now(),
+            super::motion::reduced(),
+        );
     }
 
     /// A guild call opens the voice channel (preserving persisted full-view chat when returning from sidebar);
@@ -678,6 +688,7 @@ impl Root {
         // The layout chosen in a call is that call's: the next one starts with its chat, its people and the grid.
         self.dmc.no_chat = false;
         self.vv.members_hidden = false;
+        self.vv.invite_suggestions.clear();
         self.call_controls_moved();
         self.vv.focus.tile = None;
         // The popped-out window and what was dragged belong to the call, whether or not the main window draws.
@@ -685,6 +696,7 @@ impl Root {
         self.close_rtc_debug(cx);
         super::voice_panel::rtc_debug::clear_live_rtc_stats(cx);
         self.sync_dm_call_idle_timer(cx);
+        self.clips_sync_mic(cx);
         self.sync_ptt_hook();
         cx.notify();
     }
@@ -713,6 +725,7 @@ impl Root {
     fn after_voice_toggle(&mut self, before: (bool, bool), cx: &mut Context<Self>) {
         super::local_audio::save_self_voice(self.self_mute, self.self_deaf);
         self.sync_external_board();
+        self.clips_sync_mic_muted();
         // Deafened, nothing the soundboard plays is heard.
         if self.self_deaf {
             self.soundboard_stop();
@@ -849,6 +862,12 @@ impl Root {
                 {
                     crate::sounds::play_event(sound);
                 }
+                if let Some(call) = &self.call
+                    && call.guild != 0
+                {
+                    let ch = call.channel;
+                    self.voice_invite_on_connected(ch, first_connect, cx);
+                }
                 self.voice_connection_started(cx);
                 self.rtc_step();
                 super::voice_panel::rtc_debug::ingest_call_rtc_stats(self, cx);
@@ -894,6 +913,11 @@ impl Root {
             dc_voice::Event::OutboundLoss { percent } => {
                 if let Some(call) = self.call.as_mut() {
                     call.stats.set_loss(percent);
+                }
+            }
+            dc_voice::Event::InboundAudioLoss { percent } => {
+                if let Some(call) = self.call.as_mut() {
+                    call.stats.set_inbound_loss(percent);
                 }
             }
             dc_voice::Event::PrivacyCode(code) => {
@@ -1324,11 +1348,13 @@ impl Root {
                 .cursor_pointer()
                 .hover(|style| style.bg(color("--interactive-background-hover")))
         };
+        let density = self.ui_density();
+        let action_h = density.voice_action_button_height();
         let wide_box = |id: &'static str| {
             div()
                 .id(id)
                 .w_full()
-                .h(px(32.))
+                .h(px(action_h))
                 .rounded(px(8.))
                 .border_1()
                 .border_color(color("--control-secondary-border-default"))
@@ -1341,7 +1367,7 @@ impl Root {
             div()
                 .id(id)
                 .w_full()
-                .h(px(32.))
+                .h(px(action_h))
                 .rounded(px(8.))
                 .border_1()
                 .border_color(gpui::rgba(0x00854520))
@@ -1639,19 +1665,7 @@ impl Root {
                             .top(px(20.))
                             .child(super::icon("voice_member_camera", 14., "--text-strong")),
                     );
-                let icon_cell = if let Some(tip_text) =
-                    super::plugin_hooks::whos_watching::tooltip_text(&self.stores, &info.viewer_ids)
-                {
-                    self.with_tip(
-                        "whos-watching-icon-tip",
-                        Tip::body(Body::Text(tip_text.into()), Side::Top),
-                        icon_box,
-                        cx,
-                    )
-                    .into_any_element()
-                } else {
-                    icon_box.into_any_element()
-                };
+                let icon_cell = self.whos_watching_icon(Some(&info.viewer_ids), icon_box, cx);
                 div()
                     .ml(px(-1.))
                     .h(px(57.))
@@ -1705,9 +1719,9 @@ impl Root {
                     )
                     .child(stop)
             });
+        // A detected game replaces the source card, not the spectators.
         let whos_watching = own_stream
             .as_ref()
-            .filter(|_| self.panel_running_game().is_none())
             .and_then(|info| self.whos_watching_panel(&info.viewer_ids, cx));
         Some(
             div()
@@ -1719,7 +1733,7 @@ impl Root {
                     div()
                         // `wrapper_9U6LUN`: a pixel into the panel's border on the left.
                         .ml(px(-1.))
-                        .p(px(12.))
+                        .p(px(density.panels_padding()))
                         .flex()
                         .flex_col()
                         .gap(px(12.))
@@ -1845,7 +1859,7 @@ impl Root {
                         .children((!stage).then(|| {
                             div()
                                 .flex()
-                                .gap(px(8.))
+                                .gap(px(density.space_xs()))
                                 .child(div().flex_1().child(camera))
                                 .child(div().flex_1().child(screen))
                                 .child(div().flex_1().child(activity))
@@ -1854,6 +1868,7 @@ impl Root {
                                         .then(|| div().flex_1().child(soundboard)),
                                 )
                         }))
+                        .children(self.stop_soundboard_pill("voice-bar-stop-sound", true, cx))
                         .children(self.vc_panel_settings_section(cx)),
                 )
                 .into_any_element(),
@@ -1914,7 +1929,9 @@ impl Root {
                             .size(px(24.))
                             .rounded(px(6.))
                             .overflow_hidden()
-                            .children(picture.map(|picture| img(picture).size(px(24.)))),
+                            .children(
+                                picture.map(|picture| img(picture).size(px(24.)).rounded(px(6.))),
+                            ),
                     )
                     .child(
                         div()
@@ -2007,6 +2024,7 @@ impl Root {
             .filter(|state| state.suppress || state.request_to_speak_timestamp.is_some())
             .count();
         if audience > 0 {
+            let space_xs = self.ui_density().space_xs();
             let label = stage_listening_label(audience);
             out.push(
                 div()
@@ -2014,10 +2032,10 @@ impl Root {
                         "stage-audience-{channel}"
                     )))
                     .flex_none()
-                    .ml(px(36.))
+                    .ml(px(28. + space_xs))
                     .mr(px(9.))
-                    .pl(px(8.))
-                    .pr(px(8.))
+                    .pl(px(space_xs))
+                    .pr(px(space_xs))
                     .mt(px(4.))
                     .h(px(24.))
                     .flex()
@@ -2542,6 +2560,7 @@ impl Root {
                 }
                 right_icons.extend(buttons_right);
                 let brightens_on_hover = role_look.is_none() && !speaking && !row_selected;
+                let space_xs = self.ui_density().space_xs();
                 let plate = self.voice_nameplate(
                     &user,
                     popout,
@@ -2574,10 +2593,9 @@ impl Root {
                     .when_some(drag_payload, |row, drag| {
                         row.on_drag(drag, |drag, _, _, cx| Root::voice_drag_ghost(drag, cx))
                     })
-                    // Official `.list_6Du7S1` (`padding-inline-start: 36px`) + `.content_YUoOxm` (`padding: 4px 8px`,
-                    // `border-radius: var(--radius-sm)` = 8px): avatar starts at 44px directly under channel name,
-                    // hover pill starts at 36px cleanly after the 20px speaker icon.
-                    .ml(px(if popout { 0. } else { 36. }))
+                    // Official `.list_6Du7S1` (`padding-inline-start: calc(28px + var(--space-xs))`) +
+                    // `.content_YUoOxm` (`padding-inline: var(--space-xs)`, `border-radius: var(--radius-sm)` = 8px).
+                    .ml(px(if popout { 0. } else { 28. + space_xs }))
                     .mr(px(if popout { 0. } else { 9. }))
                     .when(self_other_client, |row| row.opacity(0.5))
                     .when(self_connecting, |row| row.opacity(0.6))
@@ -2670,8 +2688,8 @@ impl Root {
                     })
                     .flex_none()
                     .h(px(32.))
-                    .pl(px(if popout { 0. } else { 8. }))
-                    .pr(px(if popout { 0. } else { 8. }))
+                    .pl(px(if popout { 0. } else { space_xs }))
+                    .pr(px(if popout { 0. } else { space_xs }))
                     .flex()
                     .items_center()
                     .gap(px(8.))

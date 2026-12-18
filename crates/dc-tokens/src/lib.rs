@@ -123,7 +123,57 @@ fn may_begin_emoji(character: char) -> bool {
     )
 }
 
+/// Code points that trigger emoji presentation in `E` of module 7584 (non-BMP surrogates, ZWJ, VS16,
+/// combining marks and the 61 default-emoji BMP characters; `\uFE0E` selects text presentation instead).
+fn triggers_emoji_presentation(character: char) -> bool {
+    matches!(
+        u32::from(character),
+        0x10000..=0x10FFFF
+            | 0x200D
+            | 0xFE0F
+            | 0x0300..=0x036F
+            | 0x20D0..=0x20FF
+            | 0xFE20..=0xFE2F
+            | 0x231A..=0x231B
+            | 0x23E9..=0x23EC
+            | 0x23F0
+            | 0x23F3
+            | 0x25FD..=0x25FE
+            | 0x2614..=0x2615
+            | 0x2648..=0x2653
+            | 0x267F
+            | 0x2693
+            | 0x26A1
+            | 0x26A7
+            | 0x26AA..=0x26AB
+            | 0x26BD..=0x26BE
+            | 0x26C4..=0x26C5
+            | 0x26CE
+            | 0x26D4
+            | 0x26EA
+            | 0x26F2..=0x26F3
+            | 0x26F5
+            | 0x26FA
+            | 0x26FD
+            | 0x2705
+            | 0x270A..=0x270B
+            | 0x2728
+            | 0x274C
+            | 0x274E
+            | 0x2753..=0x2755
+            | 0x2757
+            | 0x2795..=0x2797
+            | 0x27B0
+            | 0x27BF
+            | 0x2B1B..=0x2B1C
+            | 0x2B50
+            | 0x2B55
+    )
+}
+
 /// The longest emoji at the start of `text`, with its length in bytes, a trailing variation selector included.
+/// Follows module 7584 (`E` / `A` / `findInlineEmojisFromSurrogates`): a trailing `\uFE0E` selects text
+/// presentation, and a BMP character outside `E` only parses as an emoji with `\uFE0F` or a joiner/modifier.
 pub fn emoji_prefix(text: &str) -> Option<usize> {
     let first = text.chars().next()?;
     if first.is_ascii() && !matches!(first, '#' | '*' | '0'..='9') {
@@ -141,7 +191,11 @@ pub fn emoji_prefix(text: &str) -> Option<usize> {
             best = Some(end);
         }
     }
-    best.filter(|_| !first.is_ascii())
+    best.filter(|&end| {
+        !first.is_ascii()
+            && !text[end..].starts_with('\u{fe0e}')
+            && text[..end].chars().any(triggers_emoji_presentation)
+    })
 }
 
 #[cfg(test)]
@@ -341,6 +395,35 @@ mod tests {
     fn emoji_prefix_takes_a_whole_joined_sequence() {
         let clouds = "\u{1f636}\u{200d}\u{1f32b}\u{fe0f}";
         assert_eq!(emoji_prefix(&format!("{clouds} hi")), Some(clouds.len()));
+    }
+
+    #[test]
+    fn text_presentation_bmp_characters_stay_text_without_vs16() {
+        // Module 7584 `E` / `A`: arrows and other text-default BMP symbols only become emoji with `\uFE0F`,
+        // and `\uFE0E` forces text presentation even for emoji-default characters.
+        assert_eq!(emoji_prefix("\u{2197}"), None);
+        assert_eq!(emoji_prefix("\u{2197}\u{fe0e}"), None);
+        assert_eq!(emoji_prefix("\u{2197}\u{fe0f}"), Some(6));
+        assert_eq!(emoji_prefix("\u{2764}"), None);
+        assert_eq!(emoji_prefix("\u{2764}\u{fe0e}"), None);
+        assert_eq!(emoji_prefix("\u{2764}\u{fe0f}"), Some(6));
+        assert_eq!(emoji_prefix("\u{2b50}"), Some(3));
+        assert_eq!(emoji_prefix("\u{2b50}\u{fe0e}"), None);
+        assert_eq!(emoji_prefix("\u{1f600}\u{fe0e}"), None);
+        // Every non-ASCII, non-text-only emoji surrogate in module 13474 still matches its full length.
+        for emoji in super::emoji_data::EMOJIS {
+            if super::TEXT_ONLY_EMOJI.contains(&emoji.surrogates)
+                || emoji.surrogates.starts_with(|c: char| c.is_ascii())
+            {
+                continue;
+            }
+            assert_eq!(
+                emoji_prefix(emoji.surrogates),
+                Some(emoji.surrogates.len()),
+                "{}",
+                emoji.names[0]
+            );
+        }
     }
 
     #[test]

@@ -237,11 +237,10 @@ impl Root {
                 self.open_quick_switcher(window, cx);
             }
             Action::OpenChannelTab => {
-                if self.channel_tabs.enabled
-                    && let Some(cid) = self.channel
-                {
-                    self.channel_tabs.open_channel(self.guild, cid);
-                    cx.notify();
+                if self.native_tabs_enabled() {
+                    if !held {
+                        self.new_desktop_tab(Default::default(), false, cx);
+                    }
                 } else {
                     self.open_quick_switcher(window, cx);
                 }
@@ -302,26 +301,20 @@ impl Root {
             Action::CallStart => self.call_start_shortcut(hit.bind, cx),
             Action::CallAccept => self.call_accept_shortcut(cx),
             Action::CloseChannelTab => {
-                if let Some(active_id) = self.channel_tabs.active_tab_id {
-                    self.channel_tabs.close_tab(active_id);
-                    if let Some(next_id) = self.channel_tabs.active_tab_id
-                        && let Some(tab) = self.channel_tabs.set_active(next_id).cloned()
-                    {
-                        self.guild = tab.guild_id;
-                        self.channel = Some(tab.channel_id);
-                    }
-                    cx.notify();
-                    return true;
+                if !self.native_tabs_enabled() {
+                    return false;
                 }
-                return false;
+                if !held {
+                    self.close_desktop_tab(None, crate::ui::desktop_tabs::Close::One, cx);
+                }
             }
             Action::ToggleChannelTabPin => {
-                if let Some(active_id) = self.channel_tabs.active_tab_id {
-                    self.channel_tabs.toggle_pin(active_id);
-                    cx.notify();
-                    return true;
+                if !self.native_tabs_enabled() {
+                    return false;
                 }
-                return false;
+                if !held {
+                    self.pin_desktop_tab(None, cx);
+                }
             }
             Action::VibeWithWumpus | Action::OpenAppDirectory => return false,
             Action::RecordVoiceMessage => {
@@ -335,7 +328,7 @@ impl Root {
         true
     }
 
-    fn guild_ids(&self) -> Vec<Id> {
+    pub(in crate::ui) fn guild_ids(&self) -> Vec<Id> {
         let mut ids = Vec::new();
         for id in self.stores.folders.flattened() {
             if self.stores.guild(id).is_some() && !ids.contains(&id) {
@@ -545,13 +538,12 @@ impl Root {
     }
 
     fn home_stops(&self) -> Vec<HomeStop> {
+        let links = self.home_links();
         build_home_stops(
-            self.stores.message_requests_entry_visible(),
-            !super::super::plugin_hooks::declutter::hides_home_link("shop"),
-            self.family_center_row_shown()
-                && !super::super::plugin_hooks::declutter::hides_home_link("family-center"),
-            !super::super::plugin_hooks::declutter::hides_home_link("quests")
-                && !super::super::plugin_hooks::questify::hides_home_quests_tab(),
+            links.requests,
+            links.shop,
+            links.family_center,
+            links.quests,
             &self.sidebar_dm_ids(),
         )
     }
@@ -1125,6 +1117,9 @@ mod switch_focus_tests {
         let (root, cx) = cx.add_window_view(|_, cx| Root::new(requests, updates, cx));
         root.update_in(cx, |root, window, cx| {
             root.watch_server_shortcuts(window, cx);
+            // Each window owns its starting draft state. Other fixtures can
+            // write the same mock channel IDs to the in-process test store.
+            root.stores.drafts = dc_state::draft::DraftStore::initialize(None, None);
             root.stores.dispatch(
                 "READY",
                 &json!({
@@ -1159,6 +1154,94 @@ mod switch_focus_tests {
             let root = root.read(cx);
             (root.guild, root.composer_disabled())
         })
+    }
+
+    #[test]
+    fn a_background_tab_keeps_the_draft_and_does_not_read_incoming_messages() {
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(|| {
+                let mut context = gpui::TestAppContext::single();
+                let (root, cx) = root(&mut context);
+                root.update_in(cx, |root, window, cx| {
+                    root.ready = true;
+                    root.notification_focused = true;
+                    let input = root.composer.read(cx).focus_handle(cx);
+                    window.focus(&input, cx);
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                cx.simulate_input("first draft");
+                cx.run_until_parked();
+                let incoming = 1400000000000000000u64;
+                root.update(cx, |root, cx| {
+                    assert!(root.background_tab(Some(OTHER), Some(OTHER + 1), cx));
+                    root.update(
+                        crate::net::Update::Dispatch {
+                            name: "MESSAGE_CREATE".into(),
+                            data: json!({
+                                "id": incoming.to_string(), "guild_id":"300", "channel_id":"301",
+                                "author":{"id":"2","username":"other"}, "content":"hello",
+                                "timestamp":"2026-11-01T12:00:00Z", "type":0
+                            }),
+                        },
+                        cx,
+                    );
+                });
+                cx.run_until_parked();
+                assert_eq!(open(&root, cx).0, Some(WRITABLE));
+                root.update_in(cx, |root, window, cx| {
+                    assert_eq!(root.channel_tabs.tabs.len(), 2);
+                    assert_eq!(root.composer.read(cx).text(), "first draft");
+                    assert!(root.composer.read(cx).focus_handle(cx).is_focused(window));
+                    assert!(root.stores.read_states.acked(OTHER + 1, 0) < incoming);
+                });
+                for _ in 0..3 {
+                    root.update(cx, |root, cx| {
+                        root.set_desktop_tabs_enabled(false, cx);
+                        assert!(!root.native_tabs_enabled());
+                        assert!(!root.background_tab(Some(OTHER), Some(OTHER + 1), cx));
+                    });
+                    cx.run_until_parked();
+                    root.update(cx, |root, cx| root.set_desktop_tabs_enabled(true, cx));
+                    cx.run_until_parked();
+                    root.update_in(cx, |root, window, cx| {
+                        assert_eq!(root.channel_tabs.tabs.len(), 2);
+                        assert!(root.native_tabs_enabled());
+                        assert_eq!(root.composer.read(cx).text(), "first draft");
+                        assert!(root.composer.read(cx).focus_handle(cx).is_focused(window));
+                        assert!(root.stores.read_states.acked(OTHER + 1, 0) < incoming);
+                    });
+                }
+                press(&root, cx, "ctrl-tab");
+                assert_eq!(open(&root, cx).0, Some(OTHER));
+                cx.simulate_input("second draft");
+                cx.run_until_parked();
+                press(&root, cx, "ctrl-shift-tab");
+                root.update(cx, |root, cx| {
+                    assert_eq!(root.composer.read(cx).text(), "first draft")
+                });
+                press(&root, cx, "ctrl-shift-2");
+                assert_eq!(open(&root, cx).0, Some(OTHER));
+                root.update(cx, |root, cx| {
+                    assert_eq!(root.composer.read(cx).text(), "second draft")
+                });
+                press(&root, cx, "ctrl-shift-p");
+                press(&root, cx, "ctrl-3");
+                assert_eq!(open(&root, cx), (Some(READ_ONLY), true));
+                root.update(cx, |root, _| assert_eq!(root.channel_tabs.tabs.len(), 3));
+                press(&root, cx, "ctrl-w");
+                assert_eq!(open(&root, cx).0, Some(OTHER));
+                press(&root, cx, "ctrl-t");
+                assert_eq!(open(&root, cx).0, None);
+                press(&root, cx, "ctrl-w");
+                root.update(cx, |root, cx| {
+                    assert_eq!(root.composer.read(cx).text(), "second draft")
+                });
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     /// Ctrl+Tab, Ctrl+Shift+Tab and Ctrl+digit pressed one after another: a switch into a channel the account may

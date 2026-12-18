@@ -16,6 +16,9 @@ use tokio::time::Instant;
 
 /// Largest datagram accepted or produced.
 pub(crate) const MAX_PACKET: usize = 4096;
+/// The longest Opus payload taken from a peer. One frame is at most 1275 bytes, but a packet adds one to three bytes
+/// in front of it and may hold several frames; what fits a network packet is the real limit.
+pub(crate) const MAX_OPUS_PACKET: usize = 1500;
 /// Opus payload type, as advertised in SELECT_PROTOCOL's `codecs`.
 pub(crate) const OPUS_PAYLOAD_TYPE: u8 = 120;
 /// H.264 and its RTX stream. The official client lists `[AV1], [H265], H264, VP8` and gives entry `i` payload type

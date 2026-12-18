@@ -1,4 +1,5 @@
 /target/
+/dist/
 /design/
 /vendor/
 /app/assets/gravecord.exe

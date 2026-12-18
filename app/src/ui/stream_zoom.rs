@@ -14,13 +14,13 @@
 //! rules. Not built: the 40ms gathering of wheel events (a wheel event zooms at once) and the freeze of the ease
 //! while the tile is resized.
 
+use super::Root;
 use super::motion::{self, Ease, css};
 use super::tooltip::{Active, Body, Side, Tip};
-use super::{Root, icon};
 use dc_tokens::Theme;
 use gpui::{
     AnyElement, Bounds, BoxShadow, Context, MouseButton, Pixels, RenderImage, Rgba, SharedString,
-    Window, canvas, div, hsla, img, point, prelude::*, px, rgba, size,
+    Window, canvas, div, hsla, img, point, prelude::*, px, rgba, size, svg,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -632,7 +632,13 @@ impl Root {
             .flex()
             .items_center()
             .justify_center()
-            .child(icon(glyph, 16., "--white"));
+            .child(
+                svg()
+                    .path(format!("icons/{glyph}.svg"))
+                    .size(px(16.))
+                    .flex_none()
+                    .text_color(mid("--control-overlay-secondary-text-default")),
+            );
         if disabled {
             // `:disabled`: half opacity and no pointer events, so no hover and no tooltip.
             return div()

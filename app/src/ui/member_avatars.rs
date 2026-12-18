@@ -1460,6 +1460,92 @@ impl Root {
         )
     }
 
+    pub(super) fn panel_tile_decoration_overlay(
+        &self,
+        decoration: &AvatarDecoration,
+        hovered: bool,
+        tile_key: String,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let g = Size::PanelTile.geometry();
+        let scale = self.ui_scale.get();
+        let cdn_side = super::cdn::side_for(g.art, scale);
+        let static_deco = self.decoration_static_image(decoration, cdn_side, cx);
+        let visible = super::motion::window_visible() && !super::voice_video::is_fake_unfocused();
+        let want_anim = should_animate_decoration(
+            super::motion::window_active(),
+            visible,
+            hovered,
+            super::motion::reduced(),
+            true,
+            super::plugin_hooks::always_animate(super::plugin_hooks::AnimatePart::Icons),
+        );
+        let anim_deco = if want_anim {
+            self.decoration_animated_image(decoration, cdn_side, true, cx)
+        } else {
+            None
+        };
+        let pixels = (g.art * scale).ceil() as u32;
+        let anim_ready = anim_deco.as_ref().is_some_and(|img| {
+            self.gif_tiles
+                .borrow()
+                .has_frame_for(&tile_key, img, (pixels, pixels), true)
+        });
+        let anim_layer = if want_anim && let Some(anim_img) = anim_deco {
+            Some(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .opacity(if anim_ready { 1. } else { 0.004 })
+                    .child(self.media_tile_weak(
+                        &tile_key,
+                        anim_img,
+                        gif_tiles::TileLook {
+                            pixels: (pixels, pixels),
+                            radius: 0.,
+                            cover: true,
+                            post: None,
+                            wanted: true,
+                        },
+                    )),
+            )
+        } else {
+            None
+        };
+        let static_layer = (!anim_ready).then_some(static_deco).flatten().map(|image| {
+            gpui::img(image)
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .object_fit(gpui::ObjectFit::Contain)
+        });
+        if static_layer.is_none() && anim_layer.is_none() {
+            return None;
+        }
+        Some(
+            div()
+                .absolute()
+                .left(px(-g.inset))
+                .top(px(-g.inset))
+                .size(px(g.art))
+                .children(static_layer)
+                .children(anim_layer)
+                .into_any_element(),
+        )
+    }
+
+    pub(super) fn decorated_avatar_with_veil(
+        &self,
+        user: &User,
+        opts: AvatarOptions<'_>,
+        hover_group: &'static str,
+        _forced: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        self.decorated_avatar_gated(user, opts, Some(hover_group), None, cx)
+    }
+
     pub(super) fn decorated_avatar_custom(
         &self,
         user: &User,

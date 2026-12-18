@@ -190,6 +190,7 @@ impl Root {
                     0
                 },
                 pid: Some(found.pid),
+                pid_path: found.pid_path.clone(),
                 is_launcher: found.is_launcher,
                 elevated: found.elevated,
                 ..Game::default()
@@ -213,6 +214,7 @@ impl Root {
                 name: Some(found.name.clone()),
                 exe_path: found.exe_path.clone(),
                 pid: Some(found.pid),
+                pid_path: found.pid_path.clone(),
                 is_launcher: found.is_launcher,
                 elevated: found.elevated,
                 ..Game::default()
@@ -293,14 +295,14 @@ impl Root {
                 })
             };
             let visible = self.detect.store.visible_game().cloned();
-            let game = visible.as_ref().and_then(resolve).or_else(|| {
-                self.detect
-                    .store
-                    .visible_running_games()
-                    .into_iter()
-                    .filter(|game| !game.is_launcher)
-                    .find_map(resolve)
-            });
+            let game = self
+                .detect
+                .store
+                .visible_running_games()
+                .into_iter()
+                .filter(|game| !game.is_launcher)
+                .find_map(resolve)
+                .or_else(|| visible.as_ref().and_then(resolve));
             if game.is_some() {
                 self.detect.pending_window_pid = None;
             } else if let Some(pid) = visible
@@ -338,6 +340,7 @@ impl Root {
                                     };
                                     this.detect.pending_window_pid = None;
                                     this.clips_game_changed(Some(resolved), cx);
+                                    this.stream_follow_running_games(cx);
                                     cx.notify();
                                     return true;
                                 }
@@ -358,6 +361,7 @@ impl Root {
             }
             self.clips_game_changed(game, cx);
         }
+        self.stream_follow_running_games(cx);
         self.refresh_own_presence();
         cx.notify();
     }
@@ -1168,7 +1172,7 @@ impl Root {
                 let mut input = Editor::new(style, cx);
                 input.set_keeps_text(true);
                 input.set_max_utf16(NAME_LIMIT);
-                input.set_single_line(true);
+                input.set_scrolling_single_line();
                 input.set_text(name);
                 input
             });
@@ -1220,7 +1224,7 @@ impl Root {
             }))
             .flex()
             .items_center()
-            .child(div().flex_1().min_w(px(0.)).child(editor))
+            .child(div().flex_1().min_w(px(0.)).overflow_hidden().child(editor))
             .into_any_element()
     }
 

@@ -111,6 +111,7 @@ impl Root {
             .child(
                 div()
                     .id(id)
+                    .occlude()
                     .size(px(48.))
                     .flex_none()
                     .flex()
@@ -142,6 +143,7 @@ impl Root {
             .when_some(keybind, |this, keybind| {
                 this.child(
                     div()
+                        .occlude()
                         .mt(px(4.))
                         .px(px(4.))
                         .py(px(2.))
@@ -179,6 +181,8 @@ impl Root {
         };
         div()
             .id(id)
+            .debug_selector(move || id.to_owned())
+            .occlude()
             .flex_none()
             .h(px(32.))
             .min_w(px(60.))
@@ -355,6 +359,7 @@ impl Root {
         // Module 968898: each button carries its label as a tooltip (`c.m`), drawn in the overlay window.
         let button = div()
             .id(gpui::SharedString::from(id.clone()))
+            .occlude()
             .size(px(24.))
             .flex_none()
             .flex()
@@ -449,6 +454,8 @@ impl Root {
             .px(px(8.))
             .child(
                 div()
+                    .debug_selector(|| format!("overlay-title-{}", widget.kind))
+                    .occlude()
                     .h(px(22.))
                     .px(px(8.))
                     .py(px(2.))
@@ -572,9 +579,10 @@ impl Root {
                 "overlay-widget-{}",
                 widget.id
             )))
+            .debug_selector(|| format!("overlay-widget-{}", widget.kind))
             .group(group.clone())
             .absolute()
-            .when(dragging.is_some(), |this| this.occlude())
+            .when(unlocked, |this| this.occlude())
             .min_w(px(widget.min_size.0))
             .min_h(px(widget.min_size.1))
             .when_some(fixed_w, |this, width| {
@@ -643,6 +651,7 @@ impl Root {
             .id(gpui::SharedString::from(format!(
                 "overlay-resize-{id}-{operation:?}"
             )))
+            .occlude()
             .absolute()
             .when_some(handle.width, |this, width| this.w(px(width)))
             .when_some(handle.height, |this, height| this.h(px(height)))
@@ -906,6 +915,7 @@ impl Root {
         div()
             .id(group.clone())
             .group(group.clone())
+            .occlude()
             .relative()
             .when(!toast.pill, |this| this.w_full())
             // `nowPlayingNotificationAnimationWrapper_LCQ2_0`: `--background-base-lowest`, fully rounded, at 90%.
@@ -931,9 +941,10 @@ impl Root {
             })
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when_some(toast.click, |this, action| {
-                this.on_click(
-                    cx.listener(move |this, _, _, cx| this.overlay_toast_action(id, action, cx)),
-                )
+                this.on_click(cx.listener(move |this, _, _, cx| {
+                    this.overlay_toast_action(id, action, cx);
+                    cx.stop_propagation();
+                }))
             })
             .child(
                 div()
@@ -1193,9 +1204,9 @@ impl Root {
             .current_user
             .as_ref()
             .and_then(|me| self.stores.presence.get(me.id, None))
-            .map(|presence| presence.activities.clone())
+            .map(|presence| presence.activities.as_slice())
             .unwrap_or_default();
-        let joinable = dc_overlay::nudge::joinable_activity(&own, Some(gaming_id)).cloned();
+        let joinable = dc_overlay::nudge::joinable_activity(own, Some(gaming_id)).cloned();
         let rows: Vec<AnyElement> = friends
             .into_iter()
             .enumerate()
@@ -1555,6 +1566,7 @@ impl Root {
                     // The stacked ones show only their card.
                     this.child(
                         div()
+                            .occlude()
                             .absolute()
                             .top_0()
                             .left_0()

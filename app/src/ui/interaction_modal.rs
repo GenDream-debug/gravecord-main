@@ -234,8 +234,11 @@ fn field_editor(
     // module 103557 (`.textArea_uI0xjn`), the SMALL one a text input, whose line is centred in its box.
     style.line_height = FIELD_LINE_HEIGHT;
     let mut editor = Editor::new(style, cx);
-    editor.set_single_line(!input.paragraph);
-    editor.set_enter_inserts_newline(input.paragraph);
+    if input.paragraph {
+        editor.set_enter_inserts_newline(true);
+    } else {
+        editor.set_scrolling_single_line();
+    }
     // Enter submits the form, not the field: what was typed stays in the field and is read from it by the submit.
     editor.set_keeps_text(true);
     editor.set_reports_all_edits(true);
@@ -809,7 +812,16 @@ impl Root {
                                 .border_color(color("--input-border-active")),
                         )
                     })
-                    .child(editor.clone())
+                    .child(if paragraph {
+                        editor.clone().into_any_element()
+                    } else {
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .overflow_hidden()
+                            .child(editor.clone())
+                            .into_any_element()
+                    })
                     .into_any_element()
             }
             Input::Choose {

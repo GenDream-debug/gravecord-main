@@ -29,20 +29,74 @@ pub(crate) enum Panel {
     ChatHeader,
     /// `.chatContent_z_gUBg`: the messages and the composer.
     ChatContent,
+    /// `.messagesWrapper_8AE1Qq`: the message list when the input is a separate panel.
+    Messages,
     /// `.container_86es0b`: the member list.
     Members,
+    /// `.channelTextArea_z_gUBg`: the message composer.
+    Composer,
+    /// `.scroller_5dqHTG`: the server list inner scroller.
+    GuildScroller,
+    /// `.svg_hqZPsU > mask`: the server icon rounded mask.
+    GuildIconMask,
+    /// `.wrapper_XpIUHy` / `.avatar_2i8Bfm` / `.replyAvatar_2i8Bfm`: user avatar boxes.
+    Avatar,
+    /// `.svg_XpIUHy > rect` / `circle` / `g`: Discord's native round status indicator inside the avatar SVG.
+    AvatarStatusHide,
+    /// The two colored message markers in stylesheet 524434.
+    MentionEdge,
+    ReplyEdge,
+    ChannelHover,
+    MemberHover,
+    DirectHover,
+    SettingsHover,
+    UnreadDot,
+    UnreadDotHover,
+    ThreadDot,
+    ThreadDotHover,
+    PluginSwitchOff,
+    PluginSwitchOn,
+    PluginThumbOff,
+    PluginThumbOn,
+    Embed,
+    Menu,
+    Tooltip,
+    Picker,
+    Autocomplete,
+    Inbox,
+    Toolbar,
+    Suggestions,
 }
 
 pub(crate) fn panel_of_class(class: &str) -> Option<Panel> {
     Some(match class {
         "sidebar_pog62O" => Panel::Sidebar,
+        "container_J1Adu_:hover" => Panel::MemberHover,
+        "channel_zln_tS:hover" => Panel::DirectHover,
+        "unread_TNyK-N" => Panel::UnreadDot,
+        "vc-switch-container" => Panel::PluginSwitchOff,
+        "vc-switch-container.vc-switch-checked" => Panel::PluginSwitchOn,
+        "embedFull_XyW1ZT" => Panel::Embed,
+        "menu_M3qk4j" => Panel::Menu,
+        "tooltip_3_v8qp" => Panel::Tooltip,
+        "contentWrapper_58b0l2" => Panel::Picker,
+        "autocomplete_rg6La1" => Panel::Autocomplete,
+        "messagesPopoutWrap_6bgemo" => Panel::Inbox,
+        "popover_DpHsW6.popover_DpHsW6" => Panel::Toolbar,
+        "container_cbVzxY" => Panel::Suggestions,
         "guilds_pog62O" => Panel::Guilds,
         "sidebarList_pog62O" => Panel::SidebarList,
         "panels_pog62O" => Panel::Panels,
         "page_pog62O" => Panel::Page,
         "subtitleContainer_z_gUBg" => Panel::ChatHeader,
         "chatContent_z_gUBg" => Panel::ChatContent,
-        "container_86es0b" => Panel::Members,
+        "messagesWrapper_8AE1Qq" => Panel::Messages,
+        "container_86es0b" | "membersWrap_86es0b" => Panel::Members,
+        "channelTextArea_z_gUBg" => Panel::Composer,
+        "scroller_5dqHTG" => Panel::GuildScroller,
+        "wrapper_XpIUHy" | "avatar_2i8Bfm" | "replyAvatar_2i8Bfm" => Panel::Avatar,
+        "mentioned_SY_P2T:before" | "mentioned_SY_P2T::before" => Panel::MentionEdge,
+        "replying_SY_P2T:before" | "replying_SY_P2T::before" => Panel::ReplyEdge,
         _ => return None,
     })
 }
@@ -57,13 +111,189 @@ pub(crate) const PANEL_PROPS: &[&str] = &[
     "margin-inline-start",
     "margin-inline-end",
     "padding",
+    "padding-top",
     "padding-right",
     "padding-bottom",
+    "padding-left",
     "border",
     "border-width",
     "border-color",
     "border-radius",
     "background-color",
+    "fill",
+    "background",
+    "display",
+    "mask",
+    "-webkit-mask",
+];
+
+/// Overridden corner radii from CSS `--radius-*` tokens, universal `border-radius`,
+/// and avatar/server-icon mask rules. `None` keeps Discord's default corner radius.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ThemeRadii {
+    pub xs: Option<f32>,
+    pub sm: Option<f32>,
+    pub md: Option<f32>,
+    pub lg: Option<f32>,
+    pub xl: Option<f32>,
+    pub xxl: Option<f32>,
+    pub round: Option<f32>,
+    /// Explicit corner radius for user avatars (e.g. `0.0` when `.avatar_*` / `.wrapper_*` is unrounded).
+    pub avatar: Option<f32>,
+    /// Explicit corner radius for server rail icons (e.g. `0.0` when `.svg_hqZPsU > mask { display: none }`).
+    pub rail_icon: Option<f32>,
+    /// Whether avatar status indicators should render as small squares instead of round masks.
+    pub square_status: bool,
+}
+
+impl ThemeRadii {
+    pub fn is_active(self) -> bool {
+        self.xs.is_some()
+            || self.sm.is_some()
+            || self.md.is_some()
+            || self.lg.is_some()
+            || self.xl.is_some()
+            || self.xxl.is_some()
+            || self.round.is_some()
+            || self.avatar.is_some()
+            || self.rail_icon.is_some()
+            || self.square_status
+    }
+
+    pub fn xs_or(self, default: f32) -> f32 {
+        self.xs.unwrap_or(default)
+    }
+
+    pub fn sm_or(self, default: f32) -> f32 {
+        self.sm.unwrap_or(default)
+    }
+
+    pub fn md_or(self, default: f32) -> f32 {
+        self.md.unwrap_or(default)
+    }
+
+    pub fn lg_or(self, default: f32) -> f32 {
+        self.lg.unwrap_or(default)
+    }
+
+    pub fn round_or(self, default: f32) -> f32 {
+        self.round.unwrap_or(default)
+    }
+
+    pub fn avatar_or(self, default: f32) -> f32 {
+        self.avatar.unwrap_or(default)
+    }
+
+    pub fn rail_icon_or(self, default: f32) -> f32 {
+        self.rail_icon.or(self.md).unwrap_or(default)
+    }
+}
+
+/// Which main-window panel carries a CSS `::before`/`::after` border label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PanelLabelSlot {
+    Guilds,
+    SidebarList,
+    Panels,
+    ChatHeader,
+    Messages,
+    Composer,
+    Members,
+}
+
+impl PanelLabelSlot {
+    pub(crate) fn from_panel(panel: Panel) -> Option<Self> {
+        Some(match panel {
+            Panel::Guilds => Self::Guilds,
+            Panel::SidebarList => Self::SidebarList,
+            Panel::Panels => Self::Panels,
+            Panel::ChatHeader => Self::ChatHeader,
+            Panel::Messages | Panel::ChatContent => Self::Messages,
+            Panel::Composer => Self::Composer,
+            Panel::Members => Self::Members,
+            _ => return None,
+        })
+    }
+}
+
+/// A small text label drawn on a panel's border from CSS `::before` / `::after { content: "..." }`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PanelLabel {
+    pub text: String,
+    pub color: Option<u32>,
+    pub hover_color: Option<u32>,
+    pub background: Option<u32>,
+    pub font_size: f32,
+    pub font_weight: Option<u16>,
+    pub top: f32,
+    pub left: Option<f32>,
+    pub right: Option<f32>,
+    pub padding_x: f32,
+}
+
+/// Border labels extracted for the main window's panels.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PanelLabels {
+    pub guilds: Option<PanelLabel>,
+    pub sidebar_list: Option<PanelLabel>,
+    pub panels: Option<PanelLabel>,
+    pub chat_header: Option<PanelLabel>,
+    pub messages: Option<PanelLabel>,
+    pub composer: Option<PanelLabel>,
+    pub members: Option<PanelLabel>,
+}
+
+impl PanelLabels {
+    pub fn is_empty(&self) -> bool {
+        self.guilds.is_none()
+            && self.sidebar_list.is_none()
+            && self.panels.is_none()
+            && self.chat_header.is_none()
+            && self.messages.is_none()
+            && self.composer.is_none()
+            && self.members.is_none()
+    }
+
+    pub fn get(&self, slot: PanelLabelSlot) -> Option<&PanelLabel> {
+        match slot {
+            PanelLabelSlot::Guilds => self.guilds.as_ref(),
+            PanelLabelSlot::SidebarList => self.sidebar_list.as_ref(),
+            PanelLabelSlot::Panels => self.panels.as_ref(),
+            PanelLabelSlot::ChatHeader => self.chat_header.as_ref(),
+            PanelLabelSlot::Messages => self.messages.as_ref(),
+            PanelLabelSlot::Composer => self.composer.as_ref(),
+            PanelLabelSlot::Members => self.members.as_ref(),
+        }
+    }
+
+    pub(crate) fn set(&mut self, slot: PanelLabelSlot, label: PanelLabel) {
+        match slot {
+            PanelLabelSlot::Guilds => self.guilds = Some(label),
+            PanelLabelSlot::SidebarList => self.sidebar_list = Some(label),
+            PanelLabelSlot::Panels => self.panels = Some(label),
+            PanelLabelSlot::ChatHeader => self.chat_header = Some(label),
+            PanelLabelSlot::Messages => self.messages = Some(label),
+            PanelLabelSlot::Composer => self.composer = Some(label),
+            PanelLabelSlot::Members => self.members = Some(label),
+        }
+    }
+}
+
+/// Properties read from panel `::before`/`::after` rules for border labels.
+pub(crate) const LABEL_PROPS: &[&str] = &[
+    "content",
+    "color",
+    "background-color",
+    "background",
+    "font-size",
+    "font-weight",
+    "top",
+    "left",
+    "right",
+    "padding",
+    "padding-left",
+    "padding-right",
+    "display",
 ];
 
 /// Splits a box shorthand (`margin`, `padding`) into its four longhands; longhands pass through, the logical
@@ -95,6 +325,196 @@ pub(crate) fn expand_box_shorthand(name: &str, value: &str) -> Vec<(String, Stri
     }
 }
 
+/// CSS transitions used by a floating theme. Keep the timing independent
+/// of the renderer so theme parsing can also be tested without a window.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ThemeTransition {
+    pub ms: f32,
+    pub curve: [f32; 4],
+}
+
+impl ThemeTransition {
+    fn parse(input: &str) -> Option<Self> {
+        let mut words = input.split_ascii_whitespace();
+        let time = words.next()?;
+        let ms = if let Some(ms) = time.strip_suffix("ms") {
+            ms.parse::<f32>().ok()?
+        } else {
+            time.strip_suffix('s')?.parse::<f32>().ok()? * 1000.
+        };
+        if !ms.is_finite() || ms < 0. {
+            return None;
+        }
+        let curve = match words.next().unwrap_or("ease") {
+            "ease" => [0.25, 0.1, 0.25, 1.],
+            "linear" => [0., 0., 1., 1.],
+            "ease-in" => [0.42, 0., 1., 1.],
+            "ease-out" => [0., 0., 0.58, 1.],
+            "ease-in-out" => [0.42, 0., 0.58, 1.],
+            _ => return None,
+        };
+        words.next().is_none().then_some(Self { ms, curve })
+    }
+}
+
+/// Margins are the absolute CSS targets. The app subtracts each row's
+/// existing margin so the right edge and its buttons stay put.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ThemeHover {
+    pub transition: ThemeTransition,
+    pub channel: Option<f32>,
+    pub member: Option<f32>,
+    pub dm: Option<f32>,
+    pub setting: Option<f32>,
+    pub unread: Option<[f32; 2]>,
+    pub thread_unread: Option<[f32; 2]>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PluginSwitch {
+    pub track: [u32; 2],
+    pub thumb: [u32; 2],
+}
+
+/// Backdrop effects only apply to popovers matched by the enabled rules.
+/// An opaque theme color still paints normally, without a blur pass.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PopupSurfaces {
+    pub blur_px: f32,
+    pub menu: Option<u32>,
+    pub tooltip: Option<u32>,
+    pub picker: Option<u32>,
+    pub autocomplete: Option<u32>,
+    pub inbox: Option<u32>,
+    pub toolbar: Option<u32>,
+    pub suggestions: Option<u32>,
+}
+
+/// Overrides for native controls in floating-panel themes. A missing variable
+/// leaves the corresponding control in its standard layout.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ThemeShell {
+    /// Move the trailing window buttons into a chat header where it fits.
+    pub chat_header_bar: bool,
+    pub top_gap: Option<f32>,
+    pub title_position: TitlePosition,
+    pub subtle_title: bool,
+    /// Only floating panels that explicitly specify a width restyle the
+    /// unread divider, mention bars and jump highlights.
+    pub divider_thickness: Option<f32>,
+    pub mention_edge: Option<u32>,
+    pub reply_edge: Option<u32>,
+    pub control_size: Option<f32>,
+    pub control_colors: [Option<u32>; 3],
+    pub home_icon: HomeIcon,
+    pub home_size: Option<f32>,
+    pub home_color: Option<u32>,
+    pub home_selected: Option<u32>,
+    pub input_height: Option<f32>,
+    pub separate_input: bool,
+    pub border_hover: Option<u32>,
+    pub border_transition: ThemeTransition,
+    pub list_hover: Option<ThemeHover>,
+    pub plugin_switch: Option<PluginSwitch>,
+    pub popups: Option<PopupSurfaces>,
+    pub embed_radius: Option<f32>,
+    /// Server list column width (`--custom-guild-list-width`), when explicitly set by the theme.
+    pub rail_width: Option<f32>,
+    /// Server list inner scroller top/bottom padding (`.scroller_5dqHTG`).
+    pub rail_padding_top: Option<f32>,
+    pub rail_padding_bottom: Option<f32>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TitlePosition {
+    #[default]
+    Center,
+    Left,
+    Hidden,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HomeIcon {
+    #[default]
+    Standard,
+    Hidden,
+    /// Keep the standard icon until the theme image can replace it.
+    ImageOnly,
+    Moon,
+}
+
+impl ThemeShell {
+    pub(crate) fn from_vars(vars: &HashMap<String, String>) -> Self {
+        let get = |key: &str| vars.get(key).map_or("", |s| s.trim());
+        let length =
+            |key: &str, min: f32, max: f32| eval_length(get(key)).map(|n| n.clamp(min, max));
+        let moon = get("--dms-icon-svg-url")
+            .strip_prefix("url(")
+            .and_then(|url| url.strip_suffix(')'))
+            .map(|url| url.trim().trim_matches(['\'', '"']))
+            .is_some_and(|url| url.rsplit('/').next() == Some("Font_Awesome_5_solid_moon.svg"));
+        // No CSS file can make the rail fetch an arbitrary external SVG. The
+        // default crescent has a bundled icon. Unknown masks retain Home.
+        let home_icon = match get("--custom-dms-icon") {
+            "custom" if moon => HomeIcon::Moon,
+            "hide" if get("--custom-dms-background") == "image" => HomeIcon::ImageOnly,
+            "hide" => HomeIcon::Hidden,
+            _ => HomeIcon::Standard,
+        };
+        let tint_home = home_icon == HomeIcon::Moon || get("--custom-dms-icon") == "off";
+        let home_size = get("--dms-icon-svg-size")
+            .strip_suffix('%')
+            .and_then(|s| s.trim().parse::<f32>().ok())
+            .filter(|size| size.is_finite())
+            .map(|size| (26. * size / 100.).clamp(8., 36.))
+            .or_else(|| length("--dms-icon-svg-size", 8., 36.));
+        let controls = get("--custom-window-controls") == "on";
+        Self {
+            chat_header_bar: get("--top-bar-button-position") == "titlebar",
+            top_gap: length("--top-bar-height", 8., 48.),
+            title_position: match get("--top-bar-title-position") {
+                "left" => TitlePosition::Left,
+                "hide" => TitlePosition::Hidden,
+                _ => TitlePosition::Center,
+            },
+            subtle_title: get("--subtle-top-bar-title") == "on",
+            divider_thickness: length("--divider-thickness", 1., 8.),
+            mention_edge: None,
+            reply_edge: None,
+            control_size: controls
+                .then(|| length("--window-control-size", 10., 20.).unwrap_or(14.)),
+            control_colors: ["--idle", "--online", "--dnd"].map(|key| parse_color(get(key))),
+            home_icon,
+            home_size,
+            home_color: tint_home
+                .then(|| parse_color(get("--dms-icon-color-before")))
+                .flatten(),
+            home_selected: tint_home
+                .then(|| parse_color(get("--dms-icon-color-after")))
+                .flatten(),
+            input_height: length("--chatbar-height", 36., 80.),
+            separate_input: get("--custom-chatbar") == "separated",
+            border_hover: parse_color(get("--border-hover")),
+            border_transition: ThemeTransition::parse(get("--border-hover-transition"))
+                .unwrap_or_default(),
+            list_hover: (get("--animations") != "off").then_some(ThemeHover {
+                transition: ThemeTransition::parse(get("--list-item-transition"))
+                    .unwrap_or_default(),
+                ..ThemeHover::default()
+            }),
+            plugin_switch: None,
+            popups: (get("--panel-blur") == "on").then(|| PopupSurfaces {
+                blur_px: length("--blur-amount", 0., 64.).unwrap_or(0.),
+                ..PopupSurfaces::default()
+            }),
+            embed_radius: None,
+            rail_width: length("--custom-guild-list-width", 48., 96.),
+            rail_padding_top: None,
+            rail_padding_bottom: None,
+        }
+    }
+}
+
 /// Floating-panel geometry for the main window, present when a theme puts space between the panels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ThemeLayout {
@@ -111,6 +531,7 @@ pub struct ThemeLayout {
     /// The server list runs the full height and the user panel sits under the channel list only (Midnight's
     /// `--small-user-panel: on`, which drops the server list's bottom margin to 0).
     pub rail_full_height: bool,
+    pub shell: ThemeShell,
 }
 
 /// One length (`12px`, `0`, `calc(0 + 12px)`), already free of `var()`. Percentages and unknown units are `None`.
@@ -126,7 +547,11 @@ pub(crate) fn eval_length(value: &str) -> Option<f32> {
 }
 
 /// Reads the layout out of each panel's cascaded, `var()`-expanded properties.
-pub(crate) fn derive_layout(props: &HashMap<(Panel, String), String>) -> Option<ThemeLayout> {
+pub(crate) fn derive_layout(
+    props: &HashMap<(Panel, String), String>,
+    shell: ThemeShell,
+    universal_radius_important: Option<f32>,
+) -> Option<ThemeLayout> {
     let get = |panel: Panel, prop: &str| props.get(&(panel, prop.to_owned())).map(String::as_str);
     let len = |panel: Panel, prop: &str| get(panel, prop).and_then(eval_length);
 
@@ -140,25 +565,32 @@ pub(crate) fn derive_layout(props: &HashMap<(Panel, String), String>) -> Option<
     .flatten()
     .find(|g| *g > 0.)?;
 
-    const BORDERED: [Panel; 4] = [
-        Panel::ChatContent,
+    // In separated mode the outer chat box deliberately resets its border
+    // and radius to zero. The message list now carries the panel style.
+    let bordered = [
+        if shell.separate_input {
+            Panel::Messages
+        } else {
+            Panel::ChatContent
+        },
         Panel::SidebarList,
         Panel::Guilds,
         Panel::Members,
     ];
-    let radius = BORDERED
-        .iter()
-        .find_map(|p| {
-            get(*p, "border-radius")
-                .and_then(|v| split_top_level(v.trim(), ' ').first().copied())
-                .and_then(eval_length)
+    let radius = universal_radius_important
+        .or_else(|| {
+            bordered.iter().find_map(|p| {
+                get(*p, "border-radius")
+                    .and_then(|v| split_top_level(v.trim(), ' ').first().copied())
+                    .and_then(eval_length)
+            })
         })
         .unwrap_or(0.)
         .max(0.);
 
     let mut border_width = None;
     let mut border_color = None;
-    for panel in BORDERED {
+    for panel in bordered {
         if let Some(border) = get(panel, "border") {
             let (w, c) = parse_border_shorthand(border);
             border_width = border_width.or(w);
@@ -171,10 +603,49 @@ pub(crate) fn derive_layout(props: &HashMap<(Panel, String), String>) -> Option<
         }
     }
 
-    let background = BORDERED
+    let background = bordered
         .iter()
         .find_map(|p| get(*p, "background-color").and_then(parse_color));
 
+    // Use only the matched, active selectors. A custom variable with no
+    // corresponding rule must not make a row start moving.
+    let margin = |panel| len(panel, "margin-left").map(|n| n.clamp(-24., 32.));
+    let list_hover = shell.list_hover.map(|timing| ThemeHover {
+        channel: margin(Panel::ChannelHover),
+        dm: margin(Panel::DirectHover),
+        member: margin(Panel::MemberHover),
+        setting: margin(Panel::SettingsHover),
+        unread: margin(Panel::UnreadDot)
+            .zip(margin(Panel::UnreadDotHover))
+            .map(|(a, b)| [a, b]),
+        thread_unread: margin(Panel::ThreadDot)
+            .zip(margin(Panel::ThreadDotHover))
+            .map(|(a, b)| [a, b]),
+        ..timing
+    });
+    let plugin_switch = (|| {
+        Some(PluginSwitch {
+            track: [
+                parse_color(get(Panel::PluginSwitchOff, "background-color")?)?,
+                parse_color(get(Panel::PluginSwitchOn, "background-color")?)?,
+            ],
+            thumb: [
+                parse_color(get(Panel::PluginThumbOff, "fill")?)?,
+                parse_color(get(Panel::PluginThumbOn, "fill")?)?,
+            ],
+        })
+    })();
+    let surface = |panel| get(panel, "background-color").and_then(parse_color);
+    let popups = shell.popups.map(|timing| PopupSurfaces {
+        menu: surface(Panel::Menu),
+        tooltip: surface(Panel::Tooltip),
+        picker: surface(Panel::Picker),
+        autocomplete: surface(Panel::Autocomplete),
+        inbox: surface(Panel::Inbox),
+        toolbar: surface(Panel::Toolbar),
+        suggestions: surface(Panel::Suggestions),
+        ..timing
+    });
     Some(ThemeLayout {
         gap,
         radius,
@@ -182,7 +653,144 @@ pub(crate) fn derive_layout(props: &HashMap<(Panel, String), String>) -> Option<
         border_color,
         background,
         rail_full_height: len(Panel::Guilds, "margin-bottom") == Some(0.),
+        shell: ThemeShell {
+            list_hover,
+            plugin_switch,
+            popups,
+            embed_radius: universal_radius_important
+                .or_else(|| len(Panel::Embed, "border-radius"))
+                .map(|n| n.clamp(0., 32.)),
+            mention_edge: get(Panel::MentionEdge, "background-color").and_then(parse_color),
+            reply_edge: get(Panel::ReplyEdge, "background-color").and_then(parse_color),
+            rail_padding_top: len(Panel::GuildScroller, "padding-top").map(|n| n.clamp(0., 32.)),
+            rail_padding_bottom: len(Panel::GuildScroller, "padding-bottom")
+                .map(|n| n.clamp(0., 32.)),
+            ..shell
+        },
     })
+}
+
+/// Derives corner-radius overrides from `--radius-*` variables, universal `border-radius`,
+/// and panel mask/border-radius rules.
+pub(crate) fn derive_radii(
+    vars: &HashMap<String, String>,
+    props: &HashMap<(Panel, String), String>,
+    universal_radius: Option<(f32, bool, bool)>,
+) -> ThemeRadii {
+    let var_len = |key: &str| {
+        vars.get(key)
+            .and_then(|v| eval_length(v))
+            .map(|n| n.clamp(0., 9999.))
+    };
+    let prop_val =
+        |panel: Panel, prop: &str| props.get(&(panel, prop.to_owned())).map(|s| s.trim());
+    let prop_len = |panel: Panel, prop: &str| {
+        prop_val(panel, prop)
+            .and_then(|v| split_top_level(v, ' ').first().copied())
+            .and_then(eval_length)
+            .map(|n| n.clamp(0., 9999.))
+    };
+
+    let (univ_val, univ_important, univ_excludes_avatars) = match universal_radius {
+        Some((v, imp, excl)) => (Some(v.clamp(0., 9999.)), imp, excl),
+        None => (None, false, false),
+    };
+    let pick = |token: &str| {
+        let from_var = var_len(token);
+        if univ_important {
+            univ_val.or(from_var)
+        } else {
+            from_var.or(univ_val)
+        }
+    };
+
+    let xs = pick("--radius-xs");
+    let sm = pick("--radius-sm");
+    let md = pick("--radius-md");
+    let lg = pick("--radius-lg");
+    let xl = pick("--radius-xl");
+    let xxl = pick("--radius-xxl");
+    let round = pick("--radius-round");
+
+    let avatar_mask_none = prop_val(Panel::Avatar, "mask")
+        .or_else(|| prop_val(Panel::Avatar, "-webkit-mask"))
+        .is_some_and(|v| v.eq_ignore_ascii_case("none"));
+    let avatar_radius_prop = prop_len(Panel::Avatar, "border-radius");
+    let avatar = avatar_radius_prop
+        .or_else(|| avatar_mask_none.then_some(0.))
+        .or_else(|| (!univ_excludes_avatars).then_some(round).flatten());
+
+    let rail_mask_hidden =
+        prop_val(Panel::GuildIconMask, "display").is_some_and(|v| v.eq_ignore_ascii_case("none"));
+    let rail_icon = rail_mask_hidden.then_some(0.).or(md);
+
+    let status_hidden = prop_val(Panel::AvatarStatusHide, "display")
+        .is_some_and(|v| v.eq_ignore_ascii_case("none"));
+    let square_status = status_hidden || avatar.is_some_and(|r| r <= 0.5);
+
+    ThemeRadii {
+        xs,
+        sm,
+        md,
+        lg,
+        xl,
+        xxl,
+        round,
+        avatar,
+        rail_icon,
+        square_status,
+    }
+}
+
+/// Parses a CSS `content` value into plain text; `none` / `normal` / `url(...)` / empty yields `None`.
+pub(crate) fn parse_css_content(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("none")
+        || trimmed.eq_ignore_ascii_case("normal")
+        || trimmed.to_ascii_lowercase().starts_with("url(")
+    {
+        return None;
+    }
+    let quote = trimmed.chars().next()?;
+    if quote != '\'' && quote != '"' {
+        return None;
+    }
+    let mut out = String::new();
+    let mut chars = trimmed[1..].chars();
+    while let Some(ch) = chars.next() {
+        if ch == quote {
+            let trimmed_out = out.trim();
+            return (!trimmed_out.is_empty()).then(|| trimmed_out.to_owned());
+        }
+        if ch == '\\' {
+            if let Some(esc) = chars.next() {
+                out.push(esc);
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    None
+}
+
+/// Parses CSS `font-weight` (`100`..`900`, `normal`, `bold`, `lighter`).
+pub(crate) fn parse_font_weight(raw: &str) -> Option<u16> {
+    let first = raw.split_whitespace().next()?;
+    if first.eq_ignore_ascii_case("normal") {
+        Some(400)
+    } else if first.eq_ignore_ascii_case("bold") {
+        Some(700)
+    } else if first.eq_ignore_ascii_case("lighter") {
+        Some(300)
+    } else if let Ok(w) = first.parse::<f32>()
+        && w.is_finite()
+        && (100. ..=900.).contains(&w)
+    {
+        Some((w.round() as u16).clamp(100, 900))
+    } else {
+        None
+    }
 }
 
 /// `border: <width> <style> <color>` in any order: `none` as a style means no border.
@@ -240,9 +848,102 @@ pub(crate) fn discord_length_default(name: &str) -> Option<&'static str> {
     })
 }
 
+/// HorizontalServerList lays out the same server tiles on a horizontal axis.
+/// This is independent of the floating panel styles (e.g. Midnight).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HorizontalServerList {
+    pub bottom: bool,
+    pub reversed: bool,
+    pub alignment: RailAlignment,
+    pub padding: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RailAlignment {
+    Start,
+    Center,
+    End,
+}
+
+impl HorizontalServerList {
+    /// Only parsed imports and cascaded settings count. The upstream file
+    /// ships the bottom add-on as a commented-out example.
+    pub fn resolve<'a>(
+        vars: &HashMap<String, String>,
+        sources: impl IntoIterator<Item = &'a str>,
+    ) -> Option<Self> {
+        let mut enabled = vars.contains_key("--HSL-server-direction")
+            || vars.contains_key("--HSL-server-alignment");
+        let mut bottom = false;
+        for url in sources {
+            let path = url.trim().split(['?', '#']).next().unwrap_or_default();
+            match path.strip_prefix("https://discordstyles.github.io/HorizontalServerList/") {
+                Some("HorizontalServerList.css" | "HorizontalServerList.theme.css") => {
+                    enabled = true
+                }
+                Some("bottomhsl.css") => bottom = true,
+                _ => {}
+            }
+        }
+        if !enabled {
+            return None;
+        }
+        let get = |key: &str| vars.get(key).map_or("", |v| v.trim());
+        Some(Self {
+            bottom,
+            reversed: get("--HSL-server-direction") == "column-reverse",
+            alignment: match get("--HSL-server-alignment") {
+                "center" => RailAlignment::Center,
+                "flex-end" => RailAlignment::End,
+                _ => RailAlignment::Start,
+            },
+            padding: eval_length(get("--HSL-top-padding"))
+                .unwrap_or(8.)
+                .clamp(0., 64.),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn horizontal_server_list_uses_imports_and_the_cascade_without_creating_panels() {
+        let parse = |css: &[&str]| {
+            let resolved = crate::compile_stylesheets(css, dc_tokens::Theme::Darker);
+            assert!(resolved.layout.is_none());
+            super::HorizontalServerList::resolve(
+                &resolved.vars,
+                resolved.diagnostics.import_urls.iter().map(String::as_str),
+            )
+        };
+        let normal = r#"@import url('https://discordstyles.github.io/HorizontalServerList/HorizontalServerList.css?v=3');
+            /* @import url("https://discordstyles.github.io/HorizontalServerList/bottomhsl.css"); */
+            :root { --HSL-server-direction:column; --HSL-server-alignment:flex-start; }"#;
+        let default = parse(&[normal]).unwrap();
+        assert!(!default.bottom && !default.reversed);
+        assert_eq!(default.alignment, super::RailAlignment::Start);
+        assert_eq!(default.padding, 8.);
+        let overrides = r#"@import url('https://discordstyles.github.io/HorizontalServerList/bottomhsl.css');
+            :root { --HSL-server-direction:column-reverse; --HSL-server-alignment:center; --HSL-top-padding:14px; }"#;
+        let changed = parse(&[normal, overrides]).unwrap();
+        assert!(changed.bottom && changed.reversed);
+        assert_eq!(changed.alignment, super::RailAlignment::Center);
+        assert_eq!(changed.padding, 14.);
+        assert!(parse(&["/* --HSL-server-direction: column; */ :root {--gap:0px;}"]).is_none());
+        assert!(
+            parse(&[
+                "@import url('https://example.org/HorizontalServerList/HorizontalServerList.css');"
+            ])
+            .is_none()
+        );
+        assert!(parse(&["@import url('https://discordstyles.github.io/HorizontalServerList/HorizontalServerList.css');"]).is_some());
+        let end =
+            parse(&[":root { --HSL-server-alignment:flex-end; --HSL-top-padding:-4px; }"]).unwrap();
+        assert_eq!(end.alignment, super::RailAlignment::End);
+        assert_eq!(end.padding, 0.);
+    }
 
     fn props(entries: &[(Panel, &str, &str)]) -> HashMap<(Panel, String), String> {
         entries
@@ -328,29 +1029,67 @@ mod tests {
 
     #[test]
     fn no_gap_means_no_layout() {
-        assert_eq!(derive_layout(&HashMap::new()), None);
         assert_eq!(
-            derive_layout(&props(&[
-                (Panel::Guilds, "margin-right", "0"),
-                (Panel::ChatContent, "border-radius", "8px"),
-            ])),
+            derive_layout(&HashMap::new(), ThemeShell::default(), None),
             None
         );
         assert_eq!(
-            derive_layout(&props(&[(Panel::Guilds, "margin-right", "10%")])),
+            derive_layout(
+                &props(&[
+                    (Panel::Guilds, "margin-right", "0"),
+                    (Panel::ChatContent, "border-radius", "8px"),
+                ]),
+                ThemeShell::default(),
+                None
+            ),
+            None
+        );
+        assert_eq!(
+            derive_layout(
+                &props(&[(Panel::Guilds, "margin-right", "10%")]),
+                ThemeShell::default(),
+                None
+            ),
             None
         );
     }
 
     #[test]
+    fn theme_timing_supports_seconds_milliseconds_and_standard_easing() {
+        let normal = ThemeTransition::parse("0.2s ease").unwrap();
+        assert_eq!(normal.ms, 200.);
+        assert_eq!(normal, ThemeTransition::parse("200ms").unwrap());
+        assert_eq!(
+            ThemeTransition::parse("100ms ease-in-out").unwrap().curve,
+            [0.42, 0., 0.58, 1.]
+        );
+        assert_eq!(ThemeTransition::parse("0s linear").unwrap().ms, 0.);
+        for invalid in [
+            "",
+            "-1s",
+            "infs",
+            "NaNs",
+            "10px",
+            "100ms custom",
+            "2s ease extra",
+        ] {
+            assert!(ThemeTransition::parse(invalid).is_none(), "{invalid}");
+        }
+    }
+
+    #[test]
     fn floating_panels_are_read_from_panel_rules() {
-        let layout = derive_layout(&props(&[
-            (Panel::Guilds, "margin-right", "8px"),
-            (Panel::Guilds, "margin-bottom", "0"),
-            (Panel::ChatContent, "border-radius", "10px 10px 0 0"),
-            (Panel::SidebarList, "border", "1px solid #ffffff"),
-            (Panel::Members, "background-color", "#000000"),
-        ]))
+        let layout = derive_layout(
+            &props(&[
+                (Panel::Guilds, "margin-right", "8px"),
+                (Panel::Guilds, "margin-bottom", "0"),
+                (Panel::ChatContent, "border-radius", "10px 10px 0 0"),
+                (Panel::SidebarList, "border", "1px solid #ffffff"),
+                (Panel::Members, "background-color", "#000000"),
+            ]),
+            ThemeShell::default(),
+            None,
+        )
         .expect("a gap makes a layout");
         assert_eq!(
             layout,
@@ -361,13 +1100,18 @@ mod tests {
                 border_color: Some(0xffffffff),
                 background: Some(0x000000ff),
                 rail_full_height: true,
+                shell: ThemeShell::default(),
             }
         );
 
-        let none = derive_layout(&props(&[
-            (Panel::Page, "padding-right", "6px"),
-            (Panel::ChatContent, "border", "none"),
-        ]))
+        let none = derive_layout(
+            &props(&[
+                (Panel::Page, "padding-right", "6px"),
+                (Panel::ChatContent, "border", "none"),
+            ]),
+            ThemeShell::default(),
+            None,
+        )
         .expect("a gap makes a layout");
         assert_eq!(none.gap, 6.);
         assert_eq!(none.border_width, 0.);

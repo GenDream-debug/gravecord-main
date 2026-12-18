@@ -1041,6 +1041,7 @@ impl Root {
                                             .children(picture.map(|picture| {
                                                 img(picture)
                                                     .size_full()
+                                                    .rounded(px(if selected { 8. } else { 12. }))
                                                     .object_fit(gpui::ObjectFit::Cover)
                                             })),
                                     )

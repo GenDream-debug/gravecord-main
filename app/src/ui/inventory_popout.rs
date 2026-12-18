@@ -1339,7 +1339,7 @@ impl Root {
                 div()
                     .parity_with_border("inventory-popout-input", 1.)
                     .id("inventory-popout-input")
-                    .h(px(38.))
+                    .min_h(px(38.))
                     .border_1()
                     .rounded(px(8.))
                     .border_color(color(if focused {
@@ -1351,6 +1351,7 @@ impl Root {
                     .bg(color("--input-background-default"))
                     .pl(px(15.))
                     .pr(px(12.))
+                    .py(px(7.))
                     .flex()
                     .items_center()
                     .child(div().flex_1().min_w(px(0.)).child(input.clone()))

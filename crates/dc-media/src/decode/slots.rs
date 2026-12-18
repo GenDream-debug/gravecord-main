@@ -68,7 +68,10 @@ fn rank_cmp(a: &SlotEntry, b: &SlotEntry) -> Ordering {
 /// Computes `(rank_among_want_hw, active_hw_count)` for `stream_id` within `entries`.
 fn rank_in(entries: &[SlotEntry], stream_id: u64) -> (Option<usize>, usize) {
     let active_hw = entries.iter().filter(|e| e.holds_hw).count();
-    let Some(target) = entries.iter().find(|e| e.stream_id == stream_id && e.want_hw) else {
+    let Some(target) = entries
+        .iter()
+        .find(|e| e.stream_id == stream_id && e.want_hw)
+    else {
         return (None, active_hw);
     };
     let higher = entries
@@ -301,7 +304,10 @@ mod tests {
     #[test]
     fn parse_slot_cap_handles_defaults_zero_invalid_and_clamp() {
         assert_eq!(parse_slot_cap(None), DEFAULT_HW_DECODE_SLOTS);
-        assert_eq!(parse_slot_cap(Some(OsStr::new(""))), DEFAULT_HW_DECODE_SLOTS);
+        assert_eq!(
+            parse_slot_cap(Some(OsStr::new(""))),
+            DEFAULT_HW_DECODE_SLOTS
+        );
         assert_eq!(
             parse_slot_cap(Some(OsStr::new("nope"))),
             DEFAULT_HW_DECODE_SLOTS

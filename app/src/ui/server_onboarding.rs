@@ -2284,6 +2284,11 @@ impl Root {
             editor.set_text(text);
             editor.set_reports_all_edits(true);
             editor.set_enter_inserts_newline(multiline);
+            if multiline {
+                editor.set_max_height(px(3. * 21.));
+            } else {
+                editor.set_scrolling_single_line();
+            }
             editor
         });
         let events = cx.subscribe(&editor, move |this, editor, event: &EditorEvent, cx| {
@@ -5688,7 +5693,13 @@ impl Root {
             .bg(color("--input-background-default"))
             .flex()
             .items_center()
-            .child(div().flex_1().min_w(px(0.)).child(editor.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .child(editor.clone()),
+            )
     }
 }
 
@@ -6039,7 +6050,7 @@ impl Root {
                                     .flex_none()
                                     .rounded_full()
                                     .overflow_hidden()
-                                    .child(img(picture).size(px(48.)))
+                                    .child(img(picture).size(px(48.)).rounded_full())
                             } else {
                                 div()
                                     .size(px(48.))
@@ -6326,7 +6337,7 @@ impl Root {
                                     .flex_none()
                                     .rounded(px(4.))
                                     .overflow_hidden()
-                                    .child(img(picture).size(px(32.)))
+                                    .child(img(picture).size(px(32.)).rounded(px(4.)))
                             }))
                             .child(
                                 div()
@@ -6503,7 +6514,10 @@ impl Root {
                     .overflow_hidden()
                     .bg(color("--background-mod-strong"))
                     .cursor_pointer()
-                    .children(picture.map(|picture| img(picture).w(px(364.)).h(px(180.))))
+                    .children(
+                        picture
+                            .map(|picture| img(picture).w(px(364.)).h(px(180.)).rounded(px(12.))),
+                    )
                     .child(
                         div()
                             .absolute()
@@ -8192,7 +8206,10 @@ impl Root {
                             .items_center()
                             .justify_center()
                             .child(if let Some(picture) = picture {
-                                img(picture).size(px(70.)).into_any_element()
+                                img(picture)
+                                    .size(px(70.))
+                                    .rounded(px(3.))
+                                    .into_any_element()
                             } else {
                                 icon("ob_upload", 24., "--interactive-text-default")
                                     .into_any_element()

@@ -127,7 +127,16 @@ impl Root {
         let Some(channel) = self.channel else {
             return;
         };
-        self.notification_runtime.clear(channel);
+        if self
+            .keys
+            .pending_live_read
+            .is_some_and(|(_, open)| open == channel)
+            && !self.is_at_bottom()
+        {
+            return;
+        }
+        self.keys.pending_live_read = None;
+        self.clear_channel_notifications(channel);
         self.view_new_channel(channel);
         // `shouldAutomaticallyAck` (module 218461 `eM`): a forum post this account never opened is acked when shown,
         // read or not, so it stops counting as new.
@@ -142,28 +151,53 @@ impl Root {
             return;
         }
         let latest = self.ack_target_id(channel);
-        let joined = self
-            .current_guild()
-            .map_or(0, dc_state::Guild::joined_snowflake);
-        if self.stores.is_unread(channel)
-            && self.unread_from.is_none_or(|(open, _)| open != channel)
-        {
-            self.unread_from = Some((channel, self.stores.read_states.acked(channel, joined)));
-        }
+        self.remember_unread_start(channel);
         self.send_channel_ack(channel, latest);
     }
 
-    /// Acks a live message arriving in the already-focused, bottom-scrolled channel without creating a NEW divider.
-    pub(super) fn read_current_channel_live(&mut self) {
-        if !self.notification_focused {
-            return;
+    fn remember_unread_start(&mut self, channel: Id) {
+        if self.stores.is_unread(channel)
+            && self.unread_from.is_none_or(|(open, _)| open != channel)
+        {
+            let joined = self
+                .current_guild()
+                .map_or(0, dc_state::Guild::joined_snowflake);
+            self.unread_from = Some((channel, self.stores.read_states.acked(channel, joined)));
         }
+    }
+
+    /// A loaded last page can still be scrolled up. Keep its unread marker
+    /// until the message list actually reaches the bottom. Messages already
+    /// in view are read without adding a NEW divider.
+    pub(super) fn read_current_channel_live(&mut self) {
         let Some(channel) = self.channel else {
             return;
         };
-        self.notification_runtime.clear(channel);
+        if self.window_detached() {
+            return;
+        }
+        let at_bottom = self.is_at_bottom();
+        if !self.notification_focused || !at_bottom {
+            if self.has_unread_or_mentions(channel)
+                && let Some(user) = self.stores.current_user.as_ref()
+                && !self
+                    .stores
+                    .read_states
+                    .states
+                    .get(&channel)
+                    .is_some_and(|state| state.manual)
+            {
+                self.keys.pending_live_read = Some((user.id, channel));
+                if !at_bottom {
+                    self.remember_unread_start(channel);
+                }
+            }
+            return;
+        }
+        self.keys.pending_live_read = None;
+        self.clear_channel_notifications(channel);
         self.view_new_channel(channel);
-        if self.window_detached() || !self.has_unread_or_mentions(channel) {
+        if !self.has_unread_or_mentions(channel) {
             return;
         }
         let state = self.stores.read_states.states.get(&channel).copied();
@@ -182,6 +216,10 @@ impl Root {
             .get(&channel)
             .and_then(|list| list.iter().rev().find(|known| known.id < message))
             .map_or(message.saturating_sub(1), |known| known.id);
+        self.keys.pending_live_read = self
+            .keys
+            .pending_live_read
+            .filter(|(_, open)| *open != channel);
         self.stores.read_states.ack_local(channel, before, true);
         self.data_revision += 1;
         self.unread_from = Some((channel, before));
@@ -231,22 +269,28 @@ impl Root {
     /// from the right, 8px into the gap above the group, with the NEW pill at its end.
     pub(super) fn new_divider(&self) -> AnyElement {
         let red = color("--background-feedback-notification");
+        let width = super::theme_layout()
+            .and_then(|layout| layout.shell.divider_thickness)
+            .unwrap_or(1.);
+        // Keep the centre of the 13px NEW pill at the original row position.
+        let center = (width - 1.) * 0.5;
         div()
             .relative()
             .h(px(0.))
             .child(
                 div()
                     .absolute()
-                    .top(px(8.))
+                    .top(px(8. - center))
                     .left(px(16.))
                     .right(px(14.))
-                    .h(px(1.))
+                    .h(px(width))
+                    .when(width > 1., |line| line.rounded(px(width)))
                     .bg(red)
                     .child(
                         div()
                             .absolute()
                             .right(px(0.))
-                            .top(px(-6.))
+                            .top(px(-6. + center))
                             .h(px(13.))
                             .flex()
                             .child(
@@ -301,6 +345,9 @@ impl Root {
                 .overflow_hidden()
                 .child(
                     div()
+                        // Floats over the message list: stop clicks reaching messages while keeping wheel scroll.
+                        .debug_selector(|| "new-messages-bar".to_owned())
+                        .block_mouse_except_scroll()
                         .relative()
                         .top(px(frame.top_px))
                         .w_full()
@@ -341,10 +388,11 @@ impl Root {
                         .child(
                             div()
                                 .id("mark-as-read")
+                                .debug_selector(|| "mark-as-read".to_owned())
                                 .h(px(26.))
                                 .px(px(8.))
                                 .py(px(4.))
-                                .rounded(px(8.))
+                                .rounded(px(super::theme_radii().sm_or(8.)))
                                 .cursor_pointer()
                                 .hover(|style| {
                                     style.bg(color("--control-secondary-background-hover"))
@@ -478,7 +526,7 @@ impl Root {
                         .flex()
                         .items_center()
                         .gap(px(12.))
-                        .rounded(px(16.))
+                        .rounded(px(super::theme_radii().lg_or(16.)))
                         .border_1()
                         .border_color(color("--border-normal"))
                         .bg(color("--background-surface-highest"))
@@ -539,7 +587,7 @@ const ELEVATION_LOW_REACH: f32 = 2.;
 
 /// `.newMessagesBar_j9Vvzj { box-shadow: var(--elevation-low) }` (stylesheet 996969), computed in the capture
 /// channel/unread as `rgba(0,0,0,.2) 0 1px 0 0, rgba(0,0,0,.04) 0 1.5px 0 0, rgba(0,0,0,.04) 0 2px 0 0`.
-fn elevation_low() -> Vec<gpui::BoxShadow> {
+pub(super) fn elevation_low() -> Vec<gpui::BoxShadow> {
     [(0.2, 1.), (0.04, 1.5), (0.04, ELEVATION_LOW_REACH)]
         .into_iter()
         .map(|(alpha, y)| gpui::BoxShadow {
@@ -606,6 +654,10 @@ pub(super) fn bar_text(count: usize, estimated: bool, time: &str, date: Option<S
     };
     text.replace('\n', " ")
 }
+
+#[cfg(all(test, feature = "capture"))]
+#[path = "unread/window_tests.rs"]
+mod window_tests;
 
 #[cfg(test)]
 mod tests {

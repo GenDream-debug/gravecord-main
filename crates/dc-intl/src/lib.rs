@@ -101,7 +101,11 @@ impl ParsedCache {
         Some(ptr.map(|p| unsafe { &*p }))
     }
 
-    fn get_or_insert(&self, index: u32, parse: impl FnOnce() -> Option<Message>) -> Option<&Message> {
+    fn get_or_insert(
+        &self,
+        index: u32,
+        parse: impl FnOnce() -> Option<Message>,
+    ) -> Option<&Message> {
         if let Some(found) = self.peek(index) {
             return found;
         }
@@ -286,7 +290,8 @@ impl Catalog {
             .map_err(|error| format!("{locale}: {error}"))?;
         }
         // Stable: a key's values stay in the order they came.
-        entries.sort_by(|a, b| key_of(*a, &sources, &overflow).cmp(key_of(*b, &sources, &overflow)));
+        entries
+            .sort_by(|a, b| key_of(*a, &sources, &overflow).cmp(key_of(*b, &sources, &overflow)));
         let mut kept: Vec<Entry> = Vec::with_capacity(entries.len());
         let mut entries = entries.into_iter().peekable();
         while let Some(first) = entries.next() {
@@ -333,7 +338,10 @@ impl Catalog {
             .ok()?;
         let entry = self.entries[index];
         self.parsed.get_or_insert(index as u32, || {
-            Message::parse(raw_of(entry, &self.sources, &self.overflow), self.formatters)
+            Message::parse(
+                raw_of(entry, &self.sources, &self.overflow),
+                self.formatters,
+            )
         })
     }
 
@@ -342,10 +350,9 @@ impl Catalog {
     fn each_message(&self, mut each: impl FnMut(&str, &Message)) {
         for json in self.sources.iter().copied() {
             let _ = each_raw(json, &mut |key, raw| {
-                let Ok(index) = self
-                    .entries
-                    .binary_search_by(|entry| key_of(*entry, &self.sources, &self.overflow).cmp(&*key))
-                else {
+                let Ok(index) = self.entries.binary_search_by(|entry| {
+                    key_of(*entry, &self.sources, &self.overflow).cmp(&*key)
+                }) else {
                     return;
                 };
                 let entry_raw = raw_of(self.entries[index], &self.sources, &self.overflow);

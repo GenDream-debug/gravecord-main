@@ -580,7 +580,7 @@ impl Root {
                             div()
                                 .id(SharedString::from(format!("bie-open-{}", entry.id)))
                                 .size_full()
-                                .children(thumb.map(|im| img(im).size_full()))
+                                .children(thumb.map(|im| img(im).size_full().rounded(px(6.))))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.better_image_editor_pick_entry(
                                         purpose,

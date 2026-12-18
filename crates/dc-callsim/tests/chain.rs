@@ -362,9 +362,11 @@ fn a_stream_that_fresh_sockets_do_not_bring_back_ends_as_no_route() {
             .iter()
             .any(|line| line.contains("own stream Ended") && line.contains("no route"))
     };
-    wait("a's stream connection ends as no route", Duration::from_secs(30), || {
-        ended(&sim.peer_events("a"))
-    });
+    wait(
+        "a's stream connection ends as no route",
+        Duration::from_secs(30),
+        || ended(&sim.peer_events("a")),
+    );
     // Two fresh sockets first: one stall window, then two more before giving up.
     let took = deafened.elapsed();
     assert!(took >= Duration::from_secs(14), "{took:?}");
@@ -434,10 +436,12 @@ fn long_stream_soak() {
             .peer_summary("b", "a", "stream", Duration::from_secs(10))
             .unwrap();
         let report = sim.conn_report("a", true);
-        let heard: u64 = report
+        let heard: u64 = report.as_ref().map_or(0, |report| {
+            report.series.video_in.iter().rev().take(10).sum()
+        });
+        let feedback = report
             .as_ref()
-            .map_or(0, |report| report.series.video_in.iter().rev().take(10).sum());
-        let feedback = report.as_ref().map_or(0, |report| report.transport_feedback_to);
+            .map_or(0, |report| report.transport_feedback_to);
         println!(
             "[{:>5} s] watcher: {:>4} pictures, {:>5.1} fps, longest gap {:>5} ms | server heard {:>8} video bytes, sent {:>4} feedback reports",
             at.as_secs(),
@@ -455,7 +459,10 @@ fn long_stream_soak() {
     let log = sim.log().join("\n");
     assert!(log.contains("moved to a new address"), "{log}");
     // The one outage costs at most the stall window and the fresh socket's keyframe: two ten-second windows.
-    assert!(frozen_windows.len() <= 1, "frozen windows at {frozen_windows:?}");
+    assert!(
+        frozen_windows.len() <= 1,
+        "frozen windows at {frozen_windows:?}"
+    );
     let tail = sim
         .peer_summary("b", "a", "stream", Duration::from_secs(10))
         .unwrap();

@@ -68,7 +68,11 @@ pub(super) fn probe_hardware_encoder(codec: VideoCodec) -> bool {
         let found = unsafe { mft_enum_all(subtype) }
             .map(|list| !list.is_empty())
             .unwrap_or(false);
-        tracing::debug!(codec = codec.label(), found, "probed MF hardware video encoder");
+        tracing::debug!(
+            codec = codec.label(),
+            found,
+            "probed MF hardware video encoder"
+        );
         found
     })
 }
@@ -277,8 +281,8 @@ fn encoder_rank(
     name: Option<&str>,
     preferred_vendor: Option<u32>,
 ) -> u8 {
-    let vendor_match = preferred_vendor
-        .is_some_and(|want| vendor_attr.and_then(parse_vendor_id) == Some(want));
+    let vendor_match =
+        preferred_vendor.is_some_and(|want| vendor_attr.and_then(parse_vendor_id) == Some(want));
     let name_match = preferred_vendor
         .is_some_and(|want| name.is_some_and(|n| friendly_name_matches_vendor(n, want)));
     match (luid_match, vendor_match, name_match) {
@@ -469,7 +473,9 @@ impl Drop for OpenGuard<'_> {
         // SAFETY: tear down a partially initialized MFT before releasing `_activate` / `_runtime`.
         unsafe {
             if self.d3d11_bound {
-                let _ = self.transform.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, 0);
+                let _ = self
+                    .transform
+                    .ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, 0);
             }
             if let Ok(shutdown) = self.transform.cast::<IMFShutdown>() {
                 let _ = shutdown.Shutdown();
@@ -781,8 +787,7 @@ impl Encoder {
 
             // Re-apply and read back `ICodecAPI` rate-control properties AFTER media-type negotiation because hardware
             // MFTs (e.g. `nvEncMFTH264`) can reset or ignore pre-negotiation settings on both live and Clips sessions.
-            let (post_q, post_vbr) =
-                apply_codec_api(&codec, config, gop_override, clips_preset);
+            let (post_q, post_vbr) = apply_codec_api(&codec, config, gop_override, clips_preset);
             let rb = readback_codec_api(&codec);
             tracing::debug!(
                 codec = config.codec.label(),
@@ -1248,7 +1253,8 @@ impl Encoder {
                         SampleRead::Bytes(data) => {
                             let keyframe = is_keyframe_for_codec(self.video_codec, &data);
                             if keyframe && self.sequence_header.is_empty() {
-                                let extracted = extract_sequence_header_for_codec(self.video_codec, &data);
+                                let extracted =
+                                    extract_sequence_header_for_codec(self.video_codec, &data);
                                 if !extracted.is_empty() {
                                     self.sequence_header = extracted;
                                 }
@@ -1325,7 +1331,9 @@ unsafe fn mft_string_attr(activate: &IMFActivate, key: &GUID) -> Option<String> 
         }
         let mut wide = vec![0u16; len + 1];
         let mut written = 0u32;
-        activate.GetString(key, &mut wide, Some(&mut written)).ok()?;
+        activate
+            .GetString(key, &mut wide, Some(&mut written))
+            .ok()?;
         let end = (written as usize).min(wide.len());
         let text = String::from_utf16_lossy(&wide[..end])
             .trim_end_matches('\0')
@@ -1384,7 +1392,9 @@ impl Drop for Encoder {
             // SAFETY: detach `IMFDXGIDeviceManager` before shutting down the MFT so no device reference lingers past
             // `_activate` / `_runtime` teardown.
             unsafe {
-                let _ = self.transform.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, 0);
+                let _ = self
+                    .transform
+                    .ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, 0);
             }
         }
         if let Ok(shutdown) = self.transform.cast::<IMFShutdown>() {
@@ -1396,10 +1406,7 @@ impl Drop for Encoder {
     }
 }
 
-unsafe fn collect_activates(
-    entries: *mut Option<IMFActivate>,
-    count: u32,
-) -> Vec<IMFActivate> {
+unsafe fn collect_activates(entries: *mut Option<IMFActivate>, count: u32) -> Vec<IMFActivate> {
     if entries.is_null() {
         return Vec::new();
     }
@@ -1509,7 +1516,10 @@ unsafe fn rank_activates(
 
 /// Returns only candidates matching `preferred`'s adapter so a D3D11 device manager is never handed to a different
 /// GPU's MFT (which would load unrelated vendor DLLs or fail cross-adapter).
-unsafe fn d3d11_encoder_candidates(preferred: AdapterPreference, subtype: GUID) -> Vec<IMFActivate> {
+unsafe fn d3d11_encoder_candidates(
+    preferred: AdapterPreference,
+    subtype: GUID,
+) -> Vec<IMFActivate> {
     // SAFETY: metadata enumeration only; `ActivateObject` is never invoked here.
     unsafe {
         if let Some(luid) = preferred.luid {
@@ -1524,9 +1534,15 @@ unsafe fn d3d11_encoder_candidates(preferred: AdapterPreference, subtype: GUID) 
         if let Some(want_vendor) = preferred.vendor_id {
             let mut matched = Vec::new();
             for activate in all {
-                let vendor_attr = mft_string_attr(&activate, &MFT_ENUM_HARDWARE_VENDOR_ID_Attribute);
+                let vendor_attr =
+                    mft_string_attr(&activate, &MFT_ENUM_HARDWARE_VENDOR_ID_Attribute);
                 let name = friendly_name(&activate);
-                let rank = encoder_rank(false, vendor_attr.as_deref(), name.as_deref(), Some(want_vendor));
+                let rank = encoder_rank(
+                    false,
+                    vendor_attr.as_deref(),
+                    name.as_deref(),
+                    Some(want_vendor),
+                );
                 if rank < 4 {
                     matched.push((rank, activate));
                 }
@@ -1540,7 +1556,10 @@ unsafe fn d3d11_encoder_candidates(preferred: AdapterPreference, subtype: GUID) 
 
 /// Enumerates hardware encoder activation objects for `subtype` ordered by `preferred` adapter LUID and PCI vendor ID,
 /// keeping non-matching adapters as fallback without activating any MFT DLL up front.
-unsafe fn hardware_encoders(preferred: AdapterPreference, subtype: GUID) -> Result<Vec<IMFActivate>> {
+unsafe fn hardware_encoders(
+    preferred: AdapterPreference,
+    subtype: GUID,
+) -> Result<Vec<IMFActivate>> {
     struct Entry {
         activate: IMFActivate,
         luid_match: bool,
@@ -1555,7 +1574,8 @@ unsafe fn hardware_encoders(preferred: AdapterPreference, subtype: GUID) -> Resu
         if let Some(luid) = preferred.luid {
             for activate in mft_enum_for_luid(luid, subtype) {
                 let key = activate_key(&activate);
-                let vendor_attr = mft_string_attr(&activate, &MFT_ENUM_HARDWARE_VENDOR_ID_Attribute);
+                let vendor_attr =
+                    mft_string_attr(&activate, &MFT_ENUM_HARDWARE_VENDOR_ID_Attribute);
                 let name = key.2.clone();
                 seen.push(key);
                 combined.push(Entry {
@@ -1596,10 +1616,7 @@ unsafe fn hardware_encoders(preferred: AdapterPreference, subtype: GUID) -> Resu
         let order = rank_indices(&meta, preferred.vendor_id);
         let mut slots: Vec<Option<IMFActivate>> =
             combined.into_iter().map(|e| Some(e.activate)).collect();
-        Ok(order
-            .into_iter()
-            .filter_map(|i| slots[i].take())
-            .collect())
+        Ok(order.into_iter().filter_map(|i| slots[i].take()).collect())
     }
 }
 
@@ -1910,19 +1927,20 @@ mod tests {
         assert!(out.ends_with(&idr_only));
 
         // Frame already carrying SPS/PPS is untouched.
-        let untouched = prepend_sequence_header_if_needed(
-            VideoCodec::H264,
-            out.clone(),
-            true,
-            &header,
-            1024,
-        );
+        let untouched =
+            prepend_sequence_header_if_needed(VideoCodec::H264, out.clone(), true, &header, 1024);
         assert_eq!(untouched, out);
 
         // Delta frame or oversized payload stays untouched.
         let delta = vec![0, 0, 0, 1, 0x41, 0x9a];
         assert_eq!(
-            prepend_sequence_header_if_needed(VideoCodec::H264, delta.clone(), false, &header, 1024),
+            prepend_sequence_header_if_needed(
+                VideoCodec::H264,
+                delta.clone(),
+                false,
+                &header,
+                1024
+            ),
             delta
         );
         assert_eq!(
@@ -1974,7 +1992,10 @@ mod tests {
     fn parse_vendor_id_handles_mf_and_hex_formats() {
         assert_eq!(parse_vendor_id("VEN_10DE"), Some(PCI_VENDOR_NVIDIA));
         assert_eq!(parse_vendor_id("ven_1002&DEV_164E"), Some(PCI_VENDOR_AMD));
-        assert_eq!(parse_vendor_id("PCI\\VEN_8086&DEV_46A6"), Some(PCI_VENDOR_INTEL));
+        assert_eq!(
+            parse_vendor_id("PCI\\VEN_8086&DEV_46A6"),
+            Some(PCI_VENDOR_INTEL)
+        );
         assert_eq!(parse_vendor_id("0x10de"), Some(PCI_VENDOR_NVIDIA));
         assert_eq!(parse_vendor_id("1002"), Some(PCI_VENDOR_AMD));
         assert_eq!(parse_vendor_id(""), None);
@@ -1985,7 +2006,11 @@ mod tests {
     fn adapter_vendor_and_luid_ranking_orders_matching_encoder_first() {
         let candidates = [
             (false, Some("VEN_1002"), Some("AMDh264Encoder")),
-            (false, None, Some("Intel Quick Sync Video H.264 Encoder MFT")),
+            (
+                false,
+                None,
+                Some("Intel Quick Sync Video H.264 Encoder MFT"),
+            ),
             (false, Some("VEN_10DE"), Some("NVIDIA H.264 Encoder MFT")),
             (true, None, Some("NVIDIA H.264 Encoder MFT")),
             (true, None, Some("Generic Hardware H.264 MFT")),
@@ -1998,17 +2023,22 @@ mod tests {
         // Prefer AMD without LUID match: vendor attr (0) first, keeping fallbacks in original order.
         let no_luid = [
             (false, Some("VEN_10DE"), Some("NVIDIA H.264 Encoder MFT")),
-            (false, None, Some("Intel Quick Sync Video H.264 Encoder MFT")),
+            (
+                false,
+                None,
+                Some("Intel Quick Sync Video H.264 Encoder MFT"),
+            ),
             (false, Some("VEN_1002"), Some("AMDh264Encoder")),
         ];
-        assert_eq!(
-            rank_indices(&no_luid, Some(PCI_VENDOR_AMD)),
-            vec![2, 0, 1]
-        );
+        assert_eq!(rank_indices(&no_luid, Some(PCI_VENDOR_AMD)), vec![2, 0, 1]);
         // Friendly-name fallback when vendor attribute is missing.
         let by_name = [
             (false, None, Some("AMDh264Encoder")),
-            (false, None, Some("Intel Quick Sync Video H.264 Encoder MFT")),
+            (
+                false,
+                None,
+                Some("Intel Quick Sync Video H.264 Encoder MFT"),
+            ),
             (false, None, Some("NVIDIA H.264 Encoder MFT")),
         ];
         assert_eq!(
@@ -2105,10 +2135,8 @@ mod tests {
             kf.data.len()
         );
         // Optional `ffprobe` verification when installed on PATH (temp Annex-B stream removed immediately).
-        let probe_path = std::env::temp_dir().join(format!(
-            "dc-media-clips-probe-{}.h264",
-            std::process::id()
-        ));
+        let probe_path =
+            std::env::temp_dir().join(format!("dc-media-clips-probe-{}.h264", std::process::id()));
         let mut raw = Vec::new();
         for u in &units {
             raw.extend_from_slice(&u.data);
@@ -2139,10 +2167,25 @@ mod tests {
             "expected High (100) or Main (77) fallback, got {profile_idc}"
         );
         if let Some(sig) = signal {
-            assert_eq!(sig.matrix, Some(1), "expected BT.709 matrix (1), got {sig:?}");
-            assert_eq!(sig.primaries, Some(1), "expected BT.709 primaries (1), got {sig:?}");
-            assert_eq!(sig.transfer, Some(1), "expected BT.709 transfer (1), got {sig:?}");
-            assert!(!sig.full_range, "expected limited/studio range, got {sig:?}");
+            assert_eq!(
+                sig.matrix,
+                Some(1),
+                "expected BT.709 matrix (1), got {sig:?}"
+            );
+            assert_eq!(
+                sig.primaries,
+                Some(1),
+                "expected BT.709 primaries (1), got {sig:?}"
+            );
+            assert_eq!(
+                sig.transfer,
+                Some(1),
+                "expected BT.709 transfer (1), got {sig:?}"
+            );
+            assert!(
+                !sig.full_range,
+                "expected limited/studio range, got {sig:?}"
+            );
         }
     }
 }

@@ -229,14 +229,22 @@ mod tests {
     fn left_and_right_modifiers_match_strictly() {
         for (left, right) in MODIFIER_PAIRS {
             let mut left_only = Matcher::new(vec![[KEYBOARD_MODIFIER_KEY, left, 1]]);
-            assert_eq!(left_only.key(right, true), None, "{right} must not match {left}");
+            assert_eq!(
+                left_only.key(right, true),
+                None,
+                "{right} must not match {left}"
+            );
             assert!(!left_only.is_held());
             assert_eq!(left_only.key(right, false), None);
             assert_eq!(left_only.key(left, true), Some(true));
             assert_eq!(left_only.key(left, false), Some(false));
 
             let mut right_only = Matcher::new(vec![[KEYBOARD_MODIFIER_KEY, right, 1]]);
-            assert_eq!(right_only.key(left, true), None, "{left} must not match {right}");
+            assert_eq!(
+                right_only.key(left, true),
+                None,
+                "{left} must not match {right}"
+            );
             assert!(!right_only.is_held());
             assert_eq!(right_only.key(left, false), None);
             assert_eq!(right_only.key(right, true), Some(true));

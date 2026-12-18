@@ -916,7 +916,11 @@ mod tests {
         ];
         let ranked = rank_members("jacob", &refs, LIMIT);
         let order: Vec<usize> = ranked.iter().map(|ranked| ranked.index).collect();
-        assert_eq!(order, vec![2, 0], "the nickname prefix before the fuzzy username");
+        assert_eq!(
+            order,
+            vec![2, 0],
+            "the nickname prefix before the fuzzy username"
+        );
         assert_eq!(ranked[0].score, 10_000);
         assert_eq!(ranked[1].score, 1_000);
     }
@@ -925,14 +929,20 @@ mod tests {
     fn the_user_row_shows_the_friend_nickname_outside_a_server_and_the_username_beside_it() {
         let greg = user(1, "the_robloxian", Some("Greg Murfen"));
         // A DM or group DM: the friend nickname, with the username as the secondary text.
-        assert_eq!(user_row_name(&greg, None, Some("jacob p"), false), "jacob p");
+        assert_eq!(
+            user_row_name(&greg, None, Some("jacob p"), false),
+            "jacob p"
+        );
         assert_eq!(user_row_tag(&greg), "the_robloxian");
         // A server: the server nickname, else the global name; the friend nickname is not used there.
         assert_eq!(
             user_row_name(&greg, Some("Server Nick"), Some("jacob p"), true),
             "Server Nick"
         );
-        assert_eq!(user_row_name(&greg, None, Some("jacob p"), true), "Greg Murfen");
+        assert_eq!(
+            user_row_name(&greg, None, Some("jacob p"), true),
+            "Greg Murfen"
+        );
         // Without nicknames: the global name, else the username.
         assert_eq!(user_row_name(&greg, None, None, false), "Greg Murfen");
         let plain = user(2, "plain", Some(""));

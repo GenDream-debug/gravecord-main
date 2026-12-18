@@ -2111,6 +2111,7 @@ dependencies = [
  "gstreamer-video",
  "image",
  "libc",
+ "libopus_sys",
  "libpulse-sys",
  "openh264",
  "png 0.17.16",
@@ -3916,7 +3917,7 @@ dependencies = [
 
 [[package]]
 name = "gravecord"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

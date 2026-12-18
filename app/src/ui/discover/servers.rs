@@ -301,7 +301,7 @@ impl Root {
         self.open_discover(super::Place::Servers, cx);
     }
 
-    pub(super) fn servers_lurked(&mut self, id: &str, key: &str) {
+    pub(super) fn servers_lurked(&mut self, id: &str, key: &str, cx: &mut Context<Self>) {
         let Ok(id) = id.parse::<u64>() else { return };
         self.discover
             .servers
@@ -310,6 +310,9 @@ impl Root {
         let body = self.fetched.get(key).cloned().unwrap_or_default();
         self.fetched.remove(key);
         if body["ok"] == true {
+            if self.follow_application(&body["body"], Some(id), None, cx) {
+                return;
+            }
             self.discover.awaiting_guild = Some(id);
             self.stores.mark_guild_lurking(id);
             if !self.discover.servers.lurked.contains(&id) {
@@ -955,11 +958,12 @@ impl Root {
                             .w_full()
                             .h(px(146.))
                             .overflow_hidden()
-                            .children(
-                                banner.map(|image| {
-                                    img(image).size_full().object_fit(ObjectFit::Cover)
-                                }),
-                            )
+                            .children(banner.map(|image| {
+                                img(image)
+                                    .size_full()
+                                    .rounded_t(px(7.))
+                                    .object_fit(ObjectFit::Cover)
+                            }))
                             // `maximizeIcon_BTjcfU` (`eA` of module 300290): 8px in from the banner's top right, it
                             // opens the server's profile popout without joining.
                             .child(
@@ -1058,7 +1062,10 @@ impl Root {
                                     .overflow_hidden()
                                     .bg(color("--background-mod-subtle"))
                                     .children(avatar.map(|image| {
-                                        img(image).size_full().object_fit(ObjectFit::Cover)
+                                        img(image)
+                                            .size_full()
+                                            .rounded(px(14.))
+                                            .object_fit(ObjectFit::Cover)
                                     })),
                             ),
                     )

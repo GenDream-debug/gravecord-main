@@ -133,7 +133,8 @@ impl Root {
     /// The Games query field, made with the page.
     pub(super) fn new_games_query(cx: &mut Context<Self>) -> (Entity<Editor>, gpui::Subscription) {
         let field = cx.new(|cx| {
-            let mut editor = Editor::new(super::editor_style(), cx);
+            let mut editor = Editor::search(super::editor_style(), cx);
+            editor.set_keeps_text(true);
             editor.set_placeholder("Search for a game...".to_owned());
             editor
         });
@@ -327,6 +328,7 @@ impl Root {
                             img(cover)
                                 .w(px(133.))
                                 .h(px(177.))
+                                .rounded(px(4.))
                                 .object_fit(gpui::ObjectFit::Contain),
                         )
                     })
@@ -660,7 +662,7 @@ impl Root {
                 .border_color(color("--border-muted"))
                 .overflow_hidden()
                 .when_some(picture, |this, picture| {
-                    this.child(img(picture).size(px(24.)))
+                    this.child(img(picture).size(px(24.)).rounded(px(3.)))
                 })
         };
         let games_row = (!games.is_empty()).then(|| {

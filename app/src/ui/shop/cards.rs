@@ -633,7 +633,7 @@ impl Root {
     ) -> AnyElement {
         let scale = size / 242.;
         // `.density-*` heights of `nameplatePreview_PaSpLC`: compact 38, default 42, spacious (`density-cozy`) 48.
-        let plate_height = [38., 42., 48.][self.pref_index("appearance_ui_density", 1).min(2)];
+        let plate_height = self.ui_density().nameplate_preview_height();
         let width = (size - 16.).min(252.);
         let art = self.shop_animated_media(
             &format!("shop-plate-card-{id}"),

@@ -808,7 +808,12 @@ pub(super) fn stream_preview_popout(
                 .w_full()
                 .h(px(142.))
                 .bg(color("--background-base-lowest"))
-                .children(thumb.map(|im| img(im).size_full().object_fit(gpui::ObjectFit::Cover)))
+                .children(thumb.map(|im| {
+                    img(im)
+                        .size_full()
+                        .when(hide_tip, |el| el.rounded_b(px(11.)))
+                        .object_fit(gpui::ObjectFit::Cover)
+                }))
                 .child(
                     div()
                         .absolute()
@@ -1761,6 +1766,11 @@ impl Root {
                     .overflow_hidden()
                     .p(px(if large { 12. } else { 8. }))
                     .rounded(px(if large { 12. } else { 8. }))
+                    // `747400`: `.high-contrast-mode .card_Bu4Al8 { border: 1px solid var(--border-strong) }`.
+                    .when(super::settings::client_theme::high_contrast_enabled(), |card| {
+                        card.border_1()
+                            .border_color(palette.token("--border-strong"))
+                    })
                     .bg(card_background)
                     .when(!large && !bot, |card| {
                         card.cursor_pointer()
@@ -2025,6 +2035,7 @@ pub(crate) enum ActivityMenuAction {
     },
     InviteToListen {
         target_user: Id,
+        session_id: Option<String>,
         party_id: Option<String>,
     },
     Join {
@@ -2116,6 +2127,7 @@ pub(crate) fn build_activity_menu_items(ctx: &ActivityMenuCtx) -> Vec<ActivityMe
                 disabled: false,
                 action: ActivityMenuAction::InviteToListen {
                     target_user: ctx.target_user_id,
+                    session_id: field(act, "session_id").map(str::to_owned),
                     party_id,
                 },
             });
@@ -2323,7 +2335,7 @@ impl Root {
         cx.notify();
     }
 
-    /// Module `308368` / `468389`: sends a JOIN (`1`), LISTEN (`3`), or JOIN_REQUEST (`5` Ask to Join)
+    /// Module `308368` / `468389`: sends a JOIN (`1`) or JOIN_REQUEST (`5` Ask to Join)
     /// activity invite message to a DM or channel.
     pub(super) fn send_activity_invite(
         &mut self,

@@ -342,7 +342,11 @@ fn parse_color_config(
     if seq_profile == 2 && high_bitdepth {
         bits.flag()?; // twelve_bit
     }
-    let mono_chrome = if seq_profile == 1 { false } else { bits.flag()? };
+    let mono_chrome = if seq_profile == 1 {
+        false
+    } else {
+        bits.flag()?
+    };
     let color_description_present = bits.flag()?;
     let (primaries, transfer, matrix) = if color_description_present {
         (

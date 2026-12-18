@@ -47,6 +47,40 @@ const TOP_SOUNDS_KEY: &str = "TopSoundboardSoundStore";
 const TOP_SOUNDS_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const UPSELL_DISMISSED: &str = "soundboard.upsell_dismissed";
 const FAVORITES: &str = "soundboard.favorites";
+/// Independent TX vs local monitor volume gains for ExternalSoundboard (0.0..=1.0).
+pub(super) const EXTERNAL_VOLUMES_KEY: &str = "soundboard.external_volumes";
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(super) struct ExternalBoardVolumes {
+    pub tx_volume: f32,
+    pub monitor_volume: f32,
+}
+
+impl Default for ExternalBoardVolumes {
+    fn default() -> Self {
+        Self {
+            tx_volume: 1.0,
+            monitor_volume: 1.0,
+        }
+    }
+}
+
+impl ExternalBoardVolumes {
+    fn clamped(self) -> Self {
+        let clean = |v: f32| {
+            if v.is_finite() {
+                v.clamp(0.0, 1.0)
+            } else {
+                1.0
+            }
+        };
+        Self {
+            tx_volume: clean(self.tx_volume),
+            monitor_volume: clean(self.monitor_volume),
+        }
+    }
+}
 pub(super) const CDN: &str = "https://cdn.discordapp.com/soundboard-sounds/";
 /// `MORE_SOUNDBOARD`: 200 slots; every server has 8 (the Soundboard settings page counts the same way).
 const BASE_SLOTS: usize = 8;
@@ -920,6 +954,7 @@ pub(crate) struct Board {
     gift_tip_closed: bool,
     upsell_dismissed: bool,
     favorites: Vec<String>,
+    external_volumes: ExternalBoardVolumes,
     /// `getTopSoundboardSoundsMetadata`: the top sounds fetched this session, by guild.
     top_sounds: HashMap<Id, TopSoundsMetadata>,
     pub(super) top_store: TopSoundboardSoundStore,
@@ -949,6 +984,10 @@ impl Board {
                 .unwrap_or(false),
             favorites: crate::storage::get(FAVORITES)
                 .and_then(|value| serde_json::from_value(value).ok())
+                .unwrap_or_default(),
+            external_volumes: crate::storage::get(EXTERNAL_VOLUMES_KEY)
+                .and_then(|value| serde_json::from_value::<ExternalBoardVolumes>(value).ok())
+                .map(ExternalBoardVolumes::clamped)
                 .unwrap_or_default(),
             top_store: TopSoundboardSoundStore::load(),
             ..Self::default()
@@ -1192,7 +1231,8 @@ impl Root {
 
     fn soundboard_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let search = cx.new(|cx| {
-            let mut editor = Editor::new(super::editor_style(), cx);
+            let mut editor = Editor::search(super::editor_style(), cx);
+            editor.set_keeps_text(true);
             editor.set_placeholder(dc_intl::tr("Find the perfect sound").to_owned());
             editor
         });
@@ -1476,8 +1516,17 @@ impl Root {
             return;
         }
         let output_gain = dc_voice::prefs().output_gain();
+        let monitor_scale = if inject && self.external_board() {
+            self.soundboard
+                .external_volumes
+                .monitor_volume
+                .clamp(0., 1.)
+        } else {
+            1.
+        };
         let official = (playback_volume(volume, super::settings::soundboard_volume(), output_gain)
-            * scale)
+            * scale
+            * monitor_scale)
             .clamp(0., 1.);
         let factor = engine_factor(official, output_gain);
         let handle = Handle::new();
@@ -1488,7 +1537,9 @@ impl Root {
         } else {
             None
         };
-        let tx_gain = playback_volume(volume, super::settings::soundboard_volume(), 1.);
+        let tx_gain = (playback_volume(volume, super::settings::soundboard_volume(), 1.)
+            * self.soundboard.external_volumes.tx_volume.clamp(0., 1.))
+        .clamp(0., 1.);
         if !monitor && tx.is_none() {
             return;
         }
@@ -1563,6 +1614,79 @@ impl Root {
     pub(super) fn soundboard_stop(&mut self) {
         self.cancel_injected();
         self.soundboard.stop_all();
+    }
+
+    /// True when a client-injected (`ExternalSoundboard`) sound is currently transmitting.
+    pub(in crate::ui) fn external_sound_playing(&self) -> bool {
+        self.soundboard
+            .injected
+            .as_ref()
+            .is_some_and(|h| !h.is_finished() && !h.is_stopped())
+    }
+
+    /// True when any local or injected soundboard clip is actively playing.
+    pub(super) fn any_soundboard_playing(&self) -> bool {
+        self.external_sound_playing()
+            || self
+                .soundboard
+                .handles
+                .iter()
+                .any(|h| !h.is_finished() && !h.is_stopped())
+    }
+
+    /// Instant 1-click stop/cancel for both transmitted `SoundboardTx` and local monitor playback.
+    pub(in crate::ui) fn stop_external_soundboard(&mut self, cx: &mut Context<Self>) {
+        self.soundboard_stop();
+        cx.notify();
+    }
+
+    /// Optional hotkey entry point to immediately flush `SoundboardTx` and local monitoring.
+    pub(in crate::ui) fn soundboard_stop_hotkey(&mut self, cx: &mut Context<Self>) {
+        if self.any_soundboard_playing() {
+            self.stop_external_soundboard(cx);
+        }
+    }
+
+    /// Sleek 1-click "Stop Sound" pill for the soundboard picker and the voice bar Wave 2 hook.
+    pub(in crate::ui) fn stop_soundboard_pill(
+        &self,
+        id: &'static str,
+        only_external: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let active = if only_external {
+            self.external_sound_playing()
+        } else {
+            self.any_soundboard_playing()
+        };
+        active.then(|| {
+            div()
+                .id(id)
+                .flex_none()
+                .px(px(8.))
+                .py(px(3.))
+                .rounded(px(10.))
+                .cursor_pointer()
+                .bg(color("--red-400"))
+                .hover(|style| style.opacity(0.9))
+                .text_size(px(11.))
+                .font_weight(FontWeight(600.))
+                .text_color(gpui::white())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.stop_external_soundboard(cx);
+                }))
+                .child("Stop Sound")
+                .into_any_element()
+        })
+    }
+
+    fn save_external_volumes(&mut self) {
+        self.soundboard.external_volumes = self.soundboard.external_volumes.clamped();
+        crate::storage::set(
+            EXTERNAL_VOLUMES_KEY,
+            json!(self.soundboard.external_volumes),
+        );
     }
 
     fn soundboard_ctx(&self) -> Ctx {
@@ -1789,13 +1913,7 @@ impl Root {
             .bg(onyx("--background-base-lower"))
             // `--shadow-border` then `--shadow-high` of the dark themes.
             .shadow(vec![
-                BoxShadow {
-                    color: hsla(0., 0., 1., 0.08),
-                    offset: point(px(0.), px(0.)),
-                    blur_radius: px(0.),
-                    spread_radius: px(1.),
-                    inset: false,
-                },
+                super::shadow_border_in(false),
                 BoxShadow {
                     color: hsla(0., 0., 0., 0.24),
                     offset: point(px(0.), px(12.)),
@@ -2228,7 +2346,8 @@ impl Root {
             return;
         }
         let search = cx.new(|cx| {
-            let mut editor = Editor::new(super::editor_style(), cx);
+            let mut editor = Editor::search(super::editor_style(), cx);
+            editor.set_keeps_text(true);
             editor.set_placeholder(dc_intl::tr("Find the perfect sound").to_owned());
             editor
         });
@@ -2438,7 +2557,7 @@ impl Root {
                         .line_height(px(12.))
                         .text_color(color("--text-default"))
                         .map(|this| match picture {
-                            Some(picture) => this.child(img(picture).size(px(32.))),
+                            Some(picture) => this.child(img(picture).size(px(32.)).rounded(px(8.))),
                             None => this.child(acronym),
                         })
                         .into_any_element()
@@ -2631,6 +2750,11 @@ impl Root {
                     .left(px(12.))
                     .top(px(if gift { 60. } else { 12. }))
                     .w(px(471.))
+                    .cursor_text()
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        crate::editor::Editor::focus_on_padding(&search, cx),
+                    )
                     .h(px(40.))
                     .rounded(px(8.))
                     // Focused, the capture draws the active colour 2px wide.
@@ -2659,7 +2783,8 @@ impl Root {
                                     .text_color(color("--input-text-default")),
                             ),
                     )
-                    .child(div().flex_1().min_w(px(0.)).pr(px(12.)).child(search)),
+                    .child(div().flex_1().min_w(px(0.)).pr(px(6.)).child(search))
+                    .children(self.stop_soundboard_pill("sb-stop-sound-pill", false, cx)),
             )
             .child(
                 div()
@@ -2694,13 +2819,7 @@ impl Root {
                 .overflow_hidden()
                 .bg(color("--background-base-low"))
                 .shadow(vec![
-                    BoxShadow {
-                        color: hsla(0., 0., 1., 0.08),
-                        offset: point(px(0.), px(0.)),
-                        blur_radius: px(0.),
-                        spread_radius: px(1.),
-                        inset: false,
-                    },
+                    super::shadow_border(),
                     BoxShadow {
                         color: hsla(0., 0., 0., 0.24),
                         offset: point(px(0.), px(12.)),
@@ -2961,10 +3080,17 @@ impl Root {
     /// 48px taller.
     fn soundboard_menu(&self, gift: Option<f32>, cx: &mut Context<Self>) -> AnyElement {
         let is_gift = gift.is_some();
+        let show_external = !is_gift && self.external_board();
         let value = super::menu_slider::amplitude_to_perceptual(
             super::settings::soundboard_volume() / 100.,
             100,
         );
+        let ext = self.soundboard.external_volumes.clamped();
+        let menu_h = if show_external {
+            MENU_HEIGHT + 116.
+        } else {
+            MENU_HEIGHT
+        };
         div()
             .id("soundboard-menu")
             .absolute()
@@ -2975,7 +3101,7 @@ impl Root {
                 MENU_TOP
             }))
             .w(px(MENU_WIDTH))
-            .h(px(MENU_HEIGHT))
+            .h(px(menu_h))
             .p(px(1.))
             .rounded(px(8.))
             .bg(color("--background-surface-higher"))
@@ -2988,30 +3114,76 @@ impl Root {
             }])
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(div().p(px(8.)).child(self.menu_slider_row(
-                super::menu_slider::MenuSliderConfig {
-                    id: if is_gift {
-                        "gift-soundboard-slider".into()
-                    } else {
-                        "soundboard-slider".into()
-                    },
-                    label: dc_intl::t!("kbFsAD").to_owned(),
-                    min: 0,
-                    max: 100,
-                    value,
-                    palette: super::menu_slider::ThemePalette::Default,
-                    format: super::menu_slider::percent_format(),
-                    on_change: std::rc::Rc::new(|this, pct, cx| {
-                        // 507773: `iy(w(position))`, the volume unrounded.
-                        let volume = (super::menu_slider::perceptual_to_amplitude(pct, 100) * 100.)
-                            .clamp(0., 100.);
-                        super::settings::set_soundboard_volume(volume);
-                        this.soundboard_volume_moved();
-                        cx.notify();
+            .child(
+                div()
+                    .p(px(8.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(self.menu_slider_row(
+                        super::menu_slider::MenuSliderConfig {
+                            id: if is_gift {
+                                "gift-soundboard-slider".into()
+                            } else {
+                                "soundboard-slider".into()
+                            },
+                            label: dc_intl::t!("kbFsAD").to_owned(),
+                            min: 0,
+                            max: 100,
+                            value,
+                            palette: super::menu_slider::ThemePalette::Default,
+                            format: super::menu_slider::percent_format(),
+                            on_change: std::rc::Rc::new(|this, pct, cx| {
+                                // 507773: `iy(w(position))`, the volume unrounded.
+                                let volume =
+                                    (super::menu_slider::perceptual_to_amplitude(pct, 100) * 100.)
+                                        .clamp(0., 100.);
+                                super::settings::set_soundboard_volume(volume);
+                                this.soundboard_volume_moved();
+                                cx.notify();
+                            }),
+                        },
+                        cx,
+                    ))
+                    .when(show_external, |col| {
+                        col.child(self.menu_slider_row(
+                            super::menu_slider::MenuSliderConfig {
+                                id: "soundboard-tx-slider".into(),
+                                label: "Transmit Volume (TX)".to_owned(),
+                                min: 0,
+                                max: 100,
+                                value: (ext.tx_volume * 100.).round().clamp(0., 100.) as u32,
+                                palette: super::menu_slider::ThemePalette::Default,
+                                format: super::menu_slider::percent_format(),
+                                on_change: std::rc::Rc::new(|this, pct, cx| {
+                                    this.soundboard.external_volumes.tx_volume =
+                                        (pct as f32 / 100.).clamp(0., 1.);
+                                    this.save_external_volumes();
+                                    cx.notify();
+                                }),
+                            },
+                            cx,
+                        ))
+                        .child(self.menu_slider_row(
+                            super::menu_slider::MenuSliderConfig {
+                                id: "soundboard-monitor-slider".into(),
+                                label: "Monitor Volume (Local)".to_owned(),
+                                min: 0,
+                                max: 100,
+                                value: (ext.monitor_volume * 100.).round().clamp(0., 100.) as u32,
+                                palette: super::menu_slider::ThemePalette::Default,
+                                format: super::menu_slider::percent_format(),
+                                on_change: std::rc::Rc::new(|this, pct, cx| {
+                                    this.soundboard.external_volumes.monitor_volume =
+                                        (pct as f32 / 100.).clamp(0., 1.);
+                                    this.save_external_volumes();
+                                    cx.notify();
+                                }),
+                            },
+                            cx,
+                        ))
                     }),
-                },
-                cx,
-            )))
+            )
             .into_any_element()
     }
 
@@ -4130,6 +4302,23 @@ mod tests {
             assert!(!fallback(status, false));
         }
         assert!(!fallback(Some(403), true));
+    }
+
+    #[test]
+    fn external_board_volumes_default_clamp_and_serde() {
+        let def: ExternalBoardVolumes = serde_json::from_str("{}").unwrap();
+        assert_eq!(def.tx_volume, 1.0);
+        assert_eq!(def.monitor_volume, 1.0);
+        let partial: ExternalBoardVolumes = serde_json::from_str(r#"{"tx_volume":0.35}"#).unwrap();
+        assert!((partial.tx_volume - 0.35).abs() < 1e-6);
+        assert_eq!(partial.monitor_volume, 1.0);
+        let bad = ExternalBoardVolumes {
+            tx_volume: f32::NAN,
+            monitor_volume: 4.0,
+        }
+        .clamped();
+        assert_eq!(bad.tx_volume, 1.0);
+        assert_eq!(bad.monitor_volume, 1.0);
     }
 
     #[test]

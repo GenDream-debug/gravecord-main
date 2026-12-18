@@ -610,6 +610,7 @@ impl Root {
                 style.caret = "--input-text-default".into();
                 style.placeholder = "--input-placeholder-text-default".into();
                 let mut editor = Editor::new(style, cx);
+                editor.set_scrolling_single_line();
                 editor.set_placeholder(dc_intl::tr("Search Channels").into());
                 editor.set_reports_all_edits(true);
                 editor
@@ -692,24 +693,27 @@ impl Root {
         let guild = self.current_guild()?;
         let guild_id = guild.id;
         let selected = self.channel_browser_open;
+        let density = self.ui_density();
+        let row_h = density.channel_row_height();
+        let space_xs = density.space_xs();
         Some(
             div()
                 .flex_none()
-                .h(px(34.))
+                .h(px(row_h))
                 .pt(px(1.))
-                .px(px(8.))
+                .px(px(space_xs))
                 .child(
                     div()
                         .id("channel-browser-link")
                         .group("channel-browser-link")
                         .parity("browser-link")
-                        .h(px(32.))
-                        .w(px(self.sidebar_row_width()))
-                        .px(px(8.))
+                        .h(px(row_h - 2.))
+                        .w(px(self.sidebar_row_width() + 8. - space_xs))
+                        .px(px(space_xs))
                         .rounded(px(8.))
                         .flex()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(px(space_xs))
                         .cursor_pointer()
                         .when(selected, |row| row.bg(color("--background-mod-normal")))
                         // A channel-like row: `.wrapper:hover .link` and `:active .link` (f4b2f93f8f92b7).
@@ -743,6 +747,10 @@ impl Root {
                             div()
                                 .id("channel-browser-link-label")
                                 .flex_1()
+                                .min_w(px(0.))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
                                 .text_size(px(16.))
                                 .line_height(px(24.))
                                 .font_weight(FontWeight(500.))
@@ -763,6 +771,7 @@ impl Root {
                             |row| {
                                 row.child(
                                     div()
+                                        .flex_none()
                                         .h(px(16.))
                                         .px(px(8.))
                                         .rounded(px(8.))
@@ -1422,6 +1431,7 @@ impl Root {
                                 div()
                                     .flex_1()
                                     .min_w(px(0.))
+                                    .overflow_hidden()
                                     .h(px(20.))
                                     .child(search.clone()),
                             )

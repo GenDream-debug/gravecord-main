@@ -154,18 +154,21 @@ impl Axis {
             .map(|&(offset, _)| offset + step)
             .max()
             .unwrap_or(0);
-        let fast_pairs = (step == 4 && taps.iter().all(|tap| matches!(tap.len, 1 | 2))).then(|| {
-            taps.iter()
-                .map(|tap| {
-                    let slice = &spans[tap.first..tap.first + tap.len];
-                    match slice {
-                        [(off0, w0)] => (off0 >> 2, off0 >> 2, *w0 as u16, 0),
-                        [(off0, w0), (off1, w1)] => (off0 >> 2, off1 >> 2, *w0 as u16, *w1 as u16),
-                        _ => unreachable!("verified len is 1 or 2"),
-                    }
-                })
-                .collect()
-        });
+        let fast_pairs =
+            (step == 4 && taps.iter().all(|tap| matches!(tap.len, 1 | 2))).then(|| {
+                taps.iter()
+                    .map(|tap| {
+                        let slice = &spans[tap.first..tap.first + tap.len];
+                        match slice {
+                            [(off0, w0)] => (off0 >> 2, off0 >> 2, *w0 as u16, 0),
+                            [(off0, w0), (off1, w1)] => {
+                                (off0 >> 2, off1 >> 2, *w0 as u16, *w1 as u16)
+                            }
+                            _ => unreachable!("verified len is 1 or 2"),
+                        }
+                    })
+                    .collect()
+            });
         Self {
             taps,
             spans,
@@ -736,7 +739,8 @@ fn sample_row_into(
             scratch.acc_g[col_start..col_end].fill(0);
             scratch.acc_b[col_start..col_end].fill(0);
             for &(row_off, row_w) in many {
-                let slot = ensure_horiz_row(source, columns, bgra, offsets, row_off, width, scratch);
+                let slot =
+                    ensure_horiz_row(source, columns, bgra, offsets, row_off, width, scratch);
                 let cached = &scratch.cache[slot];
                 for x in col_start..col_end {
                     scratch.acc_r[x] += u32::from(cached.r[x]) * row_w;
@@ -874,11 +878,8 @@ fn filter_horiz_pairs<const BGRA: bool>(
     out_b: &mut [u16],
 ) {
     let [ri, gi, bi] = if BGRA { [2, 1, 0] } else { [0, 1, 2] };
-    for (((&(i0, i1, w0, w1), dst_r), dst_g), dst_b) in pairs
-        .iter()
-        .zip(out_r)
-        .zip(out_g)
-        .zip(out_b)
+    for (((&(i0, i1, w0, w1), dst_r), dst_g), dst_b) in
+        pairs.iter().zip(out_r).zip(out_g).zip(out_b)
     {
         let p0 = pixels[i0];
         let p1 = pixels[i1];
@@ -1279,7 +1280,10 @@ mod tests {
         let frame = raw(&data, 4, 2, 16, PixelOrder::Bgra);
         let half = downscale_rgba(frame, 2, 1).unwrap();
         assert_eq!((half.width, half.height), (2, 1));
-        assert_eq!(half.cpu_bytes().unwrap(), &[0, 0, 0, 255, 255, 255, 255, 255]);
+        assert_eq!(
+            half.cpu_bytes().unwrap(),
+            &[0, 0, 0, 255, 255, 255, 255, 255]
+        );
         let one = downscale_rgba(frame, 1, 1).unwrap();
         assert_eq!(one.cpu_bytes().unwrap(), &[128, 128, 128, 255]);
         // Channels land in RGBA order whatever the source order was.
@@ -1479,7 +1483,8 @@ mod tests {
                 sample(pair * 2, &mut top);
                 sample(pair * 2 + 1, &mut bot);
                 for x in 0..dst_w {
-                    let l = |[r, g, b]: [u32; 3]| (((66 * r + 129 * g + 25 * b + 128) >> 8) + 16) as u8;
+                    let l =
+                        |[r, g, b]: [u32; 3]| (((66 * r + 129 * g + 25 * b + 128) >> 8) + 16) as u8;
                     luma_plane[pair * 2 * dst_w + x] = l(top[x]);
                     luma_plane[(pair * 2 + 1) * dst_w + x] = l(bot[x]);
                 }
@@ -1564,7 +1569,14 @@ mod tests {
         let frames = 60;
         let start = std::time::Instant::now();
         for _ in 0..frames {
-            to_yuv420(raw(&src, sw, sh, sw * 4, PixelOrder::Bgra), dw, dh, Chroma::Interleaved, &mut dst).unwrap();
+            to_yuv420(
+                raw(&src, sw, sh, sw * 4, PixelOrder::Bgra),
+                dw,
+                dh,
+                Chroma::Interleaved,
+                &mut dst,
+            )
+            .unwrap();
         }
         let slice_ms = start.elapsed().as_secs_f64() * 1000.0 / frames as f64;
         let start = std::time::Instant::now();

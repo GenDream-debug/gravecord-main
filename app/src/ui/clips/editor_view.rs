@@ -390,6 +390,7 @@ impl Root {
                     .children(shown_frame.map(|frame| {
                         img(frame)
                             .size_full()
+                            .rounded(px(8.))
                             .object_fit(ObjectFit::Fill)
                             .into_any_element()
                     }))
@@ -793,7 +794,8 @@ impl Root {
                 .absolute()
                 .size_full(),
             );
-        // Official red playhead + downward pentagon cap (`playheadMarker_wUYaqe`), draggable from top to bottom.
+        // Only the cap gets a hit target. The line over the waveform and strip is
+        // decorative: the controls beneath it already handle seeking and trimming.
         let red = color("--red-430");
         let playhead = div()
             .id("clips-playhead")
@@ -801,7 +803,7 @@ impl Root {
             .left(px(at(editor.position) - 6.))
             .top(px(-56.))
             .w(px(12.))
-            .h(px(56. + STRIP_HEIGHT + 4.))
+            .h(px(8.))
             .when(dragging, |d| d.cursor_grabbing())
             .when(!dragging, |d| d.cursor_ew_resize())
             .on_mouse_down(
@@ -1004,6 +1006,7 @@ impl Root {
                 .id("clips-title-field")
                 .flex_1()
                 .min_w(px(0.))
+                .overflow_hidden()
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| this.clips_end_title_edit(cx)))
                 .child(editor.title.clone())
                 .into_any_element()
@@ -1057,6 +1060,7 @@ impl Root {
                             .children(thumbnail.map(|thumbnail| {
                                 img(thumbnail)
                                     .size_full()
+                                    .rounded(px(4.))
                                     .object_fit(ObjectFit::Cover)
                                     .into_any_element()
                             })),

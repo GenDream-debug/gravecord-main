@@ -25,7 +25,7 @@ pub(super) fn number(count: u64, background: &'static str, probe: Option<&'stati
         .w(px(number_width(count)))
         .h(px(16.))
         .flex_none()
-        .rounded_full()
+        .rounded(px(super::theme_radii().round_or(8.)))
         .bg(color(background))
         .flex()
         .items_center()
@@ -41,11 +41,15 @@ pub(super) fn number(count: u64, background: &'static str, probe: Option<&'stati
 pub(super) fn rail_number(count: u64, low_importance: bool, probe: Option<&'static str>) -> Div {
     div()
         .absolute()
-        .right(px(14.))
+        .right(px(if super::horizontal_rail().is_some() {
+            -2.
+        } else {
+            super::current_density().rail_padding() - 2.
+        }))
         .bottom(px(-2.))
         .w(px(number_width(count) + 4.))
         .h(px(20.))
-        .rounded_full()
+        .rounded(px(super::theme_radii().round_or(10.)))
         .bg(color("--background-base-lowest"))
         .child(
             number(

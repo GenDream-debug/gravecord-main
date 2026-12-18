@@ -10,6 +10,7 @@
 use crate::{Id, Message, User, id, text};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
+use std::sync::{Arc, LazyLock};
 
 pub const DEFAULT: u64 = 0;
 pub const RECIPIENT_ADD: u64 = 1;
@@ -111,6 +112,21 @@ pub enum Presentation {
     Nothing,
 }
 
+/// Module 117096 routes type 24 to either an action on a user's message
+/// (n4) or a safety notification (iC). Neither requires top-level text.
+/// Only accept the structured embeds on the actual system message type.
+pub fn automod_embed(message: &Message) -> Option<&crate::Embed> {
+    if message.kind != AUTO_MODERATION_ACTION {
+        return None;
+    }
+    message.embeds.iter().find(|embed| {
+        matches!(
+            embed.kind.as_str(),
+            "auto_moderation_message" | "auto_moderation_notification"
+        )
+    })
+}
+
 /// The system table's entry for a type: whether it draws anything for this message.
 pub fn presentation(message: &Message) -> Presentation {
     let kind = message.kind;
@@ -133,18 +149,8 @@ pub fn presentation(message: &Message) -> Presentation {
         | REPORT_TO_MOD_KICK_USER
         | REPORT_TO_MOD_BAN_USER
         | REPORT_TO_MOD_CLOSED_REPORT => Presentation::Nothing,
-        // `I.ER`: AutoMod's own card needs its notification embed; without one the handler returns `null`.
-        AUTO_MODERATION_ACTION => {
-            if message
-                .embeds
-                .iter()
-                .any(|embed| embed.kind == "auto_moderation_notification")
-            {
-                Presentation::Normal
-            } else {
-                Presentation::Nothing
-            }
-        }
+        AUTO_MODERATION_ACTION if automod_embed(message).is_some() => Presentation::Normal,
+        AUTO_MODERATION_ACTION => Presentation::Nothing,
         // `eB` needs the result fields of the first embed.
         POLL_RESULT => {
             if message.embeds.first().is_some_and(|embed| {
@@ -219,17 +225,51 @@ pub struct RoleSubscription {
     pub renewal: bool,
 }
 
+/// Ordinary chat messages share an empty view. Snapshots of richer
+/// messages keep the same fields until a poll, reply or component changes.
+#[derive(Clone, Debug, Default)]
+pub struct MessageExtra(Option<Arc<MessageFields>>);
+
+static NO_FIELDS: LazyLock<MessageFields> = LazyLock::new(MessageFields::default);
+
+impl std::ops::Deref for MessageExtra {
+    type Target = MessageFields;
+
+    fn deref(&self) -> &MessageFields {
+        self.0.as_deref().unwrap_or(&NO_FIELDS)
+    }
+}
+
+impl std::ops::DerefMut for MessageExtra {
+    fn deref_mut(&mut self) -> &mut MessageFields {
+        Arc::make_mut(self.0.get_or_insert_with(Arc::default))
+    }
+}
+
+impl PartialEq for MessageExtra {
+    fn eq(&self, other: &Self) -> bool {
+        (self.0.is_none() && other.0.is_none()) || **self == **other
+    }
+}
+
 /// The parts of a message that only some types carry.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct MessageExtra {
+pub struct MessageFields {
     /// `mentions`: the users named in the message (the target of a group add or remove).
     pub mention_users: Vec<User>,
+    /// The member who added an app, resolved from the merged user store.
+    pub actor_id: Option<Id>,
     pub application: Option<(Id, String)>,
     pub call: Option<CallInfo>,
     pub purchase_product: Option<String>,
     pub role_subscription: Option<RoleSubscription>,
-    /// `interaction`: the command a reply answers, as (name, who ran it).
+    /// `interaction`: the command a reply answers, as (`displayName` = `name_localized ?? name`, who ran it; module 432005).
     pub interaction: Option<(String, User)>,
+    /// `interaction_metadata.command_type` when `interaction_metadata.type == 2` (`APPLICATION_COMMAND`, module 597929).
+    pub interaction_command_type: Option<u64>,
+    /// `interaction_data`: fetched on demand by `S7` (module 706727) or carried by a locally sending command (module
+    /// 545152); allocated only once present.
+    pub interaction_data: Option<Box<InteractionData>>,
     /// `interaction_metadata.ephemerality_reason`: why an app's answer reached only this account (module 376767).
     pub ephemerality_reason: Option<u64>,
     /// `thread`: the thread the message started, as the message carries it (the channel store keeps it).
@@ -251,6 +291,341 @@ pub struct MessageExtra {
     pub soundboard_sounds: Vec<MessageSound>,
     /// `gift_info`: gift soundboard effect and emoji confetti attached to a custom gift message (module 383233).
     pub gift_info: Option<MessageGiftInfo>,
+}
+
+/// Application command types (`kc` in module 155718).
+pub const COMMAND_TYPE_CHAT: u64 = 1;
+pub const COMMAND_TYPE_USER: u64 = 2;
+pub const COMMAND_TYPE_MESSAGE: u64 = 3;
+pub const COMMAND_TYPE_PRIMARY_ENTRY_POINT: u64 = 4;
+
+/// Application command option types (`n4` in module 155718).
+pub const OPTION_SUB_COMMAND: u64 = 1;
+pub const OPTION_SUB_COMMAND_GROUP: u64 = 2;
+pub const OPTION_STRING: u64 = 3;
+pub const OPTION_INTEGER: u64 = 4;
+pub const OPTION_BOOLEAN: u64 = 5;
+pub const OPTION_USER: u64 = 6;
+pub const OPTION_CHANNEL: u64 = 7;
+pub const OPTION_ROLE: u64 = 8;
+pub const OPTION_MENTIONABLE: u64 = 9;
+pub const OPTION_NUMBER: u64 = 10;
+pub const OPTION_ATTACHMENT: u64 = 11;
+
+/// Executed command payload (`GET /channels/{channel}/messages/{message}/interaction-data`, module 706727 `S7`,
+/// rendered by `Y` in module 267508).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct InteractionData {
+    pub id: Option<String>,
+    pub name: String,
+    /// `type` (`kc` in module 155718: 1 = CHAT, 2 = USER, 3 = MESSAGE, 4 = PRIMARY_ENTRY_POINT).
+    pub kind: u64,
+    pub options: Vec<InteractionOption>,
+    pub application_command: Option<ApplicationCommandSpec>,
+    /// Optional fallback names if the server payload includes a `resolved` map.
+    pub resolved: Option<Box<InteractionResolved>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct InteractionOption {
+    pub name: String,
+    /// `type` (`n4` in module 155718).
+    pub kind: u64,
+    pub value: Option<InteractionOptionValue>,
+    pub options: Vec<InteractionOption>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum InteractionOptionValue {
+    String(String),
+    Integer(i64),
+    Number(f64),
+    Bool(bool),
+}
+
+impl InteractionOptionValue {
+    pub fn from_value(value: &Value) -> Option<Self> {
+        if let Some(s) = value.as_str() {
+            Some(Self::String(s.to_owned()))
+        } else if let Some(b) = value.as_bool() {
+            Some(Self::Bool(b))
+        } else if let Some(i) = value.as_i64() {
+            Some(Self::Integer(i))
+        } else if let Some(u) = value.as_u64() {
+            i64::try_from(u)
+                .map(Self::Integer)
+                .ok()
+                .or_else(|| Some(Self::String(u.to_string())))
+        } else {
+            value.as_f64().map(Self::Number)
+        }
+    }
+
+    /// Matches JS `===` for option choices (integers and equal floats compare equal).
+    pub fn matches_choice(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::String(a), Self::String(b)) => a == b,
+            (Self::Bool(a), Self::Bool(b)) => a == b,
+            (Self::Integer(a), Self::Integer(b)) => a == b,
+            (Self::Number(a), Self::Number(b)) => a == b,
+            (Self::Integer(a), Self::Number(b)) => (*a as f64) == *b,
+            (Self::Number(a), Self::Integer(b)) => *a == (*b as f64),
+            _ => false,
+        }
+    }
+
+    pub fn to_display_string(&self) -> String {
+        match self {
+            Self::String(s) => s.clone(),
+            Self::Integer(i) => i.to_string(),
+            Self::Number(f) => f.to_string(),
+            Self::Bool(b) => if *b { "true" } else { "false" }.to_owned(),
+        }
+    }
+
+    pub fn as_id(&self) -> Option<Id> {
+        match self {
+            Self::String(s) => s.parse().ok(),
+            Self::Integer(i) => u64::try_from(*i).ok(),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ApplicationCommandSpec {
+    pub id: Option<String>,
+    pub name: String,
+    pub name_localized: Option<String>,
+    pub options: Vec<ApplicationCommandOptionSpec>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ApplicationCommandOptionSpec {
+    pub name: String,
+    pub name_localized: Option<String>,
+    pub choices: Vec<ApplicationCommandChoice>,
+    pub options: Vec<ApplicationCommandOptionSpec>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ApplicationCommandChoice {
+    pub name: String,
+    pub name_localized: Option<String>,
+    pub value: InteractionOptionValue,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct InteractionResolved {
+    pub users: std::collections::HashMap<Id, String>,
+    pub roles: std::collections::HashMap<Id, String>,
+    pub channels: std::collections::HashMap<Id, String>,
+}
+
+fn snowflake_string(value: &Value) -> Option<String> {
+    value
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| value.as_u64().map(|n| n.to_string()))
+}
+
+impl InteractionOption {
+    pub fn from_value(value: &Value) -> Option<Self> {
+        if !value.is_object() {
+            return None;
+        }
+        let name = text(&value["name"])?;
+        let kind = value["type"].as_u64().unwrap_or(OPTION_STRING);
+        let option_value = value
+            .get("value")
+            .and_then(InteractionOptionValue::from_value);
+        let options = value["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Self::from_value)
+            .collect();
+        Some(Self {
+            name,
+            kind,
+            value: option_value,
+            options,
+        })
+    }
+}
+
+impl ApplicationCommandChoice {
+    pub fn from_value(value: &Value) -> Option<Self> {
+        if !value.is_object() {
+            return None;
+        }
+        let name = text(&value["name"])?;
+        let name_localized = text(&value["name_localized"]);
+        let choice_value = value
+            .get("value")
+            .and_then(InteractionOptionValue::from_value)?;
+        Some(Self {
+            name,
+            name_localized,
+            value: choice_value,
+        })
+    }
+
+    pub fn display_name(&self) -> &str {
+        self.name_localized.as_deref().unwrap_or(&self.name)
+    }
+}
+
+impl ApplicationCommandOptionSpec {
+    pub fn from_value(value: &Value) -> Option<Self> {
+        if !value.is_object() {
+            return None;
+        }
+        let name = text(&value["name"])?;
+        let name_localized = text(&value["name_localized"]);
+        let choices = value["choices"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(ApplicationCommandChoice::from_value)
+            .collect();
+        let options = value["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Self::from_value)
+            .collect();
+        Some(Self {
+            name,
+            name_localized,
+            choices,
+            options,
+        })
+    }
+
+    pub fn display_name(&self) -> &str {
+        self.name_localized.as_deref().unwrap_or(&self.name)
+    }
+}
+
+impl ApplicationCommandSpec {
+    pub fn from_value(value: &Value) -> Option<Self> {
+        if !value.is_object() {
+            return None;
+        }
+        let name = text(&value["name"]).unwrap_or_default();
+        let name_localized = text(&value["name_localized"]);
+        let options = value["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(ApplicationCommandOptionSpec::from_value)
+            .collect();
+        Some(Self {
+            id: snowflake_string(&value["id"]),
+            name,
+            name_localized,
+            options,
+        })
+    }
+}
+
+impl InteractionResolved {
+    fn from_value(value: &Value) -> Option<Self> {
+        if !value.is_object() {
+            return None;
+        }
+        let mut resolved = Self::default();
+        if let Some(users) = value["users"].as_object() {
+            for (key, user) in users {
+                if let Ok(uid) = key.parse::<Id>()
+                    && let Some(label) =
+                        text(&user["global_name"]).or_else(|| text(&user["username"]))
+                {
+                    resolved.users.insert(uid, label);
+                }
+            }
+        }
+        if let Some(members) = value["members"].as_object() {
+            for (key, member) in members {
+                if let Ok(uid) = key.parse::<Id>()
+                    && let Some(nick) = text(&member["nick"])
+                {
+                    resolved.users.insert(uid, nick);
+                }
+            }
+        }
+        if let Some(roles) = value["roles"].as_object() {
+            for (key, role) in roles {
+                if let Ok(rid) = key.parse::<Id>()
+                    && let Some(name) = text(&role["name"])
+                {
+                    resolved.roles.insert(rid, name);
+                }
+            }
+        }
+        if let Some(channels) = value["channels"].as_object() {
+            for (key, channel) in channels {
+                if let Ok(cid) = key.parse::<Id>()
+                    && let Some(name) = text(&channel["name"])
+                {
+                    resolved.channels.insert(cid, name);
+                }
+            }
+        }
+        (!resolved.users.is_empty() || !resolved.roles.is_empty() || !resolved.channels.is_empty())
+            .then_some(resolved)
+    }
+}
+
+impl InteractionData {
+    pub fn from_value(value: &Value) -> Option<Self> {
+        if !value.is_object() {
+            return None;
+        }
+        let application_command = value
+            .get("application_command")
+            .and_then(ApplicationCommandSpec::from_value);
+        let name = text(&value["name"]).or_else(|| {
+            application_command
+                .as_ref()
+                .map(|cmd| cmd.name.clone())
+                .filter(|name| !name.is_empty())
+        })?;
+        let kind = value["type"].as_u64().unwrap_or(COMMAND_TYPE_CHAT);
+        let options = value["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(InteractionOption::from_value)
+            .collect();
+        let resolved = value
+            .get("resolved")
+            .and_then(InteractionResolved::from_value)
+            .map(Box::new);
+        Some(Self {
+            id: snowflake_string(&value["id"]),
+            name,
+            kind,
+            options,
+            application_command,
+            resolved,
+        })
+    }
+
+    /// `c.application_command?.name_localized ?? c.name` (module 267508 `Y`).
+    pub fn display_name(&self) -> &str {
+        self.application_command
+            .as_ref()
+            .and_then(|cmd| cmd.name_localized.as_deref())
+            .unwrap_or(&self.name)
+    }
+
+    /// Whether `Y` in module 267508 still fetches `/interaction-data` (`c.type === CHAT && undefined === c.application_command`).
+    pub fn needs_application_command(&self) -> bool {
+        self.kind == COMMAND_TYPE_CHAT && self.application_command.is_none()
+    }
 }
 
 /// Gift sound effect and emoji confetti metadata (`message.gift_info`, module 383233).
@@ -367,13 +742,19 @@ pub struct PollEmoji {
 }
 
 impl MessageExtra {
+    /// For the memory report. A snapshot can share this storage.
+    pub fn allocated_fields(&self) -> Option<&MessageFields> {
+        self.0.as_deref()
+    }
+
     pub fn from_value(value: &Value) -> Self {
         let parse_time = |time: &Value| {
             time.as_str()
                 .and_then(|time| DateTime::parse_from_rfc3339(time).ok())
                 .map(|time| time.with_timezone(&Utc))
         };
-        Self {
+        let fields = MessageFields {
+            actor_id: id(&value["actor"]["id"]),
             mention_users: value["mentions"]
                 .as_array()
                 .into_iter()
@@ -405,8 +786,16 @@ impl MessageExtra {
                         .unwrap_or(false),
                 }
             }),
-            interaction: text(&value["interaction"]["name"])
+            interaction: text(&value["interaction"]["name_localized"])
+                .or_else(|| text(&value["interaction"]["name"]))
                 .zip(User::from_value(&value["interaction"]["user"])),
+            interaction_command_type: (value["interaction_metadata"]["type"].as_u64() == Some(2))
+                .then(|| value["interaction_metadata"]["command_type"].as_u64())
+                .flatten(),
+            interaction_data: value
+                .get("interaction_data")
+                .and_then(InteractionData::from_value)
+                .map(Box::new),
             ephemerality_reason: value["interaction_metadata"]["ephemerality_reason"].as_u64(),
             thread: crate::Thread::from_value(&value["thread"]),
             poll: value["poll"]
@@ -421,7 +810,8 @@ impl MessageExtra {
             components: super::components::parse(&value["components"]),
             soundboard_sounds: MessageSound::list(&value["soundboard_sounds"]),
             gift_info: MessageGiftInfo::from_value(&value["gift_info"]),
-        }
+        };
+        Self((fields != *NO_FIELDS).then(|| Arc::new(fields)))
     }
 }
 
@@ -962,6 +1352,53 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_messages_need_no_separate_storage_and_edits_are_local() {
+        let mut plain = MessageExtra::from_value(&serde_json::json!({
+            "content": "hello", "mentions": [], "components": [], "attachments": []
+        }));
+        assert_eq!(
+            std::mem::size_of::<MessageExtra>(),
+            std::mem::size_of::<usize>()
+        );
+        assert!(plain.allocated_fields().is_none());
+        assert!(plain.poll.is_none() && !plain.has_components);
+        assert!(plain.allocated_fields().is_none());
+        let snapshot = plain.clone();
+        plain.reference_deleted = true;
+        assert!(plain.reference_deleted);
+        assert!(!snapshot.reference_deleted);
+        plain.reference_deleted = false;
+        assert_eq!(snapshot, plain);
+    }
+
+    #[test]
+    fn message_snapshots_share_read_only_details_but_keep_independent_changes() {
+        let original = MessageExtra::from_value(&serde_json::json!({
+            "call":{"participants":["7","8"]}, "mentions": [{"id":"8","username":"ko"}]
+        }));
+        let mut copy = original.clone();
+        assert!(std::ptr::eq(
+            original.allocated_fields().unwrap(),
+            copy.allocated_fields().unwrap()
+        ));
+        copy.call.as_mut().unwrap().participants.pop();
+        assert_eq!(original.call.as_ref().unwrap().participants, [7, 8]);
+        assert_eq!(copy.call.as_ref().unwrap().participants, [7]);
+        assert_eq!(copy.mention_users[0].id, 8);
+        assert_ne!(original, copy);
+    }
+
+    #[test]
+    fn an_app_join_retains_the_member_who_added_it() {
+        let raw = serde_json::json!({"type": 7, "actor": {"id": "4242", "username": "member"}});
+        assert_eq!(MessageExtra::from_value(&raw).actor_id, Some(4242));
+        assert_eq!(
+            MessageExtra::from_value(&serde_json::json!({"type": 7})).actor_id,
+            None
+        );
+    }
+
+    #[test]
     fn user_messages_use_the_ordinary_layout() {
         for kind in [0, 19, 20, 23, 26, 41, 45, 47, 68] {
             assert_eq!(presentation(&message(kind)), Presentation::Normal, "{kind}");
@@ -985,11 +1422,7 @@ mod tests {
             GIFTING_PROMPT,
             PREMIUM_GROUP_INVITE,
         ] {
-            assert_eq!(
-                presentation(&message(kind)),
-                Presentation::System,
-                "{kind}"
-            );
+            assert_eq!(presentation(&message(kind)), Presentation::System, "{kind}");
         }
     }
 
@@ -1210,7 +1643,7 @@ mod tests {
     }
 
     #[test]
-    fn automod_needs_its_notification_embed() {
+    fn automod_keeps_user_actions_and_safety_notices_separate_from_ordinary_embeds() {
         let mut alert = message(AUTO_MODERATION_ACTION);
         assert_eq!(presentation(&alert), Presentation::Nothing);
         alert.embeds.push(crate::Embed {
@@ -1218,6 +1651,18 @@ mod tests {
             ..crate::Embed::default()
         });
         assert_eq!(presentation(&alert), Presentation::Normal);
+        alert.embeds[0].kind = "auto_moderation_message".into();
+        alert.embeds[0].description = Some("blocked content".into());
+        assert_eq!(presentation(&alert), Presentation::Normal);
+        assert_eq!(
+            automod_embed(&alert).unwrap().description.as_deref(),
+            Some("blocked content")
+        );
+        alert.kind = 0;
+        assert!(automod_embed(&alert).is_none());
+        alert.kind = AUTO_MODERATION_ACTION;
+        alert.embeds[0].kind = "rich".into();
+        assert_eq!(presentation(&alert), Presentation::Nothing);
     }
 
     /// The lines' words come from the catalog: the line builder's string literals are catalog keys and the names of
@@ -1287,5 +1732,139 @@ mod tests {
 
         let absent = serde_json::json!({ "gift_info": null });
         assert_eq!(MessageExtra::from_value(&absent).gift_info, None);
+    }
+
+    #[test]
+    fn interaction_data_parses_nested_subcommands_choices_and_resolved() {
+        let payload = serde_json::json!({
+            "id": "5001",
+            "name": "admin",
+            "type": 1,
+            "options": [{
+                "type": 2,
+                "name": "users",
+                "options": [{
+                    "type": 1,
+                    "name": "ban",
+                    "options": [
+                        {"type": 6, "name": "target", "value": "42"},
+                        {"type": 3, "name": "reason", "value": "spam"},
+                        {"type": 4, "name": "days", "value": 7},
+                        {"type": 5, "name": "silent", "value": true},
+                        {"type": 11, "name": "proof", "value": "999"}
+                    ]
+                }]
+            }],
+            "application_command": {
+                "id": "5001",
+                "name": "admin",
+                "name_localized": "admin-loc",
+                "options": [{
+                    "name": "users",
+                    "name_localized": "members",
+                    "options": [{
+                        "name": "ban",
+                        "options": [
+                            {"name": "target"},
+                            {
+                                "name": "reason",
+                                "choices": [
+                                    {"name": "Spamming", "name_localized": "Spam (Localized)", "value": "spam"}
+                                ]
+                            },
+                            {"name": "days"},
+                            {"name": "silent"},
+                            {"name": "proof"}
+                        ]
+                    }]
+                }]
+            },
+            "resolved": {
+                "users": {"42": {"username": "ada", "global_name": "Ada"}},
+                "roles": {"77": {"name": "Mods"}},
+                "channels": {"88": {"name": "mod-log"}}
+            }
+        });
+        let data = InteractionData::from_value(&payload).expect("valid interaction data");
+        assert_eq!(data.display_name(), "admin-loc");
+        assert!(!data.needs_application_command());
+        assert_eq!(data.options.len(), 1);
+        let group = &data.options[0];
+        assert_eq!(group.kind, OPTION_SUB_COMMAND_GROUP);
+        assert_eq!(group.name, "users");
+        let sub = &group.options[0];
+        assert_eq!(sub.kind, OPTION_SUB_COMMAND);
+        assert_eq!(sub.name, "ban");
+        assert_eq!(sub.options.len(), 5);
+        assert_eq!(
+            sub.options[0].value,
+            Some(InteractionOptionValue::String("42".into()))
+        );
+        assert_eq!(
+            sub.options[2].value,
+            Some(InteractionOptionValue::Integer(7))
+        );
+        assert_eq!(
+            sub.options[3].value,
+            Some(InteractionOptionValue::Bool(true))
+        );
+        let resolved = data.resolved.as_deref().expect("resolved map");
+        assert_eq!(resolved.users.get(&42).map(String::as_str), Some("Ada"));
+        assert_eq!(resolved.roles.get(&77).map(String::as_str), Some("Mods"));
+        assert_eq!(
+            resolved.channels.get(&88).map(String::as_str),
+            Some("mod-log")
+        );
+    }
+
+    #[test]
+    fn interaction_data_is_not_allocated_until_present_and_survives_message_update() {
+        let plain = serde_json::json!({
+            "id": "10", "channel_id": "20", "type": 0, "content": "hi",
+            "timestamp": "2026-12-16T00:00:00Z",
+            "author": {"id": "1", "username": "u"}
+        });
+        let parsed = Message::from_value(&plain).unwrap();
+        assert!(parsed.extra.allocated_fields().is_none());
+
+        let mut stores = crate::Stores::default();
+        let cmd = serde_json::json!({
+            "id": "11", "channel_id": "20", "type": 20, "content": "ok",
+            "timestamp": "2026-12-16T00:00:01Z",
+            "author": {"id": "2", "username": "bot", "bot": true},
+            "interaction": {
+                "id": "99", "type": 2, "name": "ping", "name_localized": "ping-local",
+                "user": {"id": "3", "username": "grace"}
+            },
+            "interaction_metadata": {"type": 2, "command_type": 4}
+        });
+        stores
+            .messages
+            .entry(20)
+            .or_default()
+            .push(Message::from_value(&cmd).unwrap());
+        {
+            let m = &stores.messages[&20][0];
+            assert_eq!(m.extra.interaction.as_ref().unwrap().0, "ping-local");
+            assert_eq!(
+                m.extra.interaction_command_type,
+                Some(COMMAND_TYPE_PRIMARY_ENTRY_POINT)
+            );
+            assert!(m.extra.interaction_data.is_none());
+        }
+        let fetched = InteractionData::from_value(&serde_json::json!({
+            "id": "99", "name": "ping", "type": 1, "options": [],
+            "application_command": {"id": "99", "name": "ping", "options": []}
+        }))
+        .unwrap();
+        assert!(stores.set_message_interaction_data(20, 11, fetched.clone()));
+        // A partial MESSAGE_UPDATE keeps the fetched interaction_data intact (module 432005).
+        stores.dispatch(
+            "MESSAGE_UPDATE",
+            &serde_json::json!({"id": "11", "channel_id": "20", "content": "updated"}),
+        );
+        let m = &stores.messages[&20][0];
+        assert_eq!(m.content, "updated");
+        assert_eq!(m.extra.interaction_data.as_deref(), Some(&fetched));
     }
 }

@@ -1,7 +1,7 @@
 //! Member nameplate artwork, timed playback and masks: modules 214881/351952 and AFi54G styles.
 use super::{
     Root,
-    nameplate_animation::{self, Clip, Playback},
+    nameplate_animation::{self, Playback, StoredFrame},
     theme,
 };
 use crate::parity::Parity;
@@ -18,6 +18,8 @@ use std::{
     sync::Arc,
     time::Instant,
 };
+
+type Clip = nameplate_animation::Clip<StoredFrame>;
 
 pub(super) const ANIMATION_PREFIX: &str = "nameplate-animation:";
 
@@ -111,6 +113,7 @@ struct ComposedPlate {
     sku: Id,
     clip_gen: u64,
     spec: Spec,
+    painted: Option<usize>,
     frames: HashMap<usize, Arc<RenderImage>>,
     bytes: usize,
 }
@@ -133,7 +136,7 @@ pub(super) struct Cache {
     animations: HashMap<Id, Option<Arc<Clip>>>,
     decoding: HashSet<Id>,
     clocks: HashMap<Slot, (Id, Playback)>,
-    frozen: HashMap<Slot, (Id, usize, Arc<RgbaImage>)>,
+    frozen: HashMap<Slot, (Id, usize, Arc<StoredFrame>)>,
     deadline: Option<Instant>,
     generation: u64,
     retired_frames: u64,
@@ -253,6 +256,45 @@ impl Cache {
             }
         }
         views
+    }
+
+    /// Suspends playing nameplates when the window has been covered/hidden for `HIDDEN_DETACH_AFTER`.
+    /// Preserves each `(user, surface)` slot's last painted frame in `frames` so resuming never blinks.
+    fn suspend_if_idle(&mut self, now: Instant) -> Vec<Arc<RenderImage>> {
+        if self.touched.values().any(|at| {
+            now.saturating_duration_since(*at) < super::memory_release::HIDDEN_DETACH_AFTER
+        }) {
+            return Vec::new();
+        }
+        self.generation = self.generation.wrapping_add(1);
+        self.deadline = None;
+        for (_, clock) in self.clocks.values_mut() {
+            clock.suspend();
+        }
+        self.active.clear();
+        self.playing.clear();
+        self.animations.retain(|_, clip| clip.is_none());
+        self.decoded.clear();
+        self.scaled.clear();
+        let mut retired = Vec::new();
+        for (slot, mut plate) in self.composed.drain() {
+            if let Some(index) = plate.painted
+                && let Some(image) = plate.frames.remove(&index)
+            {
+                let still = CachedFrame {
+                    sku: plate.sku,
+                    spec: plate.spec,
+                    index: Some(index),
+                    image,
+                };
+                if let Some(old) = self.frames.insert(slot, still) {
+                    retired.push(old.image);
+                }
+            }
+            retired.extend(plate.frames.into_values());
+        }
+        self.retired_frames += retired.len() as u64;
+        retired
     }
 
     /// `reused`: the region views that were not built in the frame before. A plate in one was not painted, but its
@@ -508,12 +550,13 @@ impl Cache {
             index.filter(|_| self.active.contains(&slot) && self.animations.contains_key(&sku));
         let mut retired_extra = Vec::new();
         if let Some(idx) = composed_index {
-            if let Some(plate) = self.composed.get(&slot)
+            if let Some(plate) = self.composed.get_mut(&slot)
                 && plate.sku == sku
                 && plate.clip_gen == current_clip_gen
                 && plate.spec == spec
                 && let Some(cached) = plate.frames.get(&idx)
             {
+                plate.painted = Some(idx);
                 return Some(Frame {
                     image: cached.clone(),
                     retired: None,
@@ -546,15 +589,20 @@ impl Cache {
                 });
             }
         }
-        let picture = if let Some((_, index, source)) = frozen {
+        let picture: Arc<RgbaImage> = if let Some((_, index, source)) = frozen {
             let index = *index;
             let source = source.clone();
             if source.height() == spec.height {
-                source
+                Arc::new(source.pixels()?.into_owned())
             } else {
                 self.scaled
                     .entry((sku, index, spec.height))
-                    .or_insert_with(|| Arc::new(scale_to_height(&source, spec.height)))
+                    .or_insert_with(|| {
+                        source
+                            .pixels()
+                            .map(|raw| Arc::new(scale_to_height(raw.as_ref(), spec.height)))
+                            .unwrap_or_else(|| Arc::new(RgbaImage::new(1, spec.height.max(1))))
+                    })
                     .clone()
             }
         } else {
@@ -583,9 +631,11 @@ impl Cache {
                 sku,
                 clip_gen: current_clip_gen,
                 spec,
+                painted: None,
                 frames: HashMap::new(),
                 bytes: 0,
             });
+            plate.painted = Some(idx);
             plate.frames.insert(idx, frame.clone());
             plate.bytes += frame_bytes;
             return Some(Frame {
@@ -660,7 +710,7 @@ pub(super) fn shared_tick(
 
 /// The memory a decoded clip holds: every frame's pixels.
 fn clip_bytes(clip: &Clip) -> usize {
-    clip.frames.iter().map(|frame| frame.as_raw().len()).sum()
+    clip.frames.iter().map(|frame| frame.resident_bytes()).sum()
 }
 
 fn gradient_alpha(position: f32, hovered: bool, selected: bool, placement: Placement) -> f32 {
@@ -827,8 +877,20 @@ fn defer_drop_images(images: Vec<Arc<RenderImage>>, window: &mut Window) {
 }
 
 impl Root {
+    pub(super) fn suspend_hidden_nameplates(&self, now: Instant, cx: &mut gpui::App) {
+        let images = self.nameplates.borrow_mut().suspend_if_idle(now);
+        Self::retire_nameplate_images(images, cx);
+    }
+
     pub(super) fn release_nameplates(&mut self, cx: &mut gpui::App) {
         let images = release_all(&mut self.nameplates.borrow_mut(), &mut self.requested);
+        Self::retire_nameplate_images(images, cx);
+    }
+
+    fn retire_nameplate_images(images: Vec<Arc<RenderImage>>, cx: &mut gpui::App) {
+        if images.is_empty() {
+            return;
+        }
         // The active window is back in App's window map when deferred effects run.
         cx.defer(move |cx| {
             for image in images {
@@ -1395,7 +1457,7 @@ impl Cache {
         }
         for clip in self.animations.values().flatten() {
             for frame in &clip.frames {
-                size.add(1, frame.as_raw().len());
+                size.add(1, frame.resident_bytes());
             }
         }
         for frame in self.scaled.values() {
@@ -1517,7 +1579,7 @@ mod tests {
             cache.animations.insert(sku, None);
             cache.encoded.insert(sku, Arc::new(vec![0]));
         }
-        let pixel = Arc::new(RgbaImage::new(1, 1));
+        let pixel = Arc::new(StoredFrame::Plain(RgbaImage::new(1, 1)));
         let u1 = Slot::member(1);
         let u2 = Slot::member(2);
         let u3 = Slot::member(3);
@@ -1535,10 +1597,10 @@ mod tests {
 
     /// A clip of `frames` frames of `side` x `side` pixels, 100 ms each.
     fn clip(frames: usize, side: u32) -> Arc<Clip> {
-        Clip::from_frames((0..frames).map(|_| {
+        nameplate_animation::Clip::from_frames((0..frames).map(|_| {
             (
                 std::time::Duration::from_millis(100),
-                RgbaImage::new(side, side),
+                StoredFrame::Plain(RgbaImage::new(side, side)),
             )
         }))
         .unwrap()
@@ -2007,9 +2069,12 @@ mod tests {
             [
                 (
                     std::time::Duration::from_millis(100),
-                    RgbaImage::from_pixel(16, 8, Rgba([10, 20, 30, 255])),
+                    StoredFrame::Plain(RgbaImage::from_pixel(16, 8, Rgba([10, 20, 30, 255]))),
                 ),
-                (std::time::Duration::from_millis(100), RgbaImage::new(16, 8)),
+                (
+                    std::time::Duration::from_millis(100),
+                    StoredFrame::Plain(RgbaImage::new(16, 8)),
+                ),
             ],
             Some(8),
         )
@@ -2068,9 +2133,12 @@ mod tests {
             [
                 (
                     std::time::Duration::from_millis(100),
-                    RgbaImage::from_pixel(16, 8, Rgba([10, 20, 30, 255])),
+                    StoredFrame::Plain(RgbaImage::from_pixel(16, 8, Rgba([10, 20, 30, 255]))),
                 ),
-                (std::time::Duration::from_millis(100), RgbaImage::new(16, 8)),
+                (
+                    std::time::Duration::from_millis(100),
+                    StoredFrame::Plain(RgbaImage::new(16, 8)),
+                ),
             ],
             Some(8),
         )
@@ -2332,6 +2400,65 @@ mod tests {
         ));
         assert!(!should_animate_nameplate(
             true, true, true, true, true, false
+        ));
+    }
+
+    #[test]
+    fn suspend_if_idle_keeps_last_painted_frame_per_surface_and_stops_clock() {
+        let spec = Spec {
+            width: 16,
+            height: 8,
+            mask_start: 0,
+            scale: 1,
+            tint: None,
+            hovered: true,
+            selected: false,
+            placement: Placement::MemberList,
+        };
+        let start = Instant::now();
+        let mut cache = Cache::with_epoch(start);
+        let member_slot = Slot::new(42, Surface::MemberList);
+        let account_slot = Slot::new(42, Surface::Account);
+        cache.animations.insert(10, Some(clip(3, 8)));
+        cache.seen.extend([member_slot, account_slot]);
+        cache.prepare_slots_at(
+            &[(member_slot, 10, true), (account_slot, 10, true)],
+            &[(member_slot, 10), (account_slot, 10)],
+            &HashSet::new(),
+            start,
+        );
+        let f_member = cache
+            .frame_slot_at(member_slot, 10, &[], spec, start)
+            .unwrap();
+        let f_account = cache
+            .frame_slot_at(account_slot, 10, &[], spec, start)
+            .unwrap();
+        assert_eq!(cache.composed.len(), 2);
+
+        // Before HIDDEN_DETACH_AFTER, nothing is suspended.
+        assert!(
+            cache
+                .suspend_if_idle(start + std::time::Duration::from_secs(2))
+                .is_empty()
+        );
+        assert_eq!(cache.composed.len(), 2);
+
+        // Past HIDDEN_DETACH_AFTER, composed loops drain, clocks suspend, and each surface retains its painted frame.
+        let _retired = cache.suspend_if_idle(
+            start
+                + super::super::memory_release::HIDDEN_DETACH_AFTER
+                + std::time::Duration::from_secs(1),
+        );
+        assert!(cache.composed.is_empty());
+        assert!(cache.playing.is_empty());
+        assert!(cache.animations.is_empty());
+        assert!(Arc::ptr_eq(
+            &cache.frames[&member_slot].image,
+            &f_member.image
+        ));
+        assert!(Arc::ptr_eq(
+            &cache.frames[&account_slot].image,
+            &f_account.image
         ));
     }
 }

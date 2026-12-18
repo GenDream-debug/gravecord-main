@@ -83,11 +83,7 @@ pub fn bind(
     Err(last_err.unwrap_or_else(|| io::Error::other("no RPC web port available")))
 }
 
-async fn accept_loop(
-    listener: TcpListener,
-    shared: Arc<Shared>,
-    mut stop: watch::Receiver<bool>,
-) {
+async fn accept_loop(listener: TcpListener, shared: Arc<Shared>, mut stop: watch::Receiver<bool>) {
     let mut conns = JoinSet::new();
     loop {
         tokio::select! {
@@ -174,7 +170,10 @@ fn find_header_end(buf: &[u8]) -> Option<usize> {
     }
 }
 
-async fn read_http_head(mut stream: TcpStream, timeout: Duration) -> io::Result<(HttpHead, TcpStream)> {
+async fn read_http_head(
+    mut stream: TcpStream,
+    timeout: Duration,
+) -> io::Result<(HttpHead, TcpStream)> {
     let mut raw = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
     let header_end = tokio::time::timeout(timeout, async {
@@ -183,11 +182,17 @@ async fn read_http_head(mut stream: TcpStream, timeout: Duration) -> io::Result<
                 return Ok(end);
             }
             if raw.len() >= MAX_HTTP_HEAD {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "http head too large"));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "http head too large",
+                ));
             }
             let n = stream.read(&mut chunk).await?;
             if n == 0 {
-                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "eof before http headers"));
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "eof before http headers",
+                ));
             }
             raw.extend_from_slice(&chunk[..n]);
         }
@@ -265,7 +270,8 @@ async fn write_http(
 }
 
 async fn handle_connection(stream: TcpStream, shared: Arc<Shared>, stop: watch::Receiver<bool>) {
-    let Ok((head, mut stream)) = read_http_head(stream, shared.config.handshake_timeout).await else {
+    let Ok((head, mut stream)) = read_http_head(stream, shared.config.handshake_timeout).await
+    else {
         return;
     };
     let origin = head.headers.get("origin").map(String::as_str).unwrap_or("");
@@ -298,7 +304,12 @@ async fn handle_connection(stream: TcpStream, shared: Arc<Shared>, stop: watch::
             Scope::PrivateWeb
         } else {
             // Valid client_id requires an existing application in Directory; origin stays private only for Discord origins.
-            if shared.cache.application(shared.dir.as_ref(), client_id).await.is_none() {
+            if shared
+                .cache
+                .application(shared.dir.as_ref(), client_id)
+                .await
+                .is_none()
+            {
                 write_http(&mut stream, "401 Unauthorized", None, None).await;
                 return;
             }
@@ -400,7 +411,11 @@ async fn serve_ws(
             },
         },
     });
-    if ws.send(WsMessage::Text(ready.to_string().into())).await.is_err() {
+    if ws
+        .send(WsMessage::Text(ready.to_string().into()))
+        .await
+        .is_err()
+    {
         shared.active.fetch_sub(1, Ordering::SeqCst);
         return;
     }
@@ -464,14 +479,27 @@ fn valid_invite_code(code: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-fn optional_id(args: &serde_json::Map<String, Value>, camel: &str, snake: &str) -> Result<Option<String>, &'static str> {
-    let Some(val) = args.get(camel).or_else(|| args.get(snake)).filter(|v| !v.is_null()) else {
+fn optional_id(
+    args: &serde_json::Map<String, Value>,
+    camel: &str,
+    snake: &str,
+) -> Result<Option<String>, &'static str> {
+    let Some(val) = args
+        .get(camel)
+        .or_else(|| args.get(snake))
+        .filter(|v| !v.is_null())
+    else {
         return Ok(None);
     };
     let Some(text) = val.as_str() else {
         return Err("Optional invite field must be a string");
     };
-    if text.is_empty() || text.len() > 64 || !text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+    if text.is_empty()
+        || text.len() > 64
+        || !text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
         return Err("Invalid optional invite field");
     }
     Ok(Some(text.to_owned()))
@@ -506,7 +534,10 @@ fn handle_rpc_request(scope: Scope, shared: &Shared, request: &Value) -> Value {
                 return error_reply(
                     nonce,
                     cmd,
-                    RpcError::new(codes::INVALID_PERMISSIONS, "Not authenticated or invalid scope"),
+                    RpcError::new(
+                        codes::INVALID_PERMISSIONS,
+                        "Not authenticated or invalid scope",
+                    ),
                 );
             }
             let Some(args) = request.get("args").and_then(Value::as_object) else {
@@ -516,25 +547,37 @@ fn handle_rpc_request(scope: Scope, shared: &Shared, request: &Value) -> Value {
                     RpcError::new(codes::INVALID_PAYLOAD, "args must be an object"),
                 );
             };
-            let Some(code) = args.get("code").and_then(Value::as_str).filter(|c| valid_invite_code(c)) else {
+            let Some(code) = args
+                .get("code")
+                .and_then(Value::as_str)
+                .filter(|c| valid_invite_code(c))
+            else {
                 return error_reply(
                     nonce,
                     cmd,
                     RpcError::new(codes::INVALID_PAYLOAD, "Invalid invite code"),
                 );
             };
-            let target_channel_id = match optional_id(args, "targetChannelId", "target_channel_id") {
+            let target_channel_id = match optional_id(args, "targetChannelId", "target_channel_id")
+            {
                 Ok(v) => v,
-                Err(msg) => return error_reply(nonce, cmd, RpcError::new(codes::INVALID_PAYLOAD, msg)),
+                Err(msg) => {
+                    return error_reply(nonce, cmd, RpcError::new(codes::INVALID_PAYLOAD, msg));
+                }
             };
-            let target_message_id = match optional_id(args, "targetMessageId", "target_message_id") {
+            let target_message_id = match optional_id(args, "targetMessageId", "target_message_id")
+            {
                 Ok(v) => v,
-                Err(msg) => return error_reply(nonce, cmd, RpcError::new(codes::INVALID_PAYLOAD, msg)),
+                Err(msg) => {
+                    return error_reply(nonce, cmd, RpcError::new(codes::INVALID_PAYLOAD, msg));
+                }
             };
             let guild_scheduled_event_id =
                 match optional_id(args, "guildScheduledEventId", "guild_scheduled_event_id") {
                     Ok(v) => v,
-                    Err(msg) => return error_reply(nonce, cmd, RpcError::new(codes::INVALID_PAYLOAD, msg)),
+                    Err(msg) => {
+                        return error_reply(nonce, cmd, RpcError::new(codes::INVALID_PAYLOAD, msg));
+                    }
                 };
             shared.emit(Event::InviteBrowser {
                 code: code.to_owned(),
@@ -552,7 +595,10 @@ fn handle_rpc_request(scope: Scope, shared: &Shared, request: &Value) -> Value {
         _ => error_reply(
             nonce,
             cmd,
-            RpcError::new(codes::INVALID_PERMISSIONS, "Not authenticated or invalid scope"),
+            RpcError::new(
+                codes::INVALID_PERMISSIONS,
+                "Not authenticated or invalid scope",
+            ),
         ),
     }
 }
@@ -572,7 +618,11 @@ mod tests {
         fn assets(&self, _id: &str) -> BoxFuture<'_, Option<Vec<Value>>> {
             Box::pin(async { None })
         }
-        fn external_assets(&self, _id: &str, _urls: Vec<String>) -> BoxFuture<'_, Option<Vec<Value>>> {
+        fn external_assets(
+            &self,
+            _id: &str,
+            _urls: Vec<String>,
+        ) -> BoxFuture<'_, Option<Vec<Value>>> {
             Box::pin(async { None })
         }
         fn current_user(&self) -> Option<Value> {
@@ -610,7 +660,9 @@ mod tests {
             .unwrap();
         req.headers_mut()
             .insert("Origin", "https://discord.com".parse().unwrap());
-        let (mut ws, _) = tokio_tungstenite::connect_async(req).await.expect("ws connect");
+        let (mut ws, _) = tokio_tungstenite::connect_async(req)
+            .await
+            .expect("ws connect");
         let ready_txt = match ws.next().await.unwrap().unwrap() {
             WsMessage::Text(t) => t,
             other => panic!("expected text ready, got {other:?}"),
@@ -674,7 +726,10 @@ mod tests {
         let mut opt_buf = Vec::new();
         opt_stream.read_to_end(&mut opt_buf).await.unwrap();
         let opt_resp = String::from_utf8_lossy(&opt_buf);
-        assert!(opt_resp.starts_with("HTTP/1.1 204 No Content"), "{opt_resp}");
+        assert!(
+            opt_resp.starts_with("HTTP/1.1 204 No Content"),
+            "{opt_resp}"
+        );
         assert!(opt_resp.contains("Access-Control-Allow-Origin: https://canary.discord.com"));
 
         let payload = json!({

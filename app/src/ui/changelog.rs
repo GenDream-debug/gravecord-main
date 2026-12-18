@@ -410,7 +410,10 @@ impl Root {
                                 .justify_center()
                                 .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url)))
                                 .children(thumb.map(|pic| {
-                                    img(pic).size_full().object_fit(gpui::ObjectFit::Cover)
+                                    img(pic)
+                                        .size_full()
+                                        .rounded(px(7.))
+                                        .object_fit(gpui::ObjectFit::Cover)
                                 }))
                                 .child(
                                     div()
@@ -435,11 +438,12 @@ impl Root {
                                 .rounded(px(8.))
                                 .overflow_hidden()
                                 .bg(color("--background-base-lowest"))
-                                .children(
-                                    pic.map(|p| {
-                                        img(p).size_full().object_fit(gpui::ObjectFit::Cover)
-                                    }),
-                                )
+                                .children(pic.map(|p| {
+                                    img(p)
+                                        .size_full()
+                                        .rounded(px(8.))
+                                        .object_fit(gpui::ObjectFit::Cover)
+                                }))
                                 .into_any_element()
                         }
                     });

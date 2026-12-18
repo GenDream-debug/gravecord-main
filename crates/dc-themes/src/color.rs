@@ -23,15 +23,15 @@ fn parse_single_number(s: &str) -> Option<(f32, bool)> {
     if let Some(num) = s.strip_suffix("turn") {
         return num.trim().parse::<f32>().ok().map(|v| (v * 360.0, false));
     }
+    if let Some(num) = s.strip_suffix("grad") {
+        return num.trim().parse::<f32>().ok().map(|v| (v * 0.9, false));
+    }
     if let Some(num) = s.strip_suffix("rad") {
         return num
             .trim()
             .parse::<f32>()
             .ok()
             .map(|v| (v.to_degrees(), false));
-    }
-    if let Some(num) = s.strip_suffix("grad") {
-        return num.trim().parse::<f32>().ok().map(|v| (v * 0.9, false));
     }
     if let Some(num) = s.strip_suffix("px") {
         return num.trim().parse::<f32>().ok().map(|v| (v, false));
@@ -70,7 +70,13 @@ fn tokenize_calc(s: &str) -> Option<Vec<CalcTok>> {
         let unary_allowed = out.is_empty()
             || matches!(
                 out.last(),
-                Some(CalcTok::Plus | CalcTok::Minus | CalcTok::Star | CalcTok::Slash | CalcTok::LParen)
+                Some(
+                    CalcTok::Plus
+                        | CalcTok::Minus
+                        | CalcTok::Star
+                        | CalcTok::Slash
+                        | CalcTok::LParen
+                )
             );
         if b == b'(' {
             out.push(CalcTok::LParen);
@@ -260,7 +266,7 @@ pub fn split_top_level(s: &str, sep: char) -> Vec<&str> {
 }
 
 /// Splits top-level whitespace-delimited tokens (keeping `calc(...)` and nested functions intact).
-fn split_ws_top_level(s: &str) -> Vec<&str> {
+pub(crate) fn split_ws_top_level(s: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut depth = 0i32;
     let mut start: Option<usize> = None;
@@ -351,10 +357,7 @@ fn parse_hex(hex: &str) -> Option<u32> {
     let dup = |nib: &str| u32::from_str_radix(nib, 16).ok().map(|v| v * 17);
     match hex.len() {
         3 => Some(
-            (dup(&hex[0..1])? << 24)
-                | (dup(&hex[1..2])? << 16)
-                | (dup(&hex[2..3])? << 8)
-                | 0xff,
+            (dup(&hex[0..1])? << 24) | (dup(&hex[1..2])? << 16) | (dup(&hex[2..3])? << 8) | 0xff,
         ),
         4 => Some(
             (dup(&hex[0..1])? << 24)
@@ -739,7 +742,10 @@ mod tests {
         assert_eq!(parse_color("rgba(88, 101, 242, 0.5)"), Some(0x5865_f280));
         assert_eq!(parse_color("rgb(88 101 242 / 50%)"), Some(0x5865_f280));
         assert_eq!(parse_color("hsl(0, 100%, 50%)"), Some(0xff00_00ff));
-        assert_eq!(parse_color("hsl(calc(120 + 120) 100% 50%)"), Some(0x0000_ffff));
+        assert_eq!(
+            parse_color("hsl(calc(120 + 120) 100% 50%)"),
+            Some(0x0000_ffff)
+        );
 
         // Midnight-style oklch color: oklch(25% 0.01 260) -> dark slate
         let dark_slate = parse_color("oklch(25% 0.01 260)").expect("oklch parses");

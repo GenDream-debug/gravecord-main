@@ -84,13 +84,7 @@ pub(super) fn more_label(count: Option<u64>, listed: usize) -> Option<String> {
 /// `--shadow-high`, as the profile popout paints it.
 fn shadow_high() -> Vec<gpui::BoxShadow> {
     vec![
-        gpui::BoxShadow {
-            color: gpui::hsla(0., 0., 1., 0.08),
-            offset: point(px(0.), px(0.)),
-            blur_radius: px(0.),
-            spread_radius: px(1.),
-            inset: false,
-        },
+        super::shadow_border(),
         gpui::BoxShadow {
             color: gpui::hsla(0., 0., 0., 0.24),
             offset: point(px(0.), px(12.)),
@@ -112,13 +106,22 @@ impl Root {
         let Some(guild) = self.current_guild().map(|guild| guild.id) else {
             return;
         };
+        self.open_role_popout_in(guild, role, anchor, cx);
+    }
+
+    pub(super) fn open_role_popout_in(
+        &mut self,
+        guild: Id,
+        role: Option<Id>,
+        anchor: Bounds<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
         let role = role.unwrap_or(guild);
-        // `null == p`: a role the guild no longer has draws nothing.
-        let known = role == guild
-            || self
-                .current_guild()
-                .is_some_and(|guild| guild.roles.contains_key(&role));
-        if !known {
+        // `null == p`: a role the source guild no longer has draws nothing.
+        let Some(server) = self.stores.guild(guild) else {
+            return;
+        };
+        if role != guild && !server.roles.contains_key(&role) {
             return;
         }
         self.tip = None;
@@ -396,6 +399,7 @@ impl Root {
                     .child(super::keyboard::outside(
                         div()
                             .id("role-popout-card")
+                            .debug_selector(|| "role-popout-card".to_owned())
                             .occlude()
                             .popout("role-popout", PopKind::Translate, side)
                             .child(popout)

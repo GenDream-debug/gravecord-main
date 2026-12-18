@@ -13,7 +13,7 @@
 
 use super::tooltip::{Side, Tip};
 use super::voice_message::{Hub, Load, fraction_of};
-use super::{MONO, Root, color, icon};
+use super::{Root, color, icon};
 use crate::parity::Parity;
 use dc_state::{Attachment, Message};
 use dc_tokens::Theme;
@@ -172,8 +172,8 @@ pub(super) struct MediaBarLook {
     pub preview: f32,
     /// The preview shows (`opacity: .3` while the bar is hovered).
     pub preview_shown: bool,
-    /// The whole file is buffered (`buffer_s1cr3c`).
-    pub buffered: bool,
+    /// The fraction of the track buffered from the start, 0 to 1.
+    pub buffered: f32,
     pub bubble_text: String,
     /// Where the time bubble stands, 0 to 1: the pointer, or the progress while dragging.
     pub bubble_at: f32,
@@ -251,8 +251,8 @@ pub(super) fn media_bar_parts(look: MediaBarLook) -> (gpui::Div, gpui::Div, gpui
                 .rounded_r(px(3.))
                 .bg(rail),
         );
-    if buffered {
-        track = track.child(segment(1., color("--white"), 0.3));
+    if buffered > 0. {
+        track = track.child(segment(buffered.min(1.), color("--white"), 0.3));
     }
     track = track
         .child(segment(
@@ -414,7 +414,7 @@ impl Root {
             .flex_none()
             .m(px(4.))
             .h(px(12.))
-            .font_family(MONO)
+            .font_family(super::ui_code_font())
             .text_size(px(12.))
             .line_height(px(12.))
             .font_weight(FontWeight::MEDIUM)
@@ -532,7 +532,7 @@ impl Root {
             .w_full()
             .h(px(32.))
             .mt(px(4.))
-            .rounded(px(8.))
+            .rounded(px(super::theme_radii().sm_or(8.)))
             .bg(color("--opacity-black-40"))
             .child(div().flex_none().mr(px(8.)).child(play))
             .child(time)
@@ -568,7 +568,7 @@ impl Root {
             .w(px(432.))
             .max_w_full()
             .p(px(16.))
-            .rounded(px(8.))
+            .rounded(px(super::theme_radii().sm_or(8.)))
             .border_1()
             .border_color(color("--border-subtle"))
             .bg(color("--background-base-lower"))
@@ -765,7 +765,7 @@ impl Root {
             .p(px(16.))
             .border_1()
             .border_color(color("--border-subtle"))
-            .rounded(px(8.))
+            .rounded(px(super::theme_radii().sm_or(8.)))
             .bg(super::settings::client_theme::solid(
                 "--background-base-lower",
             ))
@@ -810,7 +810,7 @@ impl Root {
             fraction,
             preview,
             preview_shown: show,
-            buffered,
+            buffered: if buffered { 1. } else { 0. },
             bubble_text,
             bubble_at: preview,
         });

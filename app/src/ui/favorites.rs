@@ -442,6 +442,7 @@ impl Root {
                                             .absolute()
                                             .inset_0()
                                             .size_full()
+                                            .rounded_t(px(11.))
                                             .object_fit(gpui::ObjectFit::Fill),
                                     )
                                     .child(
@@ -1049,13 +1050,7 @@ impl Root {
         let selected = self.in_favorites();
         let row_key = "favorites";
         Some(
-            div()
-                .relative()
-                .w(px(72.))
-                .h(px(40.))
-                .flex_none()
-                .flex()
-                .justify_center()
+            crate::ui::rail_folders::tile()
                 .child(motion::rail::pill(row_key, selected, false))
                 .child(motion::hover_probe(motion::rail::hover_key(row_key)))
                 .child(
@@ -1601,6 +1596,7 @@ impl Root {
                     .unwrap_or_default();
                 let facts = channel_icon::Facts {
                     kind: channel.kind,
+                    linked_lobby: channel.linked_lobby_application_id.is_some(),
                     rules: false,
                     nsfw: channel.nsfw,
                     private: false,
@@ -1770,6 +1766,7 @@ impl Root {
         let selected = self.channel == Some(id);
         let facts = channel_icon::Facts {
             kind: channel.kind,
+            linked_lobby: channel.linked_lobby_application_id.is_some(),
             rules: false,
             nsfw: channel.nsfw,
             private: false,

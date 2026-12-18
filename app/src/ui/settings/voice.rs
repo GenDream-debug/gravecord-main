@@ -705,6 +705,7 @@ pub(super) fn windows_code(key: &str) -> Option<u32> {
         "pagedown" => "page down",
         "delete" => "del",
         "capslock" | "caps_lock" => "caps lock",
+        "numlock" | "num_lock" => "numpad clear",
         "menu" => "right meta",
         "!" => "1",
         "@" => "2",
@@ -733,6 +734,92 @@ pub(super) fn windows_code(key: &str) -> Option<u32> {
         .iter()
         .find(|(entry, _)| *entry == name)
         .map(|(_, code)| *code)
+}
+
+/// Keys whose GPUI `Keystroke::key` string collides with a numpad virtual key (`VK_NUMPAD0..9`
+/// and `VK_MULTIPLY`..`VK_DIVIDE`); numpad codes come first so `VK_DECIMAL` wins over `.`/`,` too.
+fn numpad_candidates(key: &str) -> &'static [u32] {
+    match key {
+        "0" => &[96, 48],
+        "1" => &[97, 49],
+        "2" => &[98, 50],
+        "3" => &[99, 51],
+        "4" => &[100, 52],
+        "5" => &[101, 53],
+        "6" => &[102, 54],
+        "7" => &[103, 55],
+        "8" => &[104, 56],
+        "9" => &[105, 57],
+        "*" => &[106, 56],
+        "+" => &[107, 187],
+        "-" => &[109, 189],
+        "." => &[110, 190],
+        "," => &[110, 188],
+        "/" => &[111, 191],
+        _ => &[],
+    }
+}
+
+/// The most recent matching press was appended by voice_key_down.
+pub(super) fn held_key_code(key: &str, held: &[u32]) -> Option<u32> {
+    let candidates = numpad_candidates(key);
+    held.iter()
+        .rev()
+        .copied()
+        .find(|code| candidates.contains(code))
+        .or_else(|| windows_code(key))
+}
+
+pub(super) fn resolved_key_down(key: &str, held: &[u32]) -> Option<u32> {
+    let candidates = numpad_candidates(key);
+    if !candidates.is_empty()
+        && !cfg!(test)
+        && !storage::is_capture_run()
+        && let Some(code) = dc_hotkey::resolve_key_code(candidates, held, true)
+    {
+        return Some(code);
+    }
+    windows_code(key)
+}
+
+pub(super) fn resolved_key_up(key: &str, held: &[u32]) -> Option<u32> {
+    let candidates = numpad_candidates(key);
+    if !candidates.is_empty() {
+        #[cfg(windows)]
+        if !cfg!(test) && !storage::is_capture_run() {
+            // The queue may report that our only matching digit is still
+            // down. In that case this release belonged to another press.
+            return dc_hotkey::resolve_key_code(candidates, held, false);
+        }
+        if let Some(&code) = candidates.iter().find(|code| held.contains(code)) {
+            return Some(code);
+        }
+    }
+    windows_code(key)
+}
+
+pub(super) fn resolved_key_down_parts(key: &str, held: &[[u32; 2]]) -> Option<u32> {
+    if numpad_candidates(key).is_empty() {
+        return windows_code(key);
+    }
+    let codes: Vec<u32> = held
+        .iter()
+        .filter(|[kind, _]| *kind == KEYBOARD_KEY)
+        .map(|[_, code]| *code)
+        .collect();
+    resolved_key_down(key, &codes)
+}
+
+pub(super) fn resolved_key_up_parts(key: &str, held: &[[u32; 2]]) -> Option<u32> {
+    if numpad_candidates(key).is_empty() {
+        return windows_code(key);
+    }
+    let codes: Vec<u32> = held
+        .iter()
+        .filter(|[kind, _]| *kind == KEYBOARD_KEY)
+        .map(|[_, code]| *code)
+        .collect();
+    resolved_key_up(key, &codes)
 }
 
 /// Every key of a keybind is down. Mouse and gamepad parts cannot be held in the window, so they never are.
@@ -1435,12 +1522,17 @@ impl Root {
                 self.kb_sync_hooks();
             }
             self.voice.device_open = None;
-            self.voice.camera.open = false;
-            self.voice_sync_select_flag();
-            // The incoming-call card's camera preview runs without this page.
-            if self.voice.camera.test.is_some() && self.dmc.incoming_preview.is_none() {
-                self.camera_test_stop(cx);
+            // The preview dialog owns the device and its picker independently
+            // of the settings page. Closing the dialog releases them.
+            if !matches!(self.voice.extra.dialog, Some(extra::Dialog::PreviewCamera)) {
+                self.voice.camera.open = false;
+                if (self.voice.camera.test.is_some() || self.voice.camera.call_preview)
+                    && self.dmc.incoming_preview.is_none()
+                {
+                    self.camera_test_stop(cx);
+                }
             }
+            self.voice_sync_select_flag();
             // A drag of the marked sliders of the other pages (text size, spacing, zoom...) is not the voice page's.
             if self
                 .voice
@@ -1556,6 +1648,8 @@ impl Root {
 
     fn stop_mic_test(&mut self, cx: &mut Context<Self>) {
         super::super::plugin_hooks::mic_loopback_tester::clear_panel_loopback();
+        // Never leave Mic Test's A/B raw bypass active once testing ends.
+        dc_voice::prefs().processing.set_test_bypass(false);
         let Some(test) = self.voice.mic_test.take() else {
             return;
         };
@@ -1598,7 +1692,6 @@ impl Root {
             self.voice_modifiers(keystroke.modifiers, cx);
         }
         let key = keystroke.key.as_str();
-        let code = windows_code(key);
         if self.voice.recording {
             // `esc` in a combo ends recording without saving it.
             if key == "escape" {
@@ -1607,7 +1700,7 @@ impl Root {
                 self.sync_ptt_hook();
                 self.kb_sync_hooks();
                 self.sync_mouse_record_tap();
-            } else if let Some(code) = code {
+            } else if let Some(code) = resolved_key_down_parts(key, &self.voice.recording_held) {
                 if self.has_modifier_record_tap() {
                     for modifier in current_mods {
                         self.record_part(KEYBOARD_KEY, modifier);
@@ -1618,7 +1711,7 @@ impl Root {
             cx.notify();
             return true;
         }
-        if let Some(code) = code
+        if let Some(code) = resolved_key_down(key, &self.voice.held)
             && !self.voice.held.contains(&code)
         {
             self.voice.held.push(code);
@@ -1635,8 +1728,12 @@ impl Root {
     ) {
         self.clips_key_up(keystroke, cx);
         self.kb_key_up(keystroke);
-        if let Some(code) = windows_code(&keystroke.key) {
+        if !self.voice.recording_held.is_empty()
+            && let Some(code) = resolved_key_up_parts(&keystroke.key, &self.voice.recording_held)
+        {
             self.release_recorded(KEYBOARD_KEY, code);
+        }
+        if let Some(code) = resolved_key_up(&keystroke.key, &self.voice.held) {
             self.voice.held.retain(|held| *held != code);
         }
         // Modifiers let go or switched with the key (their own change may never come).
@@ -1717,6 +1814,16 @@ impl Root {
     /// Push to talk is the voice mode now.
     pub(in crate::ui) fn kb_push_to_talk(&self) -> bool {
         self.voice.stored.effective().push_to_talk
+    }
+
+    /// The focused window handles push to talk even when the global hook is unavailable.
+    #[cfg(windows)]
+    pub(super) fn active_ptt_shortcut(&self) -> Option<&[[u32; 3]]> {
+        ((self.call.as_ref().is_some_and(|call| call.connected)
+            || self.voice.mic_test.is_some()
+            || self.clips_mic_active())
+            && self.kb_push_to_talk())
+        .then_some(self.voice.stored.shortcut.as_slice())
     }
 
     /// The modifier keys down as the window last saw them.
@@ -1888,7 +1995,8 @@ impl Root {
         let wanted = !storage::is_capture_run()
             && !self.voice.recording
             && (self.call.as_ref().is_some_and(|call| call.connected)
-                || self.voice.mic_test.is_some())
+                || self.voice.mic_test.is_some()
+                || self.clips_mic_active())
             && stored.effective().push_to_talk
             && !stored.shortcut.is_empty();
         if !wanted {
@@ -2310,7 +2418,7 @@ impl Root {
                     .size(px(grabber))
                     .rounded_full()
                     .border_1()
-                    .border_color(color("--border-normal"))
+                    .border_color(color(super::client_theme::slider_grabber_border_token()))
                     .bg(gpui::white())
                     .when(!disabled, |this| {
                         this.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -2958,6 +3066,15 @@ impl Root {
             0.
         };
         let raw_shift = (to_eight(meter_width * (100. - raw_progress) / 100.) - meter_width).abs();
+        let dsp_badge = if telem.bypass_active {
+            "Bypassed · 0 ms".to_owned()
+        } else {
+            format!(
+                "~{} ms · {:.1} ms/frame",
+                telem.latency_ms,
+                telem.frame_us as f32 / 1000.0
+            )
+        };
         let meter: AnyElement = if testing {
             div()
                 .flex()
@@ -2987,28 +3104,79 @@ impl Root {
                         .flex()
                         .items_center()
                         .justify_between()
+                        .gap(px(8.))
                         .text_size(px(11.))
                         .text_color(color("--text-subtle"))
-                        .child(format!(
-                            "Raw {:.0} dB → Clean {:.0} dB · NR −{:.1} dB",
-                            telem.raw_db, telem.denoised_db, telem.reduction_db
-                        ))
                         .child(
                             div()
-                                .px(px(6.))
-                                .py(px(1.))
-                                .rounded(px(4.))
-                                .bg(if telem.vad_active {
-                                    color("--green-360")
-                                } else {
-                                    color("--background-mod-normal")
-                                })
-                                .text_color(if telem.vad_active {
-                                    gpui::white().into()
-                                } else {
-                                    color("--text-subtle")
-                                })
-                                .child(if telem.vad_active { "Speech" } else { "Quiet" }),
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(format!(
+                                    "Raw {:.0} dB → Clean {:.0} dB · NR −{:.1} dB",
+                                    telem.raw_db, telem.denoised_db, telem.reduction_db
+                                ))
+                                .child(
+                                    div()
+                                        .px(px(6.))
+                                        .py(px(1.))
+                                        .rounded(px(4.))
+                                        .bg(color("--background-mod-normal"))
+                                        .text_color(color("--text-muted"))
+                                        .child(dsp_badge),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .id("voice-mic-test-bypass")
+                                        .px(px(6.))
+                                        .py(px(1.))
+                                        .rounded(px(4.))
+                                        .cursor_pointer()
+                                        .bg(if telem.bypass_active {
+                                            color("--yellow-300")
+                                        } else {
+                                            color("--background-mod-normal")
+                                        })
+                                        .text_color(if telem.bypass_active {
+                                            color("--primary-800")
+                                        } else {
+                                            color("--text-strong")
+                                        })
+                                        .hover(|style| style.bg(color("--background-mod-strong")))
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            let next = !telem.bypass_active;
+                                            dc_voice::prefs().processing.set_test_bypass(next);
+                                            cx.notify();
+                                        }))
+                                        .child(if telem.bypass_active {
+                                            "Raw (Bypassed)"
+                                        } else {
+                                            "Hear Raw (Bypass)"
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(6.))
+                                        .py(px(1.))
+                                        .rounded(px(4.))
+                                        .bg(if telem.vad_active {
+                                            color("--green-360")
+                                        } else {
+                                            color("--background-mod-normal")
+                                        })
+                                        .text_color(if telem.vad_active {
+                                            gpui::white().into()
+                                        } else {
+                                            color("--text-subtle")
+                                        })
+                                        .child(if telem.vad_active { "Speech" } else { "Quiet" }),
+                                ),
                         ),
                 )
                 .into_any_element()
@@ -3356,6 +3524,41 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn the_preview_dialog_keeps_its_picture_and_picker_until_it_closes() {
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let mut app = gpui::TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    assert!(!root.voice_page_visible());
+                    root.voice.extra.dialog = Some(extra::Dialog::PreviewCamera);
+                    root.camera_test_synthetic(cx);
+                    root.voice.camera.open = true;
+                    for _ in 0..3 {
+                        root.sync_voice_page(cx);
+                        assert!(root.camera_test_image().is_some());
+                        assert!(root.voice.camera.open);
+                    }
+                    assert!(root.voice_dialog_close(cx));
+                    root.sync_voice_page(cx);
+                    assert!(!root.voice.camera.open);
+                    assert!(root.camera_test_image().is_none());
+                    // A settings test without a visible owner still stops.
+                    root.camera_test_synthetic(cx);
+                    root.sync_voice_page(cx);
+                    assert!(root.camera_test_image().is_none());
+                });
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
 
     /// Drives one [`TalkSources`] and returns what the engine was last told.
     fn talk(sources: &TalkSources, engine: &mut bool, source: Talk, held: bool) -> bool {
@@ -3816,6 +4019,33 @@ mod tests {
             [KEYBOARD_KEY, 162, WINDOWS],
             [MOUSE_BUTTON, 3, WINDOWS]
         ]));
+    }
+
+    #[test]
+    fn numpad_and_main_keys_stay_distinct_and_release_matching_held_code() {
+        assert_eq!(shortcut_text(&[[KEYBOARD_KEY, 99, WINDOWS]]), "NUMPAD 3");
+        assert_eq!(shortcut_text(&[[KEYBOARD_KEY, 51, WINDOWS]]), "3");
+        assert!(!shortcut_down(&[[KEYBOARD_KEY, 99, WINDOWS]], &[51]));
+        assert!(shortcut_down(&[[KEYBOARD_KEY, 99, WINDOWS]], &[99]));
+        assert!(!shortcut_down(&[[KEYBOARD_KEY, 51, WINDOWS]], &[99]));
+
+        for (digit, numpad_vk, main_vk) in [("0", 96, 48), ("3", 99, 51), ("9", 105, 57)] {
+            assert_eq!(resolved_key_up(digit, &[numpad_vk]), Some(numpad_vk));
+            assert_eq!(resolved_key_up(digit, &[main_vk]), Some(main_vk));
+            assert_eq!(resolved_key_up(digit, &[]), Some(main_vk));
+        }
+        for (sym, numpad_vk, main_vk) in [
+            ("*", 106, 56),
+            ("+", 107, 187),
+            ("-", 109, 189),
+            (".", 110, 190),
+            (",", 110, 188),
+            ("/", 111, 191),
+        ] {
+            assert_eq!(resolved_key_up(sym, &[numpad_vk]), Some(numpad_vk));
+            assert_eq!(resolved_key_up(sym, &[main_vk]), Some(main_vk));
+        }
+        assert_eq!(windows_code("numlock"), Some(144));
     }
 
     /// Reduce Room Echo is off on a first start (nothing stored), and a choice survives a save and a load; the

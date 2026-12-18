@@ -2099,6 +2099,15 @@ mod tests {
     use tokio_tungstenite::tungstenite::Message;
 
     async fn http_stub(replies: Vec<(u16, String)>) -> (String, JoinHandle<Vec<String>>) {
+        let (base, task, _) = http_stub_counted(replies).await;
+        (base, task)
+    }
+
+    /// `http_stub` with the number of requests received so far, for tests whose player reacts to a request.
+    async fn http_stub_counted(
+        replies: Vec<(u16, String)>,
+    ) -> (String, JoinHandle<Vec<String>>, watch::Receiver<usize>) {
+        let (count_tx, count_rx) = watch::channel(0);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let task = tokio::spawn(async move {
@@ -2112,6 +2121,7 @@ mod tests {
                 let mut buf = [0u8; 4096];
                 let n = stream.read(&mut buf).await.unwrap_or(0);
                 seen.push(String::from_utf8_lossy(&buf[..n]).into_owned());
+                let _ = count_tx.send(seen.len());
                 let head = format!(
                     "HTTP/1.1 {status} Stub\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
                     body.len()
@@ -2121,7 +2131,7 @@ mod tests {
             }
             seen
         });
-        (format!("http://{addr}"), task)
+        (format!("http://{addr}"), task, count_rx)
     }
 
     fn loopback_spotify(
@@ -2946,8 +2956,8 @@ mod tests {
     async fn large_initial_drift_seeks_immediately_without_settle_delay() {
         let (discord_base, _broker) =
             http_stub(vec![(200, r#"{"access_token":"tok"}"#.into())]).await;
-        let (api_base, api_task) =
-            http_stub(vec![(204, String::new()), (204, String::new())]).await;
+        let (api_base, api_task, mut requests) =
+            http_stub_counted(vec![(204, String::new()), (204, String::new())]).await;
         let api = loopback_spotify(discord_base, api_base, "ws://127.0.0.1:1/".into());
         let (updates, _rx) = mpsc::unbounded_channel();
         let (obs_tx, mut obs_rx) = watch::channel(None);
@@ -2959,7 +2969,7 @@ mod tests {
 
         let pusher = obs_tx.clone();
         tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(15)).await;
+            let _ = requests.wait_for(|n| *n >= 1).await;
             // Simulate Spotify Desktop ignoring position_ms and starting at 0:00.
             let _ = pusher.send(Some(ObservedPlayer {
                 captured_mono: Instant::now(),
@@ -2971,7 +2981,7 @@ mod tests {
                 is_ad: false,
                 position_ms: 0,
             }));
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            let _ = requests.wait_for(|n| *n >= 2).await;
             let _ = pusher.send(Some(ObservedPlayer {
                 captured_mono: Instant::now(),
                 captured_server_ms: now_ms + 40,

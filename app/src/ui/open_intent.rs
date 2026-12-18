@@ -151,11 +151,7 @@ impl Root {
     /// The direct message `open_dm_with` opens for `user`, when there is one (a quick switcher result of a person). A
     /// DM is never created ahead.
     pub(super) fn dm_channel_of(&self, user: Id) -> Option<Id> {
-        self.stores
-            .private_channels
-            .iter()
-            .find(|dm| dm.recipients == [user])
-            .map(|dm| dm.id)
+        self.dm_channel_for_user(user)
     }
 }
 

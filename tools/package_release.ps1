@@ -53,10 +53,20 @@ Copy-Item (Join-Path $repoRoot "LICENSE") (Join-Path $stageDir "LICENSE") -Force
 
 $assetsDst = Join-Path $stageDir "app\assets"
 New-Item -ItemType Directory -Force -Path $assetsDst | Out-Null
-Copy-Item (Join-Path $repoRoot "app\assets\*") $assetsDst -Recurse -Force
-# Never ship a stale local build placed next to the runtime assets.
-$staleExe = Join-Path $assetsDst "gravecord.exe"
-if (Test-Path $staleExe) { Remove-Item $staleExe -Force }
+$assetsSrc = Join-Path $repoRoot "app\assets"
+Get-ChildItem -Path $assetsSrc -Recurse -File | ForEach-Object {
+    $rel = $_.FullName.Substring($assetsSrc.Length).TrimStart('\', '/')
+    $lowerName = $_.Name.ToLowerInvariant()
+    $relParts = $rel.ToLowerInvariant() -split '[\\/]'
+    # Never ship executables (e.g. a stale local build in app/assets/gravecord.exe) or user data/caches.
+    if ($lowerName -match '\.(exe|pdb|log|db|db-wal|db-shm|sqlite|sqlite3|bak)$') { return }
+    if ($lowerName -eq 'storage.json' -or $lowerName -eq 'storage.json.bak' -or $lowerName.StartsWith('.env')) { return }
+    if ($relParts -contains 'local_cosmetics_cache' -or $relParts -contains 'banners' -or $relParts -contains 'logs') { return }
+    $target = Join-Path $assetsDst $rel
+    $targetParent = Split-Path -Parent $target
+    if (-not (Test-Path $targetParent)) { New-Item -ItemType Directory -Force -Path $targetParent | Out-Null }
+    Copy-Item $_.FullName $target -Force
+}
 
 # Copy the VC++ 14.x x64 runtime DLLs next to the exe so the portable folder runs on a clean machine.
 # Discover the Visual Studio installation(s) on this machine: vswhere + the env that vcvars64.bat sets,
@@ -124,11 +134,58 @@ $crtDlls = $crtDlls | Sort-Object Name -Unique
 if (-not $crtDlls) {
     throw "VC++ x64 CRT redistributable DLLs not found; cannot build a self-contained portable package"
 }
+$dllAllowPattern = '^(vcruntime140.*\.dll|msvcp140.*\.dll|concrt140\.dll|vccorlib140\.dll)$'
 foreach ($dll in $crtDlls) {
-    Copy-Item $dll.FullName (Join-Path $stageDir $dll.Name) -Force
+    if ($dll.Name.ToLowerInvariant() -match $dllAllowPattern) {
+        Copy-Item $dll.FullName (Join-Path $stageDir $dll.Name) -Force
+    }
+}
+
+# Strict pre-zip allowlist & user-data audit so releases can NEVER ship user files or stale app/assets/gravecord.exe.
+$stagedFiles = Get-ChildItem -Path $stageDir -Recurse -File
+foreach ($f in $stagedFiles) {
+    $rel = $f.FullName.Substring($stageDir.Length).TrimStart('\', '/').Replace('\', '/')
+    $lowerRel = $rel.ToLowerInvariant()
+    $parts = $lowerRel -split '/'
+    $name = $parts[-1]
+    if ($name -eq 'storage.json' -or $name -eq 'storage.json.bak' -or $name -match '\.(db|db-wal|db-shm|sqlite|sqlite3|log|bak)$' -or $name.StartsWith('.env')) {
+        throw "Refusing to package forbidden user file: $rel"
+    }
+    if ($parts -contains 'local_cosmetics_cache' -or $parts -contains 'banners' -or $parts -contains 'logs') {
+        throw "Refusing to package forbidden user directory entry: $rel"
+    }
+    if ($parts.Count -eq 1) {
+        $okRoot = ($name -eq 'gravecord.exe' -or $name -eq 'license' -or $name -eq 'license.txt' -or ($name -match $dllAllowPattern))
+        if (-not $okRoot) {
+            throw "Refusing to package unexpected root file: $rel"
+        }
+    } elseif ($parts[0] -eq 'app' -and $parts[1] -eq 'assets') {
+        if ($name.EndsWith('.exe')) {
+            throw "Refusing to package executable inside app/assets: $rel"
+        }
+    } else {
+        throw "Refusing to package unexpected path outside allowlist: $rel"
+    }
 }
 
 Compress-Archive -Path (Join-Path $stageDir "*") -DestinationPath $zipPath -CompressionLevel Optimal -Force
+
+# Post-zip verification against the exact archive entries.
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$archive = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+try {
+    foreach ($entry in $archive.Entries) {
+        if (-not $entry.Name) { continue }
+        $norm = $entry.FullName.Replace('\', '/').ToLowerInvariant()
+        if ($norm -match '(^|/)(storage\.json(\.bak)?|local_cosmetics_cache|banners|logs)(/|$)' -or
+            $norm -match '\.(db|db-wal|db-shm|sqlite|sqlite3|log|bak)$' -or
+            ($norm.EndsWith('.exe') -and $norm -ne 'gravecord.exe')) {
+            throw "Archive audit failed for entry: $($entry.FullName)"
+        }
+    }
+} finally {
+    $archive.Dispose()
+}
 
 $zipHash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
 $exeHash = (Get-FileHash (Join-Path $stageDir "gravecord.exe") -Algorithm SHA256).Hash.ToLowerInvariant()

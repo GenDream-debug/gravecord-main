@@ -461,14 +461,21 @@ pub fn sps_dimensions(sps: &[u8]) -> Option<(u32, u32)> {
         3 => (1u32, field_factor),
         _ => return None,
     };
-    let raw_w = head.pic_width_in_mbs_minus1.checked_add(1)?.checked_mul(16)?;
+    let raw_w = head
+        .pic_width_in_mbs_minus1
+        .checked_add(1)?
+        .checked_mul(16)?;
     let raw_h = head
         .pic_height_in_map_units_minus1
         .checked_add(1)?
         .checked_mul(16)?
         .checked_mul(field_factor)?;
-    let trim_x = crop_left.checked_add(crop_right)?.checked_mul(crop_unit_x)?;
-    let trim_y = crop_top.checked_add(crop_bottom)?.checked_mul(crop_unit_y)?;
+    let trim_x = crop_left
+        .checked_add(crop_right)?
+        .checked_mul(crop_unit_x)?;
+    let trim_y = crop_top
+        .checked_add(crop_bottom)?
+        .checked_mul(crop_unit_y)?;
     let width = raw_w.checked_sub(trim_x)?;
     let height = raw_h.checked_sub(trim_y)?;
     (width > 0 && height > 0).then_some((width, height))

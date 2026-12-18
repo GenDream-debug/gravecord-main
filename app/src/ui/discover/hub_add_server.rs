@@ -129,7 +129,7 @@ impl Root {
     ) {
         let new_guild_name = cx.new(|cx| {
             let mut ed = Editor::new(editor_style(), cx);
-            ed.set_single_line(true);
+            ed.set_scrolling_single_line();
             ed.set_placeholder(dc_intl::tr("Server Name").to_owned());
             ed
         });
@@ -250,7 +250,13 @@ impl Root {
             .flex()
             .items_center()
             .justify_center()
-            .when_some(pic, |b, picture| b.child(img(picture).size(px(size))))
+            .when_some(pic, |b, picture| {
+                b.child(
+                    img(picture)
+                        .size(px(size))
+                        .rounded(px((size * 0.3).round())),
+                )
+            })
             .when(
                 !self.images.contains_key(&format!("guild:{}", entry.id)),
                 |b| {
@@ -686,6 +692,7 @@ impl Root {
                                         div()
                                             .flex_1()
                                             .min_w(px(0.))
+                                            .overflow_hidden()
                                             .child(modal.new_guild_name.clone()),
                                     ),
                             ),

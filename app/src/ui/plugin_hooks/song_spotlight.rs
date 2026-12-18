@@ -783,7 +783,7 @@ impl Root {
             .flex()
             .items_center()
             .justify_center()
-            .children(cover.map(|im| img(im).size_full()));
+            .children(cover.map(|im| img(im).size_full().rounded(px(6.))));
         let tip = format_cover_tooltip(song, &render);
         let cover_wrapped = self.with_tip(
             format!("ss-cover-tip-{idx}-{}", song.id),

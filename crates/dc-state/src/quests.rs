@@ -365,7 +365,8 @@ impl QuestTask {
                 .map(str::to_owned),
             video_url: opt_str(&video["url"]),
             video_low_res_url: opt_str(&low_res["url"]),
-            video_thumbnail: opt_str(&video["thumbnail"]).or_else(|| opt_str(&low_res["thumbnail"])),
+            video_thumbnail: opt_str(&video["thumbnail"])
+                .or_else(|| opt_str(&low_res["thumbnail"])),
             video_width: video["width"].as_u64().and_then(|n| u32::try_from(n).ok()),
             video_height: video["height"].as_u64().and_then(|n| u32::try_from(n).ok()),
         }
@@ -549,7 +550,9 @@ impl QuestConfig {
                         .or_else(|| item["application_id"].as_str())
                         .filter(|s| !s.is_empty());
                     if let Some(id) = id
-                        && !linked_applications.iter().any(|existing: &String| existing == id)
+                        && !linked_applications
+                            .iter()
+                            .any(|existing: &String| existing == id)
                     {
                         linked_applications.push(id.to_owned());
                     }
@@ -730,7 +733,11 @@ impl QuestConfig {
     /// Video asset path from `task_config_v2.tasks[].assets` (`video.url`, falling back to
     /// `video_low_res.url`), then `video_metadata.assets`.
     pub fn video_asset_path(&self, prefer_mobile: bool) -> Option<&str> {
-        for task in self.ordered_video_tasks(prefer_mobile).into_iter().flatten() {
+        for task in self
+            .ordered_video_tasks(prefer_mobile)
+            .into_iter()
+            .flatten()
+        {
             if let Some(url) = task.video_url.as_deref().filter(|s| !s.is_empty()) {
                 return Some(url);
             }
@@ -746,7 +753,11 @@ impl QuestConfig {
 
     /// Video poster asset path from the watch-video task, falling back to `video_metadata` and `config.assets`.
     pub fn video_thumbnail_path(&self, prefer_mobile: bool) -> Option<&str> {
-        for task in self.ordered_video_tasks(prefer_mobile).into_iter().flatten() {
+        for task in self
+            .ordered_video_tasks(prefer_mobile)
+            .into_iter()
+            .flatten()
+        {
             if let Some(thumb) = task.video_thumbnail.as_deref().filter(|s| !s.is_empty()) {
                 return Some(thumb);
             }
@@ -763,7 +774,11 @@ impl QuestConfig {
 
     /// Display dimensions for the watch-video task, if reported.
     pub fn video_dimensions(&self, prefer_mobile: bool) -> Option<(u32, u32)> {
-        for task in self.ordered_video_tasks(prefer_mobile).into_iter().flatten() {
+        for task in self
+            .ordered_video_tasks(prefer_mobile)
+            .into_iter()
+            .flatten()
+        {
             if let (Some(w), Some(h)) = (task.video_width, task.video_height)
                 && w > 0
                 && h > 0
@@ -2688,11 +2703,34 @@ mod tests {
             .unwrap()
         };
 
-        assert_eq!(with_platforms(json!([0]), json!({})).config.claim_platform(), 0);
-        assert_eq!(with_platforms(json!([4]), json!({})).config.claim_platform(), 4);
-        assert_eq!(with_platforms(json!([1, 4]), json!({})).config.claim_platform(), 4);
-        assert_eq!(with_platforms(json!([2]), json!({})).config.claim_platform(), 2);
-        assert_eq!(with_platforms(json!([]), json!({})).config.claim_platform(), 0);
+        assert_eq!(
+            with_platforms(json!([0]), json!({}))
+                .config
+                .claim_platform(),
+            0
+        );
+        assert_eq!(
+            with_platforms(json!([4]), json!({}))
+                .config
+                .claim_platform(),
+            4
+        );
+        assert_eq!(
+            with_platforms(json!([1, 4]), json!({}))
+                .config
+                .claim_platform(),
+            4
+        );
+        assert_eq!(
+            with_platforms(json!([2]), json!({}))
+                .config
+                .claim_platform(),
+            2
+        );
+        assert_eq!(
+            with_platforms(json!([]), json!({})).config.claim_platform(),
+            0
+        );
 
         let sealed = with_platforms(
             json!([4]),
@@ -2710,7 +2748,10 @@ mod tests {
             sealed.metadata_sealed.as_deref(),
             sealed.traffic_metadata_sealed.as_deref(),
         );
-        assert_eq!(enroll.body.as_ref().unwrap()["metadata_sealed"], json!("sealed-meta-blob"));
+        assert_eq!(
+            enroll.body.as_ref().unwrap()["metadata_sealed"],
+            json!("sealed-meta-blob")
+        );
         assert_eq!(
             enroll.body.as_ref().unwrap()["traffic_metadata_sealed"],
             json!("sealed-traffic-blob")
@@ -2724,7 +2765,10 @@ mod tests {
             sealed.traffic_metadata_sealed.as_deref(),
         );
         assert_eq!(claim.body.as_ref().unwrap()["platform"], json!(4));
-        assert_eq!(claim.body.as_ref().unwrap()["metadata_sealed"], json!("sealed-meta-blob"));
+        assert_eq!(
+            claim.body.as_ref().unwrap()["metadata_sealed"],
+            json!("sealed-meta-blob")
+        );
         assert_eq!(
             claim.body.as_ref().unwrap()["traffic_metadata_sealed"],
             json!("sealed-traffic-blob")
@@ -2799,9 +2843,18 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(watch_quest.config.video_asset_path(false), Some("hd.mp4"));
-        assert_eq!(watch_quest.config.video_asset_path(true), Some("mobile.mp4"));
-        assert_eq!(watch_quest.config.video_thumbnail_path(false), Some("thumb.jpg"));
-        assert_eq!(watch_quest.config.video_dimensions(false), Some((1920, 1080)));
+        assert_eq!(
+            watch_quest.config.video_asset_path(true),
+            Some("mobile.mp4")
+        );
+        assert_eq!(
+            watch_quest.config.video_thumbnail_path(false),
+            Some("thumb.jpg")
+        );
+        assert_eq!(
+            watch_quest.config.video_dimensions(false),
+            Some((1920, 1080))
+        );
 
         let metadata_quest = Quest::from_value(&json!({
             "id": "watch_meta",
@@ -2826,9 +2879,18 @@ mod tests {
         }))
         .unwrap();
         assert!(metadata_quest.is_watch_video());
-        assert_eq!(metadata_quest.config.video_asset_path(false), Some("meta.mp4"));
-        assert_eq!(metadata_quest.config.video_thumbnail_path(false), Some("meta_thumb.jpg"));
-        assert_eq!(metadata_quest.config.video_dimensions(false), Some((1280, 720)));
+        assert_eq!(
+            metadata_quest.config.video_asset_path(false),
+            Some("meta.mp4")
+        );
+        assert_eq!(
+            metadata_quest.config.video_thumbnail_path(false),
+            Some("meta_thumb.jpg")
+        );
+        assert_eq!(
+            metadata_quest.config.video_dimensions(false),
+            Some((1280, 720))
+        );
     }
 
     #[test]
@@ -2886,9 +2948,24 @@ mod tests {
             .unwrap()
         };
 
-        assert_eq!(make(reward::VIRTUAL_CURRENCY, json!([4])).config.claim_platform(), 0);
-        assert_eq!(make(reward::COLLECTIBLE, json!([1, 4])).config.claim_platform(), 0);
-        assert_eq!(make(reward::REWARD_CODE, json!([4])).config.claim_platform(), 0);
+        assert_eq!(
+            make(reward::VIRTUAL_CURRENCY, json!([4]))
+                .config
+                .claim_platform(),
+            0
+        );
+        assert_eq!(
+            make(reward::COLLECTIBLE, json!([1, 4]))
+                .config
+                .claim_platform(),
+            0
+        );
+        assert_eq!(
+            make(reward::REWARD_CODE, json!([4]))
+                .config
+                .claim_platform(),
+            0
+        );
         assert_eq!(make(reward::IN_GAME, json!([4])).config.claim_platform(), 4);
         assert_eq!(make(reward::IN_GAME, json!([2])).config.claim_platform(), 2);
     }

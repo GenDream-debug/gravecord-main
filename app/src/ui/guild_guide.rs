@@ -146,12 +146,17 @@ impl Root {
         let bounds = anchors
             .get(format!("capture-channel-{id}").as_str())
             .ok_or(None)?;
-        let panel_top = viewport.height - self.user_panel_height.unwrap_or(px(58.)) - px(8.);
-        if bounds.left() < px(72.) || bounds.right() > px(self.combined_sidebar_width()) {
+        let panel_top = viewport.height
+            - self.user_panel_height.unwrap_or(px(58.))
+            - px(8. + super::rail_inset(true));
+        let channels_top = px(82. + super::rail_inset(false));
+        if bounds.left() < px(Self::side_rail_width())
+            || bounds.right() > px(self.combined_sidebar_width())
+        {
             return Err(None);
         }
-        if bounds.top() < px(82.) {
-            return Err(Some(f32::from(bounds.top() - px(82.)) - 120.));
+        if bounds.top() < channels_top {
+            return Err(Some(f32::from(bounds.top() - channels_top) - 120.));
         }
         if bounds.bottom() > panel_top {
             return Err(Some(f32::from(bounds.bottom() - panel_top) + 120.));
@@ -532,47 +537,55 @@ impl Root {
                         .bg(color("--background-mod-subtle")),
                 );
         }
+        let density = self.ui_density();
+        let row_h = density.channel_row_height();
+        let space_xs = density.space_xs();
         Some(
             rows.child(
-                div().flex_none().h(px(34.)).pt(px(1.)).pl(px(8.)).child(
-                    div()
-                        .id("guild-guide-link")
-                        .parity("guild-guide-link")
-                        .h(px(32.))
-                        .w(px(self.sidebar_row_width()))
-                        .px(px(8.))
-                        .rounded(px(8.))
-                        .when(self.guild_guide_open, |row| {
-                            row.bg(color("--background-mod-normal"))
-                        })
-                        .hover(|style| style.bg(color("--background-mod-subtle")))
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .on_click(cx.listener(|this, _, _, cx| this.open_guild_guide(cx)))
-                        .child(icon(
-                            "ob_signpost",
-                            20.,
-                            if self.guild_guide_open {
-                                "--text-strong"
-                            } else {
-                                "--channels-default"
-                            },
-                        ))
-                        .child(
-                            div()
-                                .text_size(px(16.))
-                                .line_height(px(24.))
-                                .font_weight(FontWeight(500.))
-                                .text_color(color(if self.guild_guide_open {
+                div()
+                    .flex_none()
+                    .h(px(row_h))
+                    .pt(px(1.))
+                    .pl(px(space_xs))
+                    .child(
+                        div()
+                            .id("guild-guide-link")
+                            .parity("guild-guide-link")
+                            .h(px(row_h - 2.))
+                            .w(px(self.sidebar_row_width() + 8. - space_xs))
+                            .px(px(space_xs))
+                            .rounded(px(8.))
+                            .when(self.guild_guide_open, |row| {
+                                row.bg(color("--background-mod-normal"))
+                            })
+                            .hover(|style| style.bg(color("--background-mod-subtle")))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap(px(space_xs))
+                            .on_click(cx.listener(|this, _, _, cx| this.open_guild_guide(cx)))
+                            .child(icon(
+                                "ob_signpost",
+                                20.,
+                                if self.guild_guide_open {
                                     "--text-strong"
                                 } else {
                                     "--channels-default"
-                                }))
-                                .child("Server Guide"),
-                        ),
-                ),
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .text_size(px(16.))
+                                    .line_height(px(24.))
+                                    .font_weight(FontWeight(500.))
+                                    .text_color(color(if self.guild_guide_open {
+                                        "--text-strong"
+                                    } else {
+                                        "--channels-default"
+                                    }))
+                                    .child("Server Guide"),
+                            ),
+                    ),
             )
             .into_any_element(),
         )

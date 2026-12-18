@@ -32,7 +32,9 @@ pub fn embed_url(url: &str) -> Option<String> {
     let valid = |id: &str| {
         !id.is_empty()
             && id.len() <= 32
-            && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     };
     let param = |name: &str| {
         query
@@ -60,7 +62,10 @@ pub fn embed_url(url: &str) -> Option<String> {
         return None;
     }
     let already = matches!(segments.as_slice(), ["embed", ..])
-        && matches!(host.as_str(), "www.youtube.com" | "www.youtube-nocookie.com");
+        && matches!(
+            host.as_str(),
+            "www.youtube.com" | "www.youtube-nocookie.com"
+        );
     if already {
         return Some(url.to_owned());
     }
@@ -436,13 +441,20 @@ mod tests {
             ("https://www.youtube.com/watch?v=dQw4w9WgXcQ&start=42", "42"),
             ("https://www.youtube.com/shorts/dQw4w9WgXcQ?t=5#x", "5"),
         ] {
-            assert_eq!(embed_url(url), Some(format!("{base}?start={start}")), "{url}");
+            assert_eq!(
+                embed_url(url),
+                Some(format!("{base}?start={start}")),
+                "{url}"
+            );
         }
         assert_eq!(
             embed_url("https://youtu.be/dQw4w9WgXcQ?t=0").as_deref(),
             Some(base)
         );
-        assert_eq!(embed_url("https://youtu.be/dQw4w9WgXcQ?t=zz").as_deref(), Some(base));
+        assert_eq!(
+            embed_url("https://youtu.be/dQw4w9WgXcQ?t=zz").as_deref(),
+            Some(base)
+        );
     }
 
     #[test]

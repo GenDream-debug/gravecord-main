@@ -43,6 +43,12 @@ pub struct NoiseTelemetry {
     pub reduction_db: f32,
     pub vad_active: bool,
     pub vad_prob: f32,
+    /// EMA-smoothed DSP processing time per 20 ms frame, in microseconds.
+    pub frame_us: u32,
+    /// Approximate algorithmic latency of the active suppression profile, in milliseconds.
+    pub latency_ms: u32,
+    /// True while Mic Test "Hear Raw (Bypass)" is active.
+    pub bypass_active: bool,
 }
 
 /// The two Voice & Video choices the worker reads before every frame.
@@ -72,11 +78,19 @@ pub struct ProcessingPrefs {
     noise_reduction_db: AtomicU32,
     vad_prob: AtomicU32,
     vad_active: AtomicBool,
+    bypass_dsp: AtomicBool,
+    frame_us: AtomicU32,
+}
+
+impl Default for ProcessingPrefs {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl ProcessingPrefs {
     /// The official defaults: Krisp and echo cancellation on.
-    pub(crate) const fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             suppression: AtomicU8::new(Suppression::KrispBalanced as u8),
             echo: AtomicBool::new(true),
@@ -97,6 +111,8 @@ impl ProcessingPrefs {
             noise_reduction_db: AtomicU32::new(0),
             vad_prob: AtomicU32::new(0),
             vad_active: AtomicBool::new(false),
+            bypass_dsp: AtomicBool::new(false),
+            frame_us: AtomicU32::new(0),
         }
     }
     pub fn suppression(&self) -> Suppression {
@@ -195,13 +211,41 @@ impl ProcessingPrefs {
         self.vad_active.store(vad_active, Ordering::Release);
     }
 
+    pub fn test_bypass(&self) -> bool {
+        self.bypass_dsp.load(Ordering::Acquire)
+    }
+
+    /// Temporary A/B "Hear Raw (Bypass)" toggle used only inside Mic Test.
+    pub fn set_test_bypass(&self, bypass: bool) {
+        self.bypass_dsp.store(bypass, Ordering::Release);
+    }
+
+    pub(crate) fn set_frame_us(&self, us: u32) {
+        let prev = self.frame_us.load(Ordering::Acquire);
+        let smoothed = if prev == 0 {
+            us
+        } else {
+            ((u64::from(prev) * 7 + u64::from(us)) / 8) as u32
+        };
+        self.frame_us.store(smoothed, Ordering::Release);
+    }
+
     pub fn telemetry(&self) -> NoiseTelemetry {
+        let bypass_active = self.test_bypass();
+        let latency_ms = if bypass_active {
+            0
+        } else {
+            self.suppression().algo_latency_ms()
+        };
         NoiseTelemetry {
             raw_db: f32::from_bits(self.raw_level_db.load(Ordering::Acquire)),
             denoised_db: f32::from_bits(self.denoised_level_db.load(Ordering::Acquire)),
             reduction_db: f32::from_bits(self.noise_reduction_db.load(Ordering::Acquire)),
             vad_active: self.vad_active.load(Ordering::Acquire),
             vad_prob: f32::from_bits(self.vad_prob.load(Ordering::Acquire)),
+            frame_us: self.frame_us.load(Ordering::Acquire),
+            latency_ms,
+            bypass_active,
         }
     }
 }
@@ -239,7 +283,7 @@ struct Deep {
     speech_mix: f32,
     fallback_gain: f32,
     send: mpsc::SyncSender<ToDeep>,
-    receive: mpsc::Receiver<(u64, Frame, u32)>,
+    receive: mpsc::Receiver<(u64, Frame, u32, [f32; 2])>,
     ready: Arc<AtomicBool>,
     failed: Arc<AtomicBool>,
     sequence: u64,
@@ -270,6 +314,12 @@ struct Deep {
     took_max: u32,
     took_sum: u64,
     took_count: u32,
+    #[cfg(test)]
+    last_lsnr: Option<[f32; 2]>,
+    #[cfg(test)]
+    last_model_peak: [f32; 2],
+    #[cfg(test)]
+    last_used_model: bool,
 }
 
 /// Who suppresses the noise now.
@@ -310,8 +360,8 @@ struct ModelLevel {
 /// The speech level (dBFS, as AGC2's estimator reads it: the mean of 10 ms RMS levels over speech) the model's input
 /// is brought to. AGC2's estimator reads the bench's talker about 11 dB under its active level, so this is about
 /// -5 dBFS active, 15 dB above where the model starts passing clean speech whole: a sentence well under the estimate
-/// is still passed. At -26 and -21 the quieter sentences of a talker whose level wanders fell back under that edge,
-/// and voiced frames jumped by more than 10 dB 126 to 272 times in a minute; from -16 on, none did
+/// is still passed. At -21, -40 dBFS speech over -50 dBFS noise still surged 14 times and -26 dBFS over -50 dBFS
+/// dipped 12.8 %; from -16 on there were no surges, while -11 and -6 let the gate open on noise 18 to 30 % of pauses
 /// (`capture_lab::sweep_model_level`). A calibration of the Krisp stand-in, not a value of the official client.
 const MODEL_SPEECH_DBFS: f32 = -16.0;
 /// The most the model's input is raised: a microphone whose speech reads -71 dBFS.
@@ -342,18 +392,25 @@ pub(crate) static DEEP_SPEECH_LEVEL: AtomicU32 = AtomicU32::new(0xC2C8_0000);
 pub(crate) static DEEP_STANDARD_FRAMES: AtomicU64 = AtomicU64::new(0);
 /// Hand-overs between the model and the standard suppressor for the microphone's level, process-wide.
 pub(crate) static DEEP_LEVEL_HANDOVERS: AtomicU64 = AtomicU64::new(0);
+/// 10 ms hops processed by DeepFilterNet per `apply_stages` treatment `[Muted, Both, ErbOnly, Bypass]`, process-wide.
+pub(crate) static DEEP_STAGE_HOPS: [AtomicU64; 4] = [
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+];
 
 /// A microphone whose speech the estimator reads under `QUIET_ENTER_DBFS` goes through the standard suppressor
 /// instead of the model, until it reads over `QUIET_LEAVE_DBFS`; the first choice, once the level has settled, is
-/// made against `QUIET_LEAVE_DBFS`. Even brought up to its level, the model sent every bench talker read at -41.6 dBFS
-/// or under worse than the standard suppressor (`capture_lab::sweep_quiet_microphone`, `sweep_quiet_edge`): the quiet
-/// call profile (-58.5) and -40 dBFS in a quiet room (-49.4) with a wider spread per five seconds and more dips,
-/// -40 dBFS over -60 dBFS noise (-44.9) 3 dB quieter with more dips, -45 and -50 dBFS over -60 and -50 dBFS noise
-/// (-47.8, -49.7, -41.8) with tens of level jumps the standard suppressor did not make. Read at -39.9 and over (-33
-/// and -30 dBFS over -60 dBFS noise, -40 to -30 dBFS over -50 dBFS noise, every talker at -26 dBFS or louder) it
-/// matched it within 3 dB, with less noise left. The edges are 4 dB apart: -30 dBFS in a quiet room reads about -41
-/// over a two-minute call and crossed a 2 dB band five times. A calibration of the Krisp stand-in, not a value of the
-/// official client.
+/// made against `QUIET_LEAVE_DBFS`. Even brought up to its level, the model sent bench talkers read under -41.6 dBFS
+/// worse than the standard suppressor (`capture_lab::sweep_quiet_microphone`, `sweep_quiet_edge`): -45 dBFS over
+/// -50 dBFS noise (-41.8) surged 101 times (vs 3), -50 and -45 dBFS over -60 dBFS noise (-49.7, -47.8) surged 90 and
+/// 17 times (vs 28 and 0), the quiet call profile (-58.5) and -40 dBFS in a quiet room (-49.4) dipped 7.2 % and 8.8 %
+/// (vs 3.8 % and 0.5 %), and the quiet call profile with a far-end talker (-55.5) surged 302 times (vs 65). Read at
+/// -39.9 and over (-40 to -30 dBFS over -50 dBFS noise, -33 and -30 dBFS over -60 dBFS noise, every talker at
+/// -26 dBFS or louder) it matched or beat standard suppression with zero surges and less noise left. The edges are
+/// 4 dB apart: -30 dBFS in a quiet room reads about -41 over a two-minute call and crossed a 2 dB band five times.
+/// A calibration of the Krisp stand-in, not a value of the official client.
 const QUIET_ENTER_DBFS: f32 = -43.0;
 const QUIET_LEAVE_DBFS: f32 = -39.0;
 /// A hand-over between the model and the standard suppressor waits for a pause of 200 ms (20 blocks the voice
@@ -533,13 +590,42 @@ pub(crate) struct DeepTuning {
     pub max_db_df_thresh: f32,
 }
 
+/// Which treatment `libDF` (`apply_stages`) applies to a 10 ms hop from its local SNR estimate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DeepStage {
+    /// `lsnr < min_db_thresh`: zero mask (leaves at the attenuation limit).
+    Muted = 0,
+    /// `min_db_thresh <= lsnr <= max_db_df_thresh`: ERB gains and deep filtering.
+    Both = 1,
+    /// `max_db_df_thresh < lsnr <= max_db_erb_thresh`: ERB gains only.
+    ErbOnly = 2,
+    /// `lsnr > max_db_erb_thresh`: untouched noisy spectrum.
+    Bypass = 3,
+}
+
 impl DeepTuning {
+    /// Span DeepFilterNet 3's entire `[-15, 35]` dB local SNR range (matching `libDF/src/capi.rs`), so both the ERB
+    /// and deep-filtering stages run on every hop. With libDF's default `-10 / 30 / 20` thresholds, voiced hops
+    /// switched between `Both`, `ErbOnly` (which skips deep filtering over 0..4.8 kHz and drops speech ~8-10 dB),
+    /// `Bypass`, and `Muted` (-18 dB) hundreds of times a minute with no smoothing.
     pub(crate) const CALL: DeepTuning = DeepTuning {
-        atten_lim_db: 32.0,
-        min_db_thresh: -10.0,
-        max_db_erb_thresh: 30.0,
-        max_db_df_thresh: 20.0,
+        atten_lim_db: 18.0,
+        min_db_thresh: -15.0,
+        max_db_erb_thresh: 35.0,
+        max_db_df_thresh: 35.0,
     };
+
+    pub(crate) fn stage(self, lsnr: f32) -> DeepStage {
+        if lsnr < self.min_db_thresh {
+            DeepStage::Muted
+        } else if lsnr > self.max_db_erb_thresh {
+            DeepStage::Bypass
+        } else if lsnr > self.max_db_df_thresh {
+            DeepStage::ErbOnly
+        } else {
+            DeepStage::Both
+        }
+    }
 }
 
 /// The bench's override of [`DeepTuning::CALL`] for the next model loaded.
@@ -641,14 +727,22 @@ impl Deep {
                             if stall.0 > 0 && sequence % u64::from(stall.0) == 0 {
                                 std::thread::sleep(Duration::from_millis(u64::from(stall.1)));
                             }
-                            for block in frame.as_chunks_mut::<BLOCK>().0 {
+                            let mut lsnrs = [f32::NAN; 2];
+                            for (slot, block) in
+                                lsnrs.iter_mut().zip(frame.as_chunks_mut::<BLOCK>().0)
+                            {
                                 let mut output = [0.0; BLOCK];
                                 let noisy = ndarray::ArrayView2::from_shape((1, BLOCK), &*block);
                                 let enhanced =
                                     ndarray::ArrayViewMut2::from_shape((1, BLOCK), &mut output[..]);
                                 if let (Ok(noisy), Ok(enhanced)) = (noisy, enhanced) {
                                     match model.process(noisy, enhanced) {
-                                        Ok(_) => block.copy_from_slice(&output),
+                                        Ok(lsnr) => {
+                                            *slot = lsnr;
+                                            let stage = tuning.stage(lsnr) as usize;
+                                            DEEP_STAGE_HOPS[stage].fetch_add(1, Ordering::Relaxed);
+                                            block.copy_from_slice(&output);
+                                        }
                                         Err(error) => {
                                             debug!(
                                                 "DeepFilterNet could not process a block: {error}"
@@ -659,7 +753,7 @@ impl Deep {
                             }
                             let took =
                                 started.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
-                            if results.send((sequence, frame, took)).is_err() {
+                            if results.send((sequence, frame, took, lsnrs)).is_err() {
                                 return;
                             }
                         }
@@ -691,6 +785,12 @@ impl Deep {
             took_max: 0,
             took_sum: 0,
             took_count: 0,
+            #[cfg(test)]
+            last_lsnr: None,
+            #[cfg(test)]
+            last_model_peak: [0.0; 2],
+            #[cfg(test)]
+            last_used_model: false,
         })
     }
 
@@ -711,6 +811,15 @@ impl Deep {
         let delayed = self.line.shift(&captured);
         let (captured, gains) = self.level.fit(&captured);
         *frame = delayed;
+        #[cfg(test)]
+        {
+            self.last_lsnr = None;
+            self.last_used_model = false;
+            self.last_model_peak = [
+                captured[..BLOCK].iter().fold(0.0f32, |m, s| m.max(s.abs())),
+                captured[BLOCK..].iter().fold(0.0f32, |m, s| m.max(s.abs())),
+            ];
+        }
         apply_gain(&mut self.standard, frame);
         // Late answers are dropped, so the model can catch up.
         while self.receive.try_recv().is_ok() {}
@@ -782,6 +891,10 @@ impl Deep {
         }
         self.follow_level();
         let to = if self.quiet == Some(false) { 1.0 } else { 0.0 };
+        #[cfg(test)]
+        {
+            self.last_used_model = to > 0.0;
+        }
         if from == 1.0 && to == 1.0 {
             *frame = enhanced;
         } else {
@@ -880,10 +993,15 @@ impl Deep {
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.receive.recv_timeout(left) {
-                Ok((sequence, done, took)) if sequence == self.sequence => {
+                Ok((sequence, done, took, lsnrs)) if sequence == self.sequence => {
                     self.took_max = self.took_max.max(took);
                     self.took_sum += u64::from(took);
                     self.took_count = self.took_count.saturating_add(1);
+                    #[cfg(test)]
+                    {
+                        self.last_lsnr = Some(lsnrs);
+                    }
+                    let _ = lsnrs;
                     return Some(done);
                 }
                 // A frame that came back too late for its turn is dropped.
@@ -1021,6 +1139,14 @@ fn clean(sample: &mut f32) {
     };
 }
 
+#[cfg(test)]
+pub(crate) struct CaptureProbe {
+    pub denoised: Frame,
+    pub lsnr: Option<[f32; 2]>,
+    pub model_peak: [f32; 2],
+    pub used_model: bool,
+}
+
 impl Processor {
     pub fn new() -> Self {
         Self {
@@ -1132,33 +1258,18 @@ impl Processor {
 
     /// The microphone's frame, processed in place.
     pub fn capture(&mut self, frame: &mut Frame, prefs: &ProcessingPrefs) {
-        self.follow(prefs);
-        let Some(settings) = self.settings else {
+        let started = Instant::now();
+        if prefs.test_bypass() {
+            frame.iter_mut().for_each(clean);
+            self.last_vad = 0.0;
+            self.last_sample = frame[959];
+            prefs.set_frame_us(started.elapsed().as_micros().min(u128::from(u32::MAX)) as u32);
+            return;
+        }
+        let Some((settings, switched)) = self.capture_before_gain(frame, prefs) else {
+            prefs.set_frame_us(started.elapsed().as_micros().min(u128::from(u32::MAX)) as u32);
             return;
         };
-        frame.iter_mut().for_each(clean);
-        let use_webrtc = settings.echo;
-        for block in frame.as_chunks_mut::<BLOCK>().0 {
-            if use_webrtc {
-                let mut output = [0.0; BLOCK];
-                let processed = self
-                    .webrtc
-                    .process_capture_f32(&[&block[..]], &mut [&mut output]);
-                match processed {
-                    Ok(()) => block.copy_from_slice(&output),
-                    Err(_) => debug!("WebRTC could not process the microphone"),
-                }
-            }
-            if let Some(room) = &mut self.room {
-                room.block(block);
-            }
-        }
-        let switched = self.active.is_some_and(|mode| mode != settings.suppression);
-        self.suppress(settings.suppression, frame);
-        self.suppressed += frame
-            .iter()
-            .map(|s| f64::from(*s) * f64::from(*s))
-            .sum::<f64>();
         if let Some(gain) = &mut self.gain {
             apply_gain(gain, frame);
         }
@@ -1182,6 +1293,90 @@ impl Processor {
             }
         }
         self.last_sample = frame[959];
+        prefs.set_frame_us(started.elapsed().as_micros().min(u128::from(u32::MAX)) as u32);
+    }
+
+    fn capture_before_gain(
+        &mut self,
+        frame: &mut Frame,
+        prefs: &ProcessingPrefs,
+    ) -> Option<(Settings, bool)> {
+        self.follow(prefs);
+        let settings = self.settings?;
+        frame.iter_mut().for_each(clean);
+        let use_webrtc = settings.echo;
+        for block in frame.as_chunks_mut::<BLOCK>().0 {
+            if use_webrtc {
+                let mut output = [0.0; BLOCK];
+                let processed = self
+                    .webrtc
+                    .process_capture_f32(&[&block[..]], &mut [&mut output]);
+                match processed {
+                    Ok(()) => block.copy_from_slice(&output),
+                    Err(_) => debug!("WebRTC could not process the microphone"),
+                }
+            }
+            if let Some(room) = &mut self.room {
+                room.block(block);
+            }
+        }
+        let switched = self.active.is_some_and(|mode| mode != settings.suppression);
+        self.suppress(settings.suppression, frame);
+        self.suppressed += frame
+            .iter()
+            .map(|s| f64::from(*s) * f64::from(*s))
+            .sum::<f64>();
+        Some((settings, switched))
+    }
+
+    /// Runs `capture`, returning the frame right after noise suppression (before gain control) and the denoiser's
+    /// per-hop local SNR, boosted input peak, processing time and whether the model carried the frame.
+    #[cfg(test)]
+    pub(crate) fn capture_probe(
+        &mut self,
+        frame: &mut Frame,
+        prefs: &ProcessingPrefs,
+    ) -> CaptureProbe {
+        let Some((settings, switched)) = self.capture_before_gain(frame, prefs) else {
+            return CaptureProbe {
+                denoised: *frame,
+                lsnr: None,
+                model_peak: [0.0; 2],
+                used_model: false,
+            };
+        };
+        let mut denoised = *frame;
+        denoised.iter_mut().for_each(clean);
+        if let Some(gain) = &mut self.gain {
+            apply_gain(gain, frame);
+        }
+        if switched {
+            for (i, x) in frame[..96].iter_mut().enumerate() {
+                let t = i as f32 / 95.0;
+                let mix = t * t * (3.0 - 2.0 * t);
+                *x = self.last_sample * (1.0 - mix) + *x * mix;
+            }
+        }
+        if settings.suppression != Suppression::Off
+            || settings.agc
+            || settings.echo
+            || settings.room_echo
+        {
+            for x in &mut *frame {
+                *x = bounded(*x);
+            }
+        }
+        self.last_sample = frame[959];
+        let (lsnr, model_peak, used_model) = match &self.deep {
+            Some(deep) => (deep.last_lsnr, deep.last_model_peak, deep.last_used_model),
+            None => (None, [0.0; 2], false),
+        };
+        CaptureProbe {
+            denoised,
+            lsnr,
+            model_peak,
+            used_model,
+        }
     }
 
     fn engine(&mut self, mode: Suppression, frame: &mut Frame) -> [f32; 2] {
@@ -1409,6 +1604,9 @@ mod tests {
             took_max: 0,
             took_sum: 0,
             took_count: 0,
+            last_lsnr: None,
+            last_model_peak: [0.0; 2],
+            last_used_model: false,
         };
         let mut reference = webrtc(standard_config());
         let mut seed = 5u32;
@@ -1708,7 +1906,7 @@ mod tests {
             for frame in speech.as_chunks::<960>().0 {
                 seq += 1;
                 deep.send.send(ToDeep::Frame(seq, *frame, mode)).unwrap();
-                let (id, out, _) = deep.receive.recv_timeout(Duration::from_secs(5)).unwrap();
+                let (id, out, _, _) = deep.receive.recv_timeout(Duration::from_secs(5)).unwrap();
                 assert_eq!(id, seq);
                 assert!(out.iter().all(|x| x.is_finite()));
                 power += out.iter().map(|x| x * x).sum::<f32>();
@@ -1781,5 +1979,62 @@ mod tests {
         assert!(t.reduction_db > 0.0);
         assert!(t.vad_active);
         assert!((t.vad_prob - 0.85).abs() < 1e-5);
+        assert_eq!(t.latency_ms, Suppression::KrispBalanced.algo_latency_ms());
+        assert!(!t.bypass_active);
+    }
+
+    #[test]
+    fn test_bypass_passes_raw_frame_and_reports_zero_latency() {
+        let prefs = ProcessingPrefs::new();
+        prefs.set_suppression(Suppression::HybridAdaptive);
+        prefs.set_test_bypass(true);
+        let mut processor = Processor::new();
+        let raw: Frame = std::array::from_fn(|i| 0.3 * (i as f32 * 0.13).sin());
+        let mut frame = raw;
+        processor.capture(&mut frame, &prefs);
+        assert_eq!(frame, raw);
+        let t = prefs.telemetry();
+        assert!(t.bypass_active);
+        assert_eq!(t.latency_ms, 0);
+        prefs.set_test_bypass(false);
+        assert!(!prefs.telemetry().bypass_active);
+        assert_eq!(prefs.telemetry().latency_ms, 30);
+    }
+
+    #[test]
+    fn all_profiles_run_on_960_sample_48khz_frames_and_keep_hybrid_bounded() {
+        let prefs = ProcessingPrefs::new();
+        let mut processor = Processor::new();
+        for mode in [
+            Suppression::RnNoise2Light,
+            Suppression::RnNoise2Balanced,
+            Suppression::RnNoise2Aggressive,
+            Suppression::KrispLight,
+            Suppression::KrispBalanced,
+            Suppression::KrispAggressive,
+            Suppression::KrispStudio,
+            Suppression::HybridAdaptive,
+        ] {
+            prefs.set_suppression(mode);
+            let mut frame: Frame = std::array::from_fn(|i| {
+                0.25 * (std::f32::consts::TAU * 220.0 * i as f32 / 48_000.0).sin()
+            });
+            processor.capture(&mut frame, &prefs);
+            assert!(
+                frame.iter().all(|s| s.is_finite() && s.abs() <= 1.0),
+                "{mode:?} emitted invalid sample"
+            );
+            assert_eq!(prefs.telemetry().latency_ms, mode.algo_latency_ms());
+        }
+        assert_eq!(
+            DeepTuning::CALL.stage(-15.0),
+            DeepStage::Both,
+            "db09127 lower bound must run Both stages"
+        );
+        assert_eq!(
+            DeepTuning::CALL.stage(35.0),
+            DeepStage::Both,
+            "db09127 upper bound must run Both stages"
+        );
     }
 }

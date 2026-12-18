@@ -2325,7 +2325,9 @@ impl Root {
                     .size(px(grabber))
                     .rounded_full()
                     .border_1()
-                    .border_color(color("--border-normal"))
+                    .border_color(color(
+                        super::settings::client_theme::slider_grabber_border_token(),
+                    ))
                     .bg(gpui::white()),
             )
             .when(!disabled, |this| {

@@ -43,7 +43,10 @@ pub(crate) fn clips_mode_subtexts(keybind: Option<&str>) -> (String, String) {
 
 /// How far the exported video's front can be before the handle: the copy starts at the keyframe at or before the
 /// start, so it runs from there (`ClipFile::trimmed`).
-pub(super) fn keyframe_lead_ms(file: &mp4::ClipFile, start_ms: u64) -> u64 {
+pub(super) fn keyframe_lead_ms(
+    file: &mp4::ClipFile<impl mp4::SampleBytes + Clone>,
+    start_ms: u64,
+) -> u64 {
     let (starts, _) = file.video_starts_ms();
     starts
         .iter()
@@ -105,8 +108,7 @@ pub(super) fn export_trimmed(
     folder: &Path,
     stem: &str,
 ) -> std::io::Result<Exported> {
-    let mut reader = std::io::BufReader::new(std::fs::File::open(source)?);
-    let file = mp4::read_clip(&mut reader)?;
+    let file = mp4::read_for_export(std::fs::File::open(source)?)?;
     let lead_ms = keyframe_lead_ms(&file, start_ms);
     let mut part = file.trimmed(start_ms, end_ms).ok_or_else(|| {
         std::io::Error::new(
@@ -854,6 +856,7 @@ impl Root {
                     .children(first.thumbnail.clone().map(|picture| {
                         gpui::img(picture)
                             .size_full()
+                            .rounded(px(8.))
                             .object_fit(gpui::ObjectFit::Cover)
                             .opacity(0.6)
                     }))
@@ -1005,6 +1008,8 @@ impl Root {
                     }
                     this.clips.set_clips_capture_mode(next_enabled, next_auto);
                     this.clips_sync_engine();
+                    #[cfg(windows)]
+                    this.clips_sync_capture(cx);
                     this.sync_clips_hook();
                     if let Some(call) = this.call.as_ref() {
                         this.send_voice_state(call.guild, Some(call.channel));

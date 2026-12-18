@@ -1975,12 +1975,15 @@ impl Root {
         let hidden_spoiler = reason == Some(ObscureReason::Spoiler) && !visible;
         let hidden_sensitive = reason.is_some_and(ObscureReason::is_sensitive) && !visible;
         let hide_accent = hidden_spoiler || hidden_sensitive;
+        let radius = super::theme_layout()
+            .and_then(|layout| layout.shell.embed_radius)
+            .unwrap_or_else(|| super::theme_radii().xs_or(4.));
         let allow_min_size = hidden_sensitive && outer >= 146.;
 
         let mut body = if hide_accent {
             div()
                 .relative()
-                .rounded(px(4.))
+                .rounded(px(radius))
                 .overflow_hidden()
                 .border_1()
                 .border_color(color("--spoiler-hidden-background"))
@@ -1997,7 +2000,8 @@ impl Root {
         } else {
             div()
                 .relative()
-                .rounded_r(px(4.))
+                .rounded_r(px(radius))
+                .rounded_l(px((radius - 4.).max(0.)))
                 .border_1()
                 .border_l_0()
                 .border_color(color("--border-subtle"))
@@ -2005,10 +2009,10 @@ impl Root {
                 .child(grid)
         };
         if hidden_spoiler {
-            body = body.child(self.spoiler_overlay(&group, message_id, index, 4., true, cx));
+            body = body.child(self.spoiler_overlay(&group, message_id, index, radius, true, cx));
         } else if let Some(reason) = reason.filter(|r| r.is_sensitive()) {
             if !visible {
-                body = body.child(Self::sensitive_cover(reason, &group, 4.));
+                body = body.child(Self::sensitive_cover(reason, &group, radius));
             }
             body = body.child(self.embed_sensitive_toggle_button(
                 &group,
@@ -2027,7 +2031,7 @@ impl Root {
             .parity("embed")
             .relative()
             .flex_none()
-            .rounded(px(4.))
+            .rounded(px(radius))
             .when(!hide_accent, |this| this.bg(edge).pl(px(4.)))
             .when_some(fixed, |this, width| this.w(px(width)))
             .max_w(px(outer))

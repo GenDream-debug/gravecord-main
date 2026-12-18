@@ -81,6 +81,20 @@ impl Mode {
             _ => (balanced, 0.0),
         }
     }
+
+    /// Approximate algorithmic lookahead/frame latency in milliseconds for diagnostics badges.
+    pub const fn algo_latency_ms(self) -> u32 {
+        match self {
+            Self::Off => 0,
+            Self::Standard => 10,
+            Self::RnNoise2Light | Self::RnNoise2Balanced | Self::RnNoise2Aggressive => 20,
+            Self::KrispLight
+            | Self::KrispBalanced
+            | Self::KrispAggressive
+            | Self::KrispStudio
+            | Self::HybridAdaptive => 30,
+        }
+    }
 }
 
 impl<'de> Deserialize<'de> for Mode {

@@ -55,6 +55,8 @@ pub struct DecisionContext {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Decision {
+    /// A notification event (534765 RPC_NOTIFICATION_CREATE), before presentation settings.
+    pub notification: bool,
     pub desktop: bool,
     pub sound: Option<&'static str>,
     pub flash: bool,
@@ -210,6 +212,30 @@ pub fn message_decision(
         now,
         DecisionContext::default(),
     )
+}
+
+/// 348639 MESSAGE_CREATE uses the message rules (411238 `$`) independently of
+/// desktop banners, desktop focus and the selected-channel sound. Preserve the
+/// privacy, status, mute and voice-channel checks for the in-game surface.
+pub fn overlay_text_notifies(
+    stores: &Stores,
+    message: &Value,
+    device: DeviceSettings,
+    now: DateTime<Utc>,
+) -> bool {
+    message_decision(
+        stores,
+        message,
+        None,
+        false,
+        DeviceSettings {
+            desktop: true,
+            overlay_handles_notifications: false,
+            ..device
+        },
+        now,
+    )
+    .desktop
 }
 
 /// `lx(message, channel, true, true)` (411238 `$`), as the overlay's activity toasts ask it: whatever the status, and
@@ -441,7 +467,8 @@ pub fn message_decision_with(
         return decision;
     }
     decision.sound = sound_enabled.then_some("message1");
-    decision.desktop = device.desktop && !device.streamer_notifications;
+    decision.notification = !device.streamer_notifications;
+    decision.desktop = device.desktop && decision.notification;
     decision.flash = decision.desktop && device.taskbar_flash;
     decision
 }
@@ -468,12 +495,92 @@ mod tests {
         message_decision(stores, message, None, true, device, Utc::now())
     }
     #[test]
+    fn game_messages_follow_chat_rules_without_requiring_a_desktop_banner() {
+        let (mut stores, mut message) = setup();
+        message["channel_id"] = json!("40");
+        let device = DeviceSettings {
+            desktop: false,
+            message_sound: false,
+            selected_channel_sound: true,
+            ..DeviceSettings::default()
+        };
+        let now = Utc::now();
+        // The DM qualifies for notification even with both presentation switches off.
+        assert_eq!(
+            decide(&stores, &message, device),
+            Decision {
+                notification: true,
+                ..Decision::default()
+            }
+        );
+        assert!(overlay_text_notifies(&stores, &message, device, now));
+        for disabled in [
+            DeviceSettings {
+                quiet_mode: true,
+                ..device
+            },
+            DeviceSettings {
+                streamer_notifications: true,
+                ..device
+            },
+            DeviceSettings {
+                restricted_hours: true,
+                ..device
+            },
+            DeviceSettings {
+                required_action: true,
+                ..device
+            },
+        ] {
+            assert!(!overlay_text_notifies(&stores, &message, disabled, now));
+        }
+        stores.status = "dnd".into();
+        assert!(!overlay_text_notifies(&stores, &message, device, now));
+        stores.status = "online".into();
+        message["flags"] = json!(4096);
+        assert!(!overlay_text_notifies(&stores, &message, device, now));
+        message["flags"] = json!(0);
+        message["author"]["id"] = json!("1");
+        assert!(!overlay_text_notifies(&stores, &message, device, now));
+        message["author"]["id"] = json!("2");
+        assert!(overlay_text_notifies(&stores, &message, device, now));
+        stores.guild_settings.update(
+            &json!({"guild_id":null,"channel_overrides":[{"channel_id":"40","muted":true}]}),
+        );
+        assert!(!overlay_text_notifies(&stores, &message, device, now));
+    }
+
+    #[test]
+    fn plugins_only_receive_eligible_notification_events_even_without_sound_or_toasts() {
+        let (stores, mut message) = setup();
+        let device = DeviceSettings {
+            desktop: false,
+            message_sound: false,
+            ..DeviceSettings::default()
+        };
+        let event = |message: &Value| {
+            message_decision(&stores, message, None, false, device, Utc::now()).notification
+        };
+        assert!(event(&message));
+        message["flags"] = json!(4096);
+        assert!(!event(&message));
+        message["flags"] = json!(0);
+        message["mentions"] = json!([]);
+        assert!(!event(&message), "ordinary post in a mentions-only server");
+        message["channel_id"] = json!("40");
+        assert!(event(&message), "a normal DM");
+        message["author"]["id"] = json!("1");
+        assert!(!event(&message));
+    }
+
+    #[test]
     fn desktop_and_sound_switches_are_independent() {
         let (stores, message) = setup();
         let settings = DeviceSettings::default();
         assert_eq!(
             decide(&stores, &message, settings),
             Decision {
+                notification: true,
                 desktop: true,
                 sound: Some("message1"),
                 flash: true
@@ -489,6 +596,7 @@ mod tests {
                 }
             ),
             Decision {
+                notification: true,
                 sound: Some("message1"),
                 ..Decision::default()
             }

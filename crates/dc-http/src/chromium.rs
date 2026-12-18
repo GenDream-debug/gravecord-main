@@ -141,13 +141,16 @@ async fn resolve_discord_doh(host: &str) -> Option<Vec<SocketAddr>> {
             continue;
         };
         if let Some((addrs, ttl)) = parse_doh_ipv4_answers(&body) {
-            doh_cache().lock().unwrap_or_else(|e| e.into_inner()).insert(
-                key,
-                DohCacheEntry {
-                    addrs: addrs.clone(),
-                    expires_at: Instant::now() + ttl,
-                },
-            );
+            doh_cache()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(
+                    key,
+                    DohCacheEntry {
+                        addrs: addrs.clone(),
+                        expires_at: Instant::now() + ttl,
+                    },
+                );
             return Some(addrs);
         }
     }
@@ -192,8 +195,8 @@ pub fn keep_tls_profile_in(path: std::path::PathBuf) {
     if TLS_PROFILE_FILE.get().is_some() {
         return;
     }
-    let force_pq = std::env::var_os("GRAVECORD_FORCE_PQ_TLS").as_deref()
-        == Some(std::ffi::OsStr::new("1"));
+    let force_pq =
+        std::env::var_os("GRAVECORD_FORCE_PQ_TLS").as_deref() == Some(std::ffi::OsStr::new("1"));
     if !force_pq && load_compact_tls_flag(&path, now_unix_secs()) {
         COMPACT_TLS_FALLBACK.store(true, Ordering::Relaxed);
         info!("restored compact single-packet Discord TLS profile from previous session");
@@ -302,14 +305,11 @@ impl wreq::dns::Resolve for CompactDnsResolver {
         Box::pin(async move {
             let rotation = DNS_ROTATION.fetch_add(1, Ordering::Relaxed);
             let use_doh = force_doh || doh_fallback_active();
-            let addrs = if use_doh
-                && let Some(doh_addrs) = resolve_discord_doh(name.as_str()).await
+            let addrs = if use_doh && let Some(doh_addrs) = resolve_discord_doh(name.as_str()).await
             {
                 doh_addrs
             } else {
-                tokio::net::lookup_host((name.as_str(), 0))
-                    .await?
-                    .collect()
+                tokio::net::lookup_host((name.as_str(), 0)).await?.collect()
             };
             let ordered = order_compact_addrs(addrs, rotation);
             Ok(Box::new(ordered.into_iter()) as wreq::dns::Addrs)
@@ -685,7 +685,15 @@ async fn open(
 ) -> Result<WebSocketStream<wreq::Upgraded>, SocketError> {
     let primary_compact = compact_tls_active();
     if !url.starts_with("wss://") {
-        return open_with(url, origin, accept_language, config, resolved, primary_compact).await;
+        return open_with(
+            url,
+            origin,
+            accept_language,
+            config,
+            resolved,
+            primary_compact,
+        )
+        .await;
     }
     let hedge_after = if primary_compact {
         WS_RETRY_HEDGE_AFTER
@@ -697,7 +705,14 @@ async fn open(
             enable_compact_tls_fallback();
         }
     };
-    let first = open_with(url, origin, accept_language, config, resolved, primary_compact);
+    let first = open_with(
+        url,
+        origin,
+        accept_language,
+        config,
+        resolved,
+        primary_compact,
+    );
     tokio::pin!(first);
     tokio::select! {
         res = &mut first => match res {
@@ -840,7 +855,10 @@ mod tests {
                 .timeout(Duration::from_secs(2))
                 .build()
                 .unwrap();
-            let _ = client.get(format!("https://discord.com:{}/", address.port())).send().await;
+            let _ = client
+                .get(format!("https://discord.com:{}/", address.port()))
+                .send()
+                .await;
             accept.await.unwrap()
         }
 

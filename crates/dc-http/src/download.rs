@@ -137,12 +137,7 @@ fn transport(error: impl std::fmt::Display) -> Failure {
 
 async fn read_wreq_file(response: wreq::Response, fetch: Fetch) -> Result<File, Failure> {
     let content_length = response.content_length();
-    let content_type = check(
-        response.status(),
-        response.headers(),
-        content_length,
-        fetch,
-    )?;
+    let content_type = check(response.status(), response.headers(), content_length, fetch)?;
     let mut stream = std::pin::pin!(response.bytes_stream());
     let cap = content_length
         .map(|len| (len as usize).min(fetch.max_bytes))
@@ -256,12 +251,7 @@ pub async fn get(url: &str, fetch: Fetch) -> Result<File, Failure> {
         Http::Plain(client) => {
             let mut response = client.get(&target).send().await.map_err(transport)?;
             let content_length = response.content_length();
-            let content_type = check(
-                response.status(),
-                response.headers(),
-                content_length,
-                fetch,
-            )?;
+            let content_type = check(response.status(), response.headers(), content_length, fetch)?;
             let cap = content_length
                 .map(|len| (len as usize).min(fetch.max_bytes))
                 .unwrap_or(0);
@@ -463,7 +453,10 @@ mod tests {
             fetch,
         )
         .unwrap();
-        assert_eq!((head.partial, head.start, head.total), (true, 99_000, Some(100_000)));
+        assert_eq!(
+            (head.partial, head.start, head.total),
+            (true, 99_000, Some(100_000))
+        );
         let whole = head_of(
             reqwest::StatusCode::OK,
             &reqwest::header::HeaderMap::new(),
@@ -479,10 +472,7 @@ mod tests {
             parse_content_range("bytes 0-1023/146515"),
             Some((0, Some(146_515)))
         );
-        assert_eq!(
-            parse_content_range("bytes 4096-8191/*"),
-            Some((4096, None))
-        );
+        assert_eq!(parse_content_range("bytes 4096-8191/*"), Some((4096, None)));
         assert_eq!(parse_content_range("bytes */146515"), None);
         assert_eq!(parse_content_range("items 0-1/2"), None);
     }

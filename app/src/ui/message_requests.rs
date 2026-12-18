@@ -1093,7 +1093,7 @@ impl Root {
                             .rounded(px(5.))
                             .overflow_hidden()
                             .bg(color("--background-base-lowest"))
-                            .children(image.map(|image| img(image).size(px(16.))))
+                            .children(image.map(|image| img(image).size(px(16.)).rounded(px(5.))))
                     })),
             )
             .child(text(if count == 1 {

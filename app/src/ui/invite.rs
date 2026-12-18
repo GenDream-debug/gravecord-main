@@ -329,7 +329,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         let search = cx.new(|cx| {
-            let mut editor = Editor::new(editor_style(), cx);
+            let mut editor = Editor::search(editor_style(), cx);
             editor.set_placeholder(dc_intl::t("CmSHYx").to_owned());
             editor
         });
@@ -355,7 +355,7 @@ impl Root {
             cx.notify();
         });
         let role_search = cx.new(|cx| {
-            let mut editor = Editor::new(editor_style(), cx);
+            let mut editor = Editor::search(editor_style(), cx);
             editor.set_placeholder(dc_intl::t("/djIh7").to_owned());
             editor
         });
@@ -583,51 +583,9 @@ impl Root {
         cx.notify();
     }
 
-    /// A link to someone: in their DM, opened first when there is none.
+    /// A link to someone: create their DM if needed and leave the invite modal where it is.
     pub(super) fn send_link_to_dm(&mut self, user: Id, link: String) {
-        match self
-            .stores
-            .private_channels
-            .iter()
-            .find(|channel| channel.recipients == [user])
-            .map(|channel| channel.id)
-        {
-            Some(channel) => {
-                self.start_local_text(channel, link);
-            }
-            None => {
-                self.pending_invite_links.insert(user, link);
-                let _ = self.requests.send(Request::Rest {
-                    key: Some(format!("{}{user}", super::invite::DM_KEY)),
-                    method: reqwest::Method::POST,
-                    route: "/users/@me/channels".to_owned(),
-                    body: Some(json!({"recipients": [user.to_string()]})),
-                });
-            }
-        }
-    }
-
-    pub(super) fn invite_dm_opened(&mut self, user: Option<Id>, report: &Value) {
-        let Some(channel) = report["body"]["id"]
-            .as_str()
-            .and_then(|id| id.parse::<Id>().ok())
-        else {
-            return;
-        };
-        self.stores.add_private_channel(&report["body"]);
-        let key_user = user.or_else(|| {
-            report["body"]["recipients"][0]["id"]
-                .as_str()
-                .and_then(|id| id.parse::<Id>().ok())
-        });
-        if let Some(uid) = key_user
-            && let Some(content) = self.pending_invite_links.remove(&uid)
-        {
-            self.start_local_text(channel, content);
-        }
-        if std::mem::take(&mut self.open_dm_after_send) {
-            self.select_home(Some(channel));
-        }
+        self.send_person_dm(user, link, false);
     }
 
     fn invite_row(&self, user: &User, cx: &mut Context<Self>) -> AnyElement {
@@ -1910,8 +1868,6 @@ impl Root {
         "invite-no-suggestions: opened".to_owned()
     }
 }
-
-pub(super) const DM_KEY: &str = "invite-dm:";
 
 pub(super) fn resolve_invite_code(
     code: Option<&str>,

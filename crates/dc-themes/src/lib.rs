@@ -11,7 +11,7 @@ pub mod layout;
 pub mod meta;
 pub mod parser;
 
-pub use layout::ThemeLayout;
+pub use layout::{PanelLabel, PanelLabelSlot, PanelLabels, ThemeLayout, ThemeRadii};
 pub use meta::{ThemeMeta, parse_meta};
 pub use parser::{
     FontFaceSpec, GradientSpec, ResolvedTheme, ThemeBackground, ThemeDiagnostics,

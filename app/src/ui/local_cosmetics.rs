@@ -7,12 +7,40 @@ use crate::{
     editor::Editor,
     net::{Request, Upload},
     plugins::local_cosmetics::{
-        CosmeticPreset, PersonalQolStore, SHARE_PREFIX, ShareItem, SharePayload,
-        SharedCosmeticsStore, SharedEntry, SyncRegistry, UserCosmetics, allow_others_to_edit,
-        auto_import_from_chat, encode_share, is_safe_http_url, now_unix_secs, parse_message_share,
-        resolve_message_banner_attachment, sharing_enabled, should_auto_import,
+        PersonalQolStore, SHARE_PREFIX, ShareItem, SharePayload, SharedCosmeticsStore, SharedEntry,
+        SyncRegistry, UserCosmetics, allow_others_to_edit, auto_import_from_chat, encode_share,
+        is_safe_http_url, now_unix_secs, parse_message_share, resolve_message_banner_attachment,
+        set_setting, sharing_enabled, should_auto_import,
     },
 };
+
+pub(super) const IMAGE_FILTERS: &[super::native_dialog::FileFilter] = &[
+    super::native_dialog::FileFilter {
+        name: "Images & GIFs",
+        spec: "*.gif;*.webp;*.png;*.jpg;*.jpeg;*.apng",
+    },
+    super::native_dialog::FileFilter {
+        name: "All files",
+        spec: "*.*",
+    },
+];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum StudioSection {
+    #[default]
+    Studio,
+    Outfits,
+    FriendsSync,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum CatalogFilter {
+    #[default]
+    All,
+    Favorites,
+    Recent,
+    Equipped,
+}
 
 pub(super) fn local_media_key(uid: Id, slot: &str, source: &str) -> String {
     use std::hash::{Hash, Hasher};
@@ -112,6 +140,18 @@ pub(super) struct State {
     pub filter_favorites: bool,
     pub show_synced_drawer: bool,
     pub update_in_place: bool,
+    pub section: StudioSection,
+    pub catalog_filter: CatalogFilter,
+    pub banner_popover_open: bool,
+    pub banner_url_status: Option<(String, bool)>,
+    pub banner_url_checking: bool,
+    pub reset_menu_open: bool,
+    pub channel_picker_open: bool,
+    pub advanced_share_open: bool,
+    pub advanced_manual_open: bool,
+    pub editing_preset_id: Option<String>,
+    pub expanded_code_msgs: HashSet<Id>,
+    pub undo_stack: Vec<UserCosmetics>,
     plates: HashMap<Id, Nameplate>,
     requested: HashSet<String>,
     next_collection: u32,
@@ -158,7 +198,7 @@ impl Root {
     pub(super) fn local_plate<'a>(&'a self, user: &'a User) -> Option<&'a Nameplate> {
         self.local_cosmetics_for(user.id)
             .and_then(|_| self.local.plates.get(&user.id))
-            .or(user.nameplate.as_ref())
+            .or(user.nameplate.as_deref())
     }
 
     pub(super) fn local_media(&self, id: Id, slot: &str) -> Option<(String, Arc<gpui::Image>)> {
@@ -445,6 +485,265 @@ impl Root {
         self.hydrate_all_local(cx);
         super::regions::invalidate_all(cx);
         cx.notify();
+    }
+
+    pub(super) fn push_local_undo(&mut self, prev: UserCosmetics) {
+        if self.local.undo_stack.last() == Some(&prev) {
+            return;
+        }
+        self.local.undo_stack.push(prev);
+        if self.local.undo_stack.len() > 16 {
+            self.local.undo_stack.remove(0);
+        }
+    }
+
+    pub(super) fn undo_local_cosmetics(&mut self, cx: &mut Context<Self>) {
+        let Some(prev) = self.local.undo_stack.pop() else {
+            return;
+        };
+        let Some(id) = self.local.owner.filter(|id| self.local_self(*id).is_some()) else {
+            return;
+        };
+        prev.save(id);
+        self.local.data = prev;
+        self.local.status.clear();
+        self.hydrate_all_local(cx);
+        super::regions::invalidate_all(cx);
+        self.show_success_toast("Undid last change.".to_owned(), cx);
+        cx.notify();
+    }
+
+    /// Lists text-postable channels in the given server, sorted by channel position.
+    pub(super) fn local_cosmetics_guild_text_channels(&self, guild_id: Id) -> Vec<(Id, String)> {
+        let Some(guild) = self.stores.guild(guild_id) else {
+            return Vec::new();
+        };
+        let mut channels: Vec<(i64, Id, String)> = guild
+            .channels
+            .iter()
+            .filter(|c| {
+                c.kind == dc_state::ChannelKind::Text || c.kind == dc_state::ChannelKind::Other(5)
+            })
+            .map(|c| (c.position, c.id, c.name.clone()))
+            .collect();
+        channels.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
+        channels
+            .into_iter()
+            .map(|(_, id, name)| (id, name))
+            .collect()
+    }
+
+    pub(super) fn channel_name_in_guild(&self, guild_id: Id, channel_id: Id) -> Option<String> {
+        self.stores
+            .guild(guild_id)
+            .and_then(|g| g.channels.iter().find(|c| c.id == channel_id))
+            .map(|c| c.name.clone())
+    }
+
+    pub(super) fn set_primary_sync_channel(
+        &mut self,
+        guild_id: Id,
+        channel_id: Id,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(owner) = self.local.owner else {
+            return;
+        };
+        self.local.sync.set_primary_channel(guild_id, channel_id);
+        self.local.sync.save(owner);
+        self.local.channel_picker_open = false;
+        let label = self
+            .channel_name_in_guild(guild_id, channel_id)
+            .map(|n| format!("#{n}"))
+            .unwrap_or_else(|| channel_id.to_string());
+        self.show_success_toast(format!("Auto-syncing with {label}…"), cx);
+        self.fetch_sync_channel_page(guild_id, channel_id, None, 0, true, cx);
+        cx.notify();
+    }
+
+    pub(super) fn pick_local_banner_file(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.local_active_target() else {
+            return;
+        };
+        if !self.local_target_editable(target) {
+            self.local.banner_url_status =
+                Some(("This user's look is view-only.".to_owned(), false));
+            cx.notify();
+            return;
+        }
+        let picked = super::native_dialog::open_paths(
+            gpui::PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("Choose a banner image or GIF".into()),
+            },
+            IMAGE_FILTERS,
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let path_for_read = path.clone();
+            let info_res = cx
+                .background_executor()
+                .spawn(async move {
+                    let bytes = std::fs::read(&path_for_read)
+                        .map_err(|_| "Could not read that image file.".to_owned())?;
+                    if bytes.len() > assets::LIMIT {
+                        return Err(
+                            "That image is over 8 MiB (too large to share via Discord).".to_owned()
+                        );
+                    }
+                    let info = assets::inspect(&bytes).ok_or_else(|| {
+                        "Unsupported image file. Pick a GIF, WebP, PNG, or JPEG.".to_owned()
+                    })?;
+                    let url = assets::file_url(&path_for_read)
+                        .ok_or_else(|| "Invalid file path.".to_owned())?;
+                    Ok((url, bytes, info))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(owner) = this.local.owner else {
+                    return;
+                };
+                match info_res {
+                    Ok((url, bytes, info)) => {
+                        let badge = info.shareable_badge_text(true);
+                        let key = local_media_key(owner, "banner", &url);
+                        let final_bytes = if info.animated {
+                            bytes
+                        } else {
+                            downscale_static_if_needed(bytes, "banner")
+                        };
+                        let bytes_len = final_bytes.len();
+                        this.images
+                            .insert(key.clone(), image_from_hydrated_bytes(&key, final_bytes));
+                        this.local.media_status.insert(
+                            (owner, "banner"),
+                            MediaHydration::Ready {
+                                animated: info.animated,
+                                bytes_len,
+                            },
+                        );
+                        let mut c = this.local.data.clone();
+                        this.push_local_undo(c.clone());
+                        c.banner = Some(url);
+                        this.local.banner_url_status = Some((badge.clone(), true));
+                        this.local.banner_url_checking = false;
+                        this.local.target = Some(owner);
+                        this.save_local(c, cx);
+                        this.show_success_toast(badge, cx);
+                    }
+                    Err(err) => {
+                        this.local.banner_url_status = Some((err.clone(), false));
+                        this.local.banner_url_checking = false;
+                        this.put_app_toast(err, false, cx);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn apply_local_banner_url(&mut self, raw: String, cx: &mut Context<Self>) {
+        let Some(target) = self.local_active_target() else {
+            return;
+        };
+        if !self.local_target_editable(target) {
+            self.local.banner_url_status =
+                Some(("This user's look is view-only.".to_owned(), false));
+            cx.notify();
+            return;
+        }
+        let normalized = assets::normalize_direct_image_url(&raw);
+        if !is_safe_http_url(&normalized) {
+            self.local.banner_url_status = Some((
+                "Paste a direct https:// link to a GIF, WebP, PNG, or JPEG.".to_owned(),
+                false,
+            ));
+            cx.notify();
+            return;
+        }
+        self.local.banner_url_checking = true;
+        self.local.banner_url_status = Some(("Checking image link…".to_owned(), true));
+        cx.notify();
+        let url_for_fetch = normalized.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { assets::read_detailed(&url_for_fetch) });
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.local.banner_url_checking = false;
+                match res {
+                    Ok(bytes) => {
+                        let Some(info) = assets::inspect(&bytes) else {
+                            this.local.banner_url_status = Some((
+                                "Link did not return a valid GIF, WebP, PNG, or JPEG.".to_owned(),
+                                false,
+                            ));
+                            cx.notify();
+                            return;
+                        };
+                        let badge = info.shareable_badge_text(false);
+                        let key = local_media_key(target, "banner", &normalized);
+                        let final_bytes = if info.animated {
+                            bytes
+                        } else {
+                            downscale_static_if_needed(bytes, "banner")
+                        };
+                        let bytes_len = final_bytes.len();
+                        this.images
+                            .insert(key.clone(), image_from_hydrated_bytes(&key, final_bytes));
+                        this.local.media_status.insert(
+                            (target, "banner"),
+                            MediaHydration::Ready {
+                                animated: info.animated,
+                                bytes_len,
+                            },
+                        );
+                        if let Some(mut c) = this.local_cosmetics_of_target(target).cloned() {
+                            if Some(target) == this.local.owner {
+                                this.push_local_undo(c.clone());
+                            }
+                            c.banner = Some(normalized);
+                            this.local.banner_url_status = Some((badge.clone(), true));
+                            this.save_local_target(target, c, cx);
+                            this.show_success_toast(badge, cx);
+                        }
+                    }
+                    Err(err) => {
+                        this.local.banner_url_status = Some((err.short_message(), false));
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn clear_local_banner(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.local_active_target() else {
+            return;
+        };
+        if !self.local_target_editable(target) {
+            return;
+        }
+        let Some(mut c) = self.local_cosmetics_of_target(target).cloned() else {
+            return;
+        };
+        if Some(target) == self.local.owner {
+            self.push_local_undo(c.clone());
+        }
+        c.banner = None;
+        self.local.banner_url_status = None;
+        self.save_local_target(target, c, cx);
     }
 
     pub(super) fn save_local_target(
@@ -808,6 +1107,9 @@ impl Root {
             cx.notify();
             return;
         }
+        if Some(target) == self.local.owner {
+            self.push_local_undo(c.clone());
+        }
         let card = self.local.catalog.get(kind, id);
         if let Some(owner) = self.local.owner
             && target == owner
@@ -864,7 +1166,10 @@ impl Root {
         &self,
         target: Id,
     ) -> Result<(String, Option<Upload>, bool), String> {
-        let owner = self.local.owner.ok_or_else(|| "Not signed in.".to_owned())?;
+        let owner = self
+            .local
+            .owner
+            .ok_or_else(|| "Not signed in.".to_owned())?;
         if target == owner
             && let Some(raw_banner) = self.local.data.banner.as_deref()
             && let Some(upload) = prepare_local_banner_upload(raw_banner)?
@@ -883,9 +1188,7 @@ impl Root {
             let code = encode_share(&[item]).map_err(str::to_owned)?;
             return Ok((code, Some(upload), other_stripped));
         }
-        let (code, stripped_local) = self
-            .build_share_code_for(target)
-            .map_err(str::to_owned)?;
+        let (code, stripped_local) = self.build_share_code_for(target).map_err(str::to_owned)?;
         Ok((code, None, stripped_local))
     }
 
@@ -1322,7 +1625,6 @@ impl Root {
         let mut newest_id: Option<Id> = None;
         let mut oldest_id: Option<Id> = None;
         let mut changed = false;
-        let mut sync_changed = false;
 
         for raw in arr {
             let Some(msg) = Message::from_value(raw) else {
@@ -1337,7 +1639,6 @@ impl Root {
                 self.local
                     .sync
                     .record_my_post(gid, cid, msg.id, now_unix_ms());
-                sync_changed = true;
             }
             let Some(payload) = parse_message_share(&msg.content) else {
                 continue;
@@ -1389,13 +1690,7 @@ impl Root {
         self.local
             .sync
             .record_watermark(gid, cid, newest_id, now_unix_ms());
-        sync_changed = true;
-        if sync_changed {
-            self.local.sync.save(owner);
-        }
-        if sync_changed {
-            self.local.sync.save(owner);
-        }
+        self.local.sync.save(owner);
         if changed {
             self.local.shared.save(owner);
             self.hydrate_all_local(cx);
@@ -1541,20 +1836,53 @@ impl Root {
         let Some(owner) = self.local.owner else {
             return;
         };
-        let trimmed = name.trim();
-        if trimmed.is_empty() {
-            return;
-        }
         let id = format!("preset-{}", now_unix_ms());
-        self.local.qol.presets.push(CosmeticPreset {
-            id,
-            name: trimmed.to_owned(),
-            cosmetics: self.local.data.clone(),
-            updated_at: now_unix_secs(),
-        });
+        let Some(preset) =
+            self.local
+                .qol
+                .save_preset(id, &name, self.local.data.clone(), now_unix_secs())
+        else {
+            return;
+        };
         self.local.qol.save(owner);
-        self.show_success_toast(format!("Saved outfit \"{trimmed}\"!"), cx);
+        self.show_success_toast(format!("Saved outfit \"{}\"!", preset.name), cx);
         cx.notify();
+    }
+
+    pub(super) fn update_preset(&mut self, preset_id: &str, cx: &mut Context<Self>) {
+        let Some(owner) = self.local.owner else {
+            return;
+        };
+        if self
+            .local
+            .qol
+            .update_preset(preset_id, self.local.data.clone(), now_unix_secs())
+        {
+            self.local.qol.save(owner);
+            self.show_success_toast("Updated outfit with your current look!".to_owned(), cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn rename_preset(
+        &mut self,
+        preset_id: &str,
+        new_name: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(owner) = self.local.owner else {
+            return;
+        };
+        if self
+            .local
+            .qol
+            .rename_preset(preset_id, &new_name, now_unix_secs())
+        {
+            self.local.qol.save(owner);
+            self.local.editing_preset_id = None;
+            self.show_success_toast("Outfit renamed!".to_owned(), cx);
+            cx.notify();
+        }
     }
 
     pub(super) fn apply_preset(&mut self, preset_id: &str, cx: &mut Context<Self>) {
@@ -1568,12 +1896,42 @@ impl Root {
         else {
             return;
         };
+        self.push_local_undo(self.local.data.clone());
         self.save_local(cosmetics, cx);
         if self.local.qol.auto_publish_presets
             && let Some(gid) = self.guild
-            && let Some(cfg) = self.local.sync.channels_for_guild(gid).first().cloned()
+            && let Some(cfg) = self.local.sync.primary_channel_for_guild(gid).cloned()
         {
             self.publish_to_sync_channel(gid, cfg.channel_id, true, cx);
+        }
+    }
+
+    pub(super) fn apply_and_share_preset(&mut self, preset_id: &str, cx: &mut Context<Self>) {
+        let Some(cosmetics) = self
+            .local
+            .qol
+            .presets
+            .iter()
+            .find(|p| p.id == preset_id)
+            .map(|p| p.cosmetics.clone())
+        else {
+            return;
+        };
+        self.push_local_undo(self.local.data.clone());
+        self.save_local(cosmetics, cx);
+        if let Some(gid) = self.guild
+            && let Some(cfg) = self.local.sync.primary_channel_for_guild(gid).cloned()
+        {
+            self.publish_to_sync_channel(gid, cfg.channel_id, true, cx);
+        } else if let Some((gid, cfg)) = self.local.sync.all_channels().into_iter().next() {
+            self.publish_to_sync_channel(gid, cfg.channel_id, true, cx);
+        } else {
+            self.local.section = StudioSection::FriendsSync;
+            self.show_success_toast(
+                "Equipped! Pick a server channel to share your look.".to_owned(),
+                cx,
+            );
+            cx.notify();
         }
     }
 
@@ -1581,9 +1939,13 @@ impl Root {
         let Some(owner) = self.local.owner else {
             return;
         };
-        self.local.qol.presets.retain(|p| p.id != preset_id);
-        self.local.qol.save(owner);
-        cx.notify();
+        if self.local.qol.delete_preset(preset_id) {
+            if self.local.editing_preset_id.as_deref() == Some(preset_id) {
+                self.local.editing_preset_id = None;
+            }
+            self.local.qol.save(owner);
+            cx.notify();
+        }
     }
 
     pub(super) fn toggle_favorite_item(&mut self, kind: Kind, sku: Id, cx: &mut Context<Self>) {
@@ -1615,8 +1977,7 @@ impl Root {
         let Some(owner) = self.local.owner else {
             return;
         };
-        if let Some(entry) = self.local.shared.entries.get_mut(&uid) {
-            entry.muted = !entry.muted;
+        if self.local.shared.toggle_muted(uid).is_some() {
             self.local.shared.save(owner);
             self.hydrate_all_local(cx);
             super::regions::invalidate_all(cx);
@@ -1722,7 +2083,7 @@ impl Root {
         message: &Message,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !message.content.contains(SHARE_PREFIX) || !sharing_enabled() {
+        if !crate::plugin_on!("LocalCosmetics") || !message.content.contains(SHARE_PREFIX) {
             return None;
         }
         let Some(mut payload) = parse_message_share(&message.content) else {
@@ -1736,48 +2097,194 @@ impl Root {
         {
             payload.entries[0].cosmetics.banner = Some(url.clone());
         }
+        let msg_id = message.id;
+        let author_name = message.author.display_name().to_owned();
+        let author_avatar = {
+            let (key, _) = self.guild_avatar_source_in(&message.author, None);
+            self.images.get(&key).cloned()
+        };
+        let author_initial = author_name
+            .chars()
+            .next()
+            .map(|ch| ch.to_uppercase().to_string())
+            .unwrap_or_else(|| "?".to_owned());
+
+        let render_avatar = |img_opt: Option<Arc<gpui::Image>>, initial: String| {
+            if let Some(av) = img_opt {
+                gpui::img(av)
+                    .size(px(28.))
+                    .flex_none()
+                    .rounded_full()
+                    .object_fit(gpui::ObjectFit::Cover)
+                    .into_any_element()
+            } else {
+                div()
+                    .size(px(28.))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(rgba(0x5865f2ff))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight(700.))
+                    .text_color(rgba(0xffffffff))
+                    .child(initial)
+                    .into_any_element()
+            }
+        };
+
+        let render_chip = |label: String, accent: bool| {
+            div()
+                .flex_none()
+                .px(px(7.))
+                .py(px(2.))
+                .rounded_full()
+                .bg(if accent {
+                    rgba(0x5865f22e)
+                } else {
+                    rgba(0xffffff14)
+                })
+                .text_size(px(11.))
+                .font_weight(FontWeight(550.))
+                .text_color(if accent {
+                    rgba(0xb7beffff).into()
+                } else {
+                    color("--text-default")
+                })
+                .child(label)
+        };
+
+        // Zero-friction onboarding banner when LocalCosmetics is ON but sharing is still OFF.
+        if !sharing_enabled() {
+            let onboarding_payload = payload.clone();
+            let preview_chips: Vec<String> = if payload.entries.len() == 1 {
+                let item = &payload.entries[0];
+                let mut list: Vec<String> = item
+                    .cosmetics
+                    .badge_chips(item.banner_from_attachment)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect();
+                if list.is_empty() {
+                    list.push("Custom Look".to_owned());
+                }
+                list
+            } else {
+                vec![format!("{} friends", payload.entries.len())]
+            };
+
+            return Some(
+                div()
+                    .id(SharedString::from(format!("lc-onboard-card-{msg_id}")))
+                    .mt(px(4.))
+                    .p(px(10.))
+                    .max_w(px(460.))
+                    .rounded(px(10.))
+                    .bg(color("--background-surface-higher"))
+                    .border_1()
+                    .border_color(rgba(0x5865f266))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(render_avatar(author_avatar, author_initial))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(1.))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.))
+                                            .font_weight(FontWeight(650.))
+                                            .text_color(color("--text-strong"))
+                                            .child("Want to see friends' custom decorations?"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .text_color(color("--text-muted"))
+                                            .child(format!(
+                                                "{author_name} shared a custom profile look."
+                                            )),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(4.))
+                            .children(preview_chips.into_iter().map(|c| render_chip(c, false))),
+                    )
+                    .child(
+                        div().flex().items_center().gap(px(8.)).child(
+                            div()
+                                .id(SharedString::from(format!("lc-enable-apply-{msg_id}")))
+                                .cursor_pointer()
+                                .rounded(px(7.))
+                                .px(px(12.))
+                                .py(px(6.))
+                                .bg(rgba(0x5865f2ff))
+                                .hover(|s| s.bg(rgba(0x5865f2cc)))
+                                .text_size(px(12.))
+                                .font_weight(FontWeight(650.))
+                                .text_color(rgba(0xffffffff))
+                                .child("Enable & Apply")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    set_setting("shareDecorations", true);
+                                    this.sync_local_cosmetics(cx);
+                                    let (applied, _) = this.apply_shared_payload(
+                                        onboarding_payload.clone(),
+                                        Some(msg_id),
+                                        cx,
+                                    );
+                                    this.show_success_toast(
+                                        format!(
+                                            "Sharing enabled! Applied {applied} custom look(s)."
+                                        ),
+                                        cx,
+                                    );
+                                })),
+                        ),
+                    )
+                    .into_any_element(),
+            );
+        }
+
         let owner = self.local.owner?;
         let count = payload.entries.len();
         let single = (count == 1).then(|| &payload.entries[0]);
 
-        let title = if let Some(item) = single {
+        let (primary_name, subtitle) = if let Some(item) = single {
             let name = item
                 .label
                 .clone()
                 .unwrap_or_else(|| self.local_user_label(item.user_id));
-            format!("Shared Decorations — {name}")
+            (name, "Updated their look".to_owned())
         } else {
-            format!("Shared Decoration Pack ({count} users)")
+            (
+                author_name.clone(),
+                format!("Shared a group pack ({count} friends)"),
+            )
         };
-
-        let mut tags = Vec::new();
-        if let Some(item) = single {
-            let summary = item.cosmetics.summary();
-            if summary.is_empty() {
-                tags.push("Empty / Reset".to_owned());
-            } else {
-                tags.push(summary.join(" · "));
-            }
-            tags.push(if item.editable {
-                "Editable".to_owned()
-            } else {
-                "View-only".to_owned()
-            });
-        } else {
-            let editable_count = payload.entries.iter().filter(|e| e.editable).count();
-            tags.push(format!("{editable_count}/{count} editable"));
-        }
 
         let already_applied = payload.entries.iter().all(|item| {
             if item.user_id == owner {
                 let (mine_clean, _) = self.local.data.sanitized_for_share();
                 let (item_clean, _) = item.cosmetics.sanitized_for_share();
-                let has_local_file_banner = self
-                    .local
-                    .data
-                    .banner
-                    .as_deref()
-                    .is_some_and(|b| b.trim().get(..5).is_some_and(|p| p.eq_ignore_ascii_case("file:")));
+                let has_local_file_banner = self.local.data.banner.as_deref().is_some_and(|b| {
+                    b.trim()
+                        .get(..5)
+                        .is_some_and(|p| p.eq_ignore_ascii_case("file:"))
+                });
                 let mut item_cmp = item_clean;
                 if has_local_file_banner && item.banner_from_attachment && att_banner.is_some() {
                     item_cmp.banner = None;
@@ -1792,7 +2299,6 @@ impl Root {
             }
         });
 
-        let msg_id = message.id;
         let payload_apply = payload.clone();
         let payload_edit = payload.clone();
         let single_target =
@@ -1800,6 +2306,63 @@ impl Root {
         let raw_token = crate::plugins::local_cosmetics::extract_share_token(&message.content)
             .unwrap_or_default()
             .to_owned();
+        let code_expanded = self.local.expanded_code_msgs.contains(&msg_id);
+
+        let is_auto_synced = self
+            .guild_of_channel(message.channel_id)
+            .is_some_and(|gid| self.local.sync.is_registered(gid, message.channel_id));
+        let single_uid = single.map(|item| item.user_id);
+        let banner_status =
+            single_uid.and_then(|uid| self.local.media_status.get(&(uid, "banner")));
+        let banner_animated = matches!(
+            banner_status,
+            Some(MediaHydration::Ready { animated: true, .. })
+        ) || single.is_some_and(|item| {
+            item.banner_from_attachment
+                || item
+                    .cosmetics
+                    .banner
+                    .as_deref()
+                    .is_some_and(|b| b.to_ascii_lowercase().contains(".gif"))
+        });
+        let banner_thumb =
+            single_uid.and_then(|uid| self.local_media(uid, "banner").map(|(_, img)| img));
+        let status_pill: Option<(&'static str, u32, u32)> = match banner_status {
+            Some(MediaHydration::Loading) => Some(("Downloading…", 0x5865f233, 0xb7beffff)),
+            Some(MediaHydration::Failed { .. }) => Some(("Failed", 0xda373c33, 0xff9a9dff)),
+            _ if already_applied && is_auto_synced => {
+                Some(("Auto-Synced ✓", 0x24804638, 0x77e89bff))
+            }
+            _ if already_applied => Some(("Applied ✓", 0x24804638, 0x77e89bff)),
+            _ => None,
+        };
+        let retry_uid = matches!(banner_status, Some(MediaHydration::Failed { .. }))
+            .then_some(single_uid)
+            .flatten();
+
+        let mut item_chips: Vec<(String, bool)> = Vec::new();
+        if let Some(item) = single {
+            let badges = item.cosmetics.badge_chips(banner_animated);
+            if badges.is_empty() {
+                item_chips.push(("Reset / Default".to_owned(), false));
+            } else {
+                for b in badges {
+                    item_chips.push((b.to_owned(), b == "GIF Banner"));
+                }
+            }
+            item_chips.push((
+                if item.editable {
+                    "Editable".to_owned()
+                } else {
+                    "View-only".to_owned()
+                },
+                false,
+            ));
+        } else {
+            let editable_count = payload.entries.iter().filter(|e| e.editable).count();
+            item_chips.push((format!("{count} friends"), true));
+            item_chips.push((format!("{editable_count}/{count} editable"), false));
+        }
 
         let btn =
             |id: SharedString,
@@ -1808,6 +2371,7 @@ impl Root {
              on_click: Box<dyn Fn(&mut Root, &mut Context<Root>) + 'static>| {
                 div()
                     .id(id)
+                    .flex_none()
                     .cursor_pointer()
                     .rounded(px(6.))
                     .px(px(10.))
@@ -1829,30 +2393,11 @@ impl Root {
                     .on_click(cx.listener(move |this, _, _, cx| on_click(this, cx)))
             };
 
-        let is_auto_synced = self
-            .guild_of_channel(message.channel_id)
-            .is_some_and(|gid| self.local.sync.is_registered(gid, message.channel_id));
-        let single_uid = single.map(|item| item.user_id);
-        let banner_status =
-            single_uid.and_then(|uid| self.local.media_status.get(&(uid, "banner")));
-        let banner_thumb =
-            single_uid.and_then(|uid| self.local_media(uid, "banner").map(|(_, img)| img));
-        let status_pill: Option<(&'static str, u32)> = match banner_status {
-            Some(MediaHydration::Loading) => Some(("Downloading Banner…", 0x5865f244)),
-            Some(MediaHydration::Failed { .. }) => Some(("Banner Error", 0xda373c44)),
-            _ if already_applied && is_auto_synced => Some(("Auto-Synced", 0x24804644)),
-            _ if already_applied => Some(("Applied", 0x24804644)),
-            _ => None,
-        };
-        let retry_uid = matches!(banner_status, Some(MediaHydration::Failed { .. }))
-            .then_some(single_uid)
-            .flatten();
-
         let mut actions = div().flex().flex_wrap().items_center().gap(px(6.));
         if let Some(uid) = retry_uid {
             actions = actions.child(btn(
                 SharedString::from(format!("lc-retry-{msg_id}")),
-                "Retry Banner",
+                "Retry",
                 false,
                 Box::new(move |this, cx| {
                     this.retry_local_media(uid, "banner", cx);
@@ -1861,13 +2406,17 @@ impl Root {
         }
         actions = actions.child(btn(
             SharedString::from(format!("lc-apply-{msg_id}")),
-            if already_applied { "Applied" } else { "Apply" },
+            if already_applied {
+                "Applied"
+            } else {
+                "Apply Look"
+            },
             !already_applied,
             Box::new(move |this, cx| {
                 let (applied, _) =
                     this.apply_shared_payload(payload_apply.clone(), Some(msg_id), cx);
                 this.show_success_toast(
-                    format!("Applied shared decorations for {applied} user(s)."),
+                    format!("Applied custom look for {applied} friend(s)!"),
                     cx,
                 );
             }),
@@ -1876,7 +2425,7 @@ impl Root {
         if let Some((target_id, can_edit)) = single_target {
             actions = actions.child(btn(
                 SharedString::from(format!("lc-edit-{msg_id}")),
-                if can_edit { "Apply & Edit" } else { "Preview" },
+                if can_edit { "Edit Look" } else { "Preview" },
                 false,
                 Box::new(move |this, cx| {
                     this.apply_shared_payload(payload_edit.clone(), Some(msg_id), cx);
@@ -1886,16 +2435,40 @@ impl Root {
         }
 
         if !raw_token.is_empty() {
-            actions = actions.child(btn(
-                SharedString::from(format!("lc-copy-{msg_id}")),
-                "Copy Code",
-                false,
-                Box::new(move |this, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(raw_token.clone()));
-                    this.show_success_toast("Share code copied!".to_owned(), cx);
-                }),
-            ));
+            actions = actions.child(
+                div()
+                    .id(SharedString::from(format!("lc-toggle-code-{msg_id}")))
+                    .flex_none()
+                    .cursor_pointer()
+                    .rounded(px(6.))
+                    .px(px(8.))
+                    .py(px(5.))
+                    .bg(rgba(0x00000000))
+                    .hover(|s| s.bg(color("--background-mod-normal")))
+                    .text_size(px(11.))
+                    .font_weight(FontWeight(600.))
+                    .text_color(color("--text-muted"))
+                    .child(if code_expanded {
+                        "Hide Code"
+                    } else {
+                        "</> Show Code"
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.local.expanded_code_msgs.remove(&msg_id) {
+                            this.local.expanded_code_msgs.insert(msg_id);
+                        }
+                        cx.notify();
+                    })),
+            );
         }
+
+        let preview_snippet = if raw_token.chars().count() > 88 {
+            let cut: String = raw_token.chars().take(88).collect();
+            format!("{cut}…")
+        } else {
+            raw_token.clone()
+        };
+        let copy_token = raw_token.clone();
 
         Some(
             div()
@@ -1903,13 +2476,13 @@ impl Root {
                 .mt(px(4.))
                 .p(px(10.))
                 .max_w(px(460.))
-                .rounded(px(8.))
+                .rounded(px(10.))
                 .bg(color("--background-surface-higher"))
                 .border_l_4()
                 .border_color(rgba(0x5865f2ff))
                 .flex()
                 .flex_col()
-                .gap(px(6.))
+                .gap(px(8.))
                 .child(
                     div()
                         .flex()
@@ -1921,46 +2494,125 @@ impl Root {
                                 .flex()
                                 .items_center()
                                 .gap(px(8.))
-                                .min_w(px(0.))
-                                .when_some(banner_thumb, |d, img| {
-                                    d.child(
-                                        gpui::img(img)
-                                            .w(px(36.))
-                                            .h(px(16.))
-                                            .rounded(px(4.))
-                                            .object_fit(gpui::ObjectFit::Cover),
-                                    )
-                                })
+                                .min_w_0()
+                                .flex_1()
+                                .child(render_avatar(author_avatar, author_initial))
                                 .child(
                                     div()
-                                        .text_size(px(13.))
-                                        .font_weight(FontWeight(600.))
-                                        .text_color(color("--text-strong"))
-                                        .child(title),
+                                        .min_w_0()
+                                        .flex_1()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(1.))
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(px(13.))
+                                                .font_weight(FontWeight(650.))
+                                                .text_color(color("--text-strong"))
+                                                .child(primary_name),
+                                        )
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(px(11.))
+                                                .text_color(color("--text-muted"))
+                                                .child(subtitle),
+                                        ),
                                 ),
                         )
-                        .when_some(status_pill, |d, (label_txt, bg_hex)| {
+                        .when_some(status_pill, |d, (label_txt, bg_hex, fg_hex)| {
                             d.child(
                                 div()
                                     .flex_none()
-                                    .px(px(6.))
+                                    .px(px(7.))
                                     .py(px(2.))
-                                    .rounded(px(4.))
+                                    .rounded_full()
                                     .bg(rgba(bg_hex))
                                     .text_size(px(11.))
-                                    .font_weight(FontWeight(600.))
-                                    .text_color(color("--text-strong"))
+                                    .font_weight(FontWeight(650.))
+                                    .text_color(rgba(fg_hex))
                                     .child(label_txt),
                             )
                         }),
                 )
                 .child(
                     div()
-                        .text_size(px(12.))
-                        .text_color(color("--text-muted"))
-                        .child(tags.join(" · ")),
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .when_some(banner_thumb, |d, img| {
+                            d.child(
+                                gpui::img(img)
+                                    .flex_none()
+                                    .w(px(58.))
+                                    .h(px(26.))
+                                    .rounded(px(5.))
+                                    .object_fit(gpui::ObjectFit::Cover),
+                            )
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_wrap()
+                                .gap(px(4.))
+                                .children(
+                                    item_chips
+                                        .into_iter()
+                                        .map(|(lbl, accent)| render_chip(lbl, accent)),
+                                ),
+                        ),
                 )
                 .child(actions)
+                .when(code_expanded && !raw_token.is_empty(), |card| {
+                    card.child(
+                        div()
+                            .p(px(7.))
+                            .rounded(px(6.))
+                            .bg(color("--background-base-lower"))
+                            .border_1()
+                            .border_color(color("--border-subtle"))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .truncate()
+                                    .text_size(px(11.))
+                                    .text_color(color("--text-muted"))
+                                    .child(preview_snippet),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("lc-copy-{msg_id}")))
+                                    .flex_none()
+                                    .cursor_pointer()
+                                    .rounded(px(5.))
+                                    .px(px(8.))
+                                    .py(px(3.))
+                                    .bg(color("--background-mod-normal"))
+                                    .hover(|s| s.bg(rgba(0x5865f2cc)))
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight(600.))
+                                    .text_color(color("--text-strong"))
+                                    .child("Copy")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            copy_token.clone(),
+                                        ));
+                                        this.show_success_toast(
+                                            "Share code copied!".to_owned(),
+                                            cx,
+                                        );
+                                    })),
+                            ),
+                    )
+                })
                 .into_any_element(),
         )
     }
@@ -2275,8 +2927,8 @@ pub(super) fn prepare_local_banner_upload(raw_banner: &str) -> Result<Option<Upl
     if !path.is_file() {
         return Err("Local banner file could not be found on disk.".to_owned());
     }
-    let meta = std::fs::metadata(&path)
-        .map_err(|_| "Local banner file could not be read.".to_owned())?;
+    let meta =
+        std::fs::metadata(&path).map_err(|_| "Local banner file could not be read.".to_owned())?;
     if meta.len() > assets::LIMIT as u64 {
         return Err("Local banner exceeds the 8 MiB Discord upload limit.".to_owned());
     }
@@ -2290,13 +2942,10 @@ pub(super) fn prepare_local_banner_upload(raw_banner: &str) -> Result<Option<Upl
         return Err("Local banner exceeds the 8 MiB Discord upload limit.".to_owned());
     }
     if !assets::validate(&bytes) {
-        return Err(
-            "Local banner is not a supported GIF, WebP, PNG, or JPEG image.".to_owned(),
-        );
+        return Err("Local banner is not a supported GIF, WebP, PNG, or JPEG image.".to_owned());
     }
-    let fmt = image::guess_format(&bytes).map_err(|_| {
-        "Local banner is not a supported GIF, WebP, PNG, or JPEG image.".to_owned()
-    })?;
+    let fmt = image::guess_format(&bytes)
+        .map_err(|_| "Local banner is not a supported GIF, WebP, PNG, or JPEG image.".to_owned())?;
     let canonical_ext = match fmt {
         image::ImageFormat::Gif => "gif",
         image::ImageFormat::WebP => "webp",

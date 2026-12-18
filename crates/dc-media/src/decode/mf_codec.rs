@@ -168,13 +168,12 @@ impl MfCodecDecoder {
 
     /// Opens a live low-latency decoder (HEVC / AV1) with `MF_LOW_LATENCY = 1` and `CODECAPI_AVLowLatencyMode = true`.
     pub(super) fn open_live(
-        codec: VideoCodec,
+        config: &VodConfig,
         prefer_d3d11: bool,
         gpu_output: bool,
         adapter_luid: Option<u64>,
     ) -> Result<Self> {
-        let config = VodConfig::new(codec);
-        Self::open_inner(&config, prefer_d3d11, gpu_output, adapter_luid, true, true)
+        Self::open_inner(config, prefer_d3d11, gpu_output, adapter_luid, true, true)
     }
 
     pub(super) fn open_with_options(
@@ -1341,10 +1340,7 @@ mod tests {
                 kind: PixelKind::P010,
                 hdr: Some(hdr),
             };
-            crop_p010_to_nv12(&buf, fmt)
-                .unwrap()
-                .cpu_bytes()
-                .unwrap()[0]
+            crop_p010_to_nv12(&buf, fmt).unwrap().cpu_bytes().unwrap()[0]
         };
         // PQ 203 nits (SDR diffuse white) is E' ~= 0.5807 -> 10-bit studio Y ~= 573.
         // Naive truncation produced murky grey (~143); tone-mapping maps it bright near white.

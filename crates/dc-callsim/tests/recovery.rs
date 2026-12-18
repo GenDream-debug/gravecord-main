@@ -340,9 +340,15 @@ fn audio_only_call_measures_outbound_packet_loss_from_twcc_and_rr() {
             },
             dc_callsim::Shape::default(),
         );
-        wait("TWCC reports outbound loss >= 5%", Duration::from_secs(10), || {
-            a_log.any(|event| matches!(event, Event::OutboundLoss { percent } if *percent >= 5.0))
-        })
+        wait(
+            "TWCC reports outbound loss >= 5%",
+            Duration::from_secs(10),
+            || {
+                a_log.any(
+                    |event| matches!(event, Event::OutboundLoss { percent } if *percent >= 5.0),
+                )
+            },
+        )
         .await;
 
         // 2. Clearing uplink loss recovers outbound loss back below 5%.
@@ -352,11 +358,15 @@ fn audio_only_call_measures_outbound_packet_loss_from_twcc_and_rr() {
             dc_callsim::Shape::default(),
             dc_callsim::Shape::default(),
         );
-        wait("outbound loss recovers below 5%", Duration::from_secs(10), || {
-            a_log.events.lock().unwrap()[mark..]
-                .iter()
-                .any(|event| matches!(event, Event::OutboundLoss { percent } if *percent < 5.0))
-        })
+        wait(
+            "outbound loss recovers below 5%",
+            Duration::from_secs(10),
+            || {
+                a_log.events.lock().unwrap()[mark..]
+                    .iter()
+                    .any(|event| matches!(event, Event::OutboundLoss { percent } if *percent < 5.0))
+            },
+        )
         .await;
 
         // 3. RTCP Receiver Reports alone (TWCC disabled) also report uplink loss.
@@ -374,11 +384,15 @@ fn audio_only_call_measures_outbound_packet_loss_from_twcc_and_rr() {
             },
             dc_callsim::Shape::default(),
         );
-        wait("RR reports outbound loss >= 5%", Duration::from_secs(10), || {
-            a_log.events.lock().unwrap()[mark_rr..]
-                .iter()
-                .any(|event| matches!(event, Event::OutboundLoss { percent } if *percent >= 5.0))
-        })
+        wait(
+            "RR reports outbound loss >= 5%",
+            Duration::from_secs(10),
+            || {
+                a_log.events.lock().unwrap()[mark_rr..].iter().any(
+                    |event| matches!(event, Event::OutboundLoss { percent } if *percent >= 5.0),
+                )
+            },
+        )
         .await;
 
         a.disconnect();

@@ -1433,6 +1433,7 @@ impl Root {
             .children(self.images.get(item.poster).map(|image| {
                 img(image.clone())
                     .size_full()
+                    .rounded(px(if item.large { 8. } else { 12. }))
                     .object_fit(gpui::ObjectFit::Cover)
             }));
         let bento_action = match item.id {
@@ -1858,6 +1859,7 @@ impl Root {
                         .child(match avatar_img {
                             Some(im) => img(im)
                                 .size_full()
+                                .rounded_full()
                                 .object_fit(gpui::ObjectFit::Cover)
                                 .into_any_element(),
                             None => div()
@@ -1968,6 +1970,7 @@ impl Root {
                     .child(match pic {
                         Some(image) => img(image)
                             .size_full()
+                            .rounded_full()
                             .object_fit(gpui::ObjectFit::Cover)
                             .into_any_element(),
                         None => {
@@ -2614,25 +2617,6 @@ impl Root {
             .into_any_element()
     }
 
-    /// Whether a custom emoji is locked for the account in a message: another server's emoji need
-    /// `EmojisEverywhere`, animated ones `AnimatedEmojis` (module 722178).
-    pub(super) fn custom_emoji_locked(
-        &self,
-        id: impl PartialEq<u64> + Copy,
-        animated: bool,
-    ) -> bool {
-        let tier = self.account_premium();
-        let own = self
-            .guild
-            .and_then(|current| self.stores.guilds.iter().find(|guild| guild.id == current))
-            .is_some_and(|guild| guild.emojis.iter().any(|emoji| id == emoji.id));
-        let channel_allows_external = self.guild.is_none()
-            || self.autocomplete_channel().as_ref().is_none_or(|ch| {
-                self.can_in_channel(ch, dc_state::permissions::USE_EXTERNAL_EMOJIS)
-            });
-        custom_lock(tier, own, channel_allows_external, animated)
-    }
-
     /// Capture helper for Phase 3ah visual surfaces (`trial-upsell`, `affinity`, `guide-bar`).
     #[cfg(feature = "capture")]
     pub(crate) fn script_phase3ah(&mut self, arg: &str, cx: &mut Context<Self>) -> String {
@@ -3042,7 +3026,7 @@ pub(super) fn nitro_card_affinity_copy(usernames: &[String]) -> Option<String> {
     ))
 }
 
-/// The lock of [`Root::custom_emoji_locked`] from its inputs: another server's emoji needs `EmojisEverywhere` and
+/// Module 722178: another server's emoji needs `EmojisEverywhere` and
 /// `USE_EXTERNAL_EMOJIS` in the channel, an animated one `AnimatedEmojis`.
 pub(super) fn custom_lock(
     tier: PremiumType,

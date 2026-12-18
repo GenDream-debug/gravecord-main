@@ -22,9 +22,11 @@ const IO_RETRY_DELAYS: [Duration; 5] = [
     Duration::from_millis(120),
     Duration::from_millis(250),
 ];
-/// Set when an existing `storage.json` could not be read at startup due to an I/O error, so
+/// Set when an existing `storage.json` could not be read at startup due to an I/O or parse error, so
 /// in-session writes never overwrite an intact file on disk with an empty map.
 static LOAD_FAILED: AtomicBool = AtomicBool::new(false);
+/// Ensures we create at most one automatic `storage.json.bak` per process before the first write.
+static SESSION_BACKUP_DONE: AtomicBool = AtomicBool::new(false);
 
 /// The folder under `%LOCALAPPDATA%` that holds the storage file: `gravecord-<profile>` for a profile that
 /// `GRAVECORD_PROFILE` names (`dc_auth::credentials::profile`), which also keeps its own login entry.
@@ -156,24 +158,26 @@ fn load_snapshot(path: &Path, delays: &[Duration]) -> LoadOutcome {
                 protect_existing: false,
             },
             Ok(_) => {
+                let _ = crate::updater::portable::backup_storage_file(path);
                 tracing::warn!(
                     path = %path.display(),
-                    "storage.json root is not a JSON object; starting with empty storage"
+                    "storage.json root is not a JSON object; preserving existing file and backup"
                 );
                 LoadOutcome {
                     map: Map::new(),
-                    protect_existing: false,
+                    protect_existing: true,
                 }
             }
             Err(error) => {
+                let _ = crate::updater::portable::backup_storage_file(path);
                 tracing::warn!(
                     path = %path.display(),
                     %error,
-                    "storage.json could not be parsed; starting with empty storage"
+                    "storage.json could not be parsed; preserving existing file and backup"
                 );
                 LoadOutcome {
                     map: Map::new(),
-                    protect_existing: false,
+                    protect_existing: true,
                 }
             }
         },
@@ -219,6 +223,25 @@ pub fn get(key: &str) -> Option<Value> {
     cell().lock().ok()?.get(key).cloned()
 }
 
+/// Deserializes a persisted value for `key`, falling back to `T::default()` if the key is missing
+/// or incompatible, without ever failing or disturbing sibling keys in `storage.json`.
+#[allow(dead_code)]
+pub fn get_typed_or_default<T: serde::de::DeserializeOwned + Default>(key: &str) -> T {
+    get(key)
+        .and_then(|value| serde_json::from_value::<T>(value).ok())
+        .unwrap_or_default()
+}
+
+/// Atomically writes `storage.json.bak` beside the active `storage.json` before a migration or
+/// destructive write. Returns `Ok(None)` when no `storage.json` exists yet.
+#[allow(dead_code)]
+pub fn backup_before_migration() -> anyhow::Result<Option<PathBuf>> {
+    let Some(file) = path() else {
+        return Ok(None);
+    };
+    crate::updater::portable::backup_storage_file(&file)
+}
+
 #[derive(Default)]
 struct WriterState {
     dirty_gen: u64,
@@ -249,6 +272,13 @@ fn writer_sync() -> &'static WriterSync {
 fn write_snapshot(path: &Path, map: &Map<String, Value>) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
+    }
+    if !cfg!(test)
+        && !SESSION_BACKUP_DONE.swap(true, Ordering::AcqRel)
+        && path.is_file()
+        && let Err(error) = crate::updater::portable::backup_storage_file(path)
+    {
+        tracing::warn!(path = %path.display(), %error, "failed to create storage.json.bak");
     }
     let Ok(bytes) = serde_json::to_vec_pretty(map) else {
         return;
@@ -526,5 +556,49 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_storage_creates_bak_and_protects_existing_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "gravecord-storage-corrupt-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("storage.json");
+        std::fs::write(&target, b"{not-valid-json").unwrap();
+
+        let outcome = load_snapshot(&target, &[]);
+        assert!(outcome.protect_existing);
+        assert!(outcome.map.is_empty());
+        let bak = dir.join("storage.json.bak");
+        assert!(bak.is_file());
+        assert_eq!(std::fs::read(&bak).unwrap(), b"{not-valid-json");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resilient_serde_defaults_handle_missing_and_unknown_fields() {
+        #[derive(Debug, Default, PartialEq, serde::Deserialize)]
+        #[serde(default)]
+        struct SamplePrefs {
+            enabled: bool,
+            volume: f32,
+            label: String,
+        }
+
+        let partial: SamplePrefs =
+            serde_json::from_value(serde_json::json!({ "enabled": true, "future_field": 123 }))
+                .unwrap();
+        assert_eq!(
+            partial,
+            SamplePrefs {
+                enabled: true,
+                volume: 0.0,
+                label: String::new(),
+            }
+        );
     }
 }

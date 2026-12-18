@@ -7156,6 +7156,230 @@ index 74cd7cc..5b8e2a7 100644
                      });
                      &mut runs.last_mut().unwrap().glyphs
                  }
+diff --git a/crates/gpui_linux/src/linux.rs b/crates/gpui_linux/src/linux.rs
+index c5afc4a..fdfb345 100644
+--- a/crates/gpui_linux/src/linux.rs
++++ b/crates/gpui_linux/src/linux.rs
+@@ -1,3 +1,5 @@
++#[cfg(any(feature = "wayland", feature = "x11"))]
++mod clipboard_files;
+ mod dispatcher;
+ mod display_connection;
+ mod headless;
+diff --git a/crates/gpui_linux/src/linux/clipboard_files.rs b/crates/gpui_linux/src/linux/clipboard_files.rs
+new file mode 100644
+index 0000000..83bc1a0
+--- /dev/null
++++ b/crates/gpui_linux/src/linux/clipboard_files.rs
+@@ -0,0 +1,108 @@
++//! Decode file-manager copy offers. Plain text, including a typed
++//! file URL, must never be interpreted as an attachment.
++use gpui::{ClipboardEntry, ClipboardItem, ExternalPaths};
++use url::Url;
++
++pub(crate) const GNOME_FILES: &str = "x-special/gnome-copied-files";
++pub(crate) const URI_LIST: &str = "text/uri-list";
++
++pub(crate) fn read(mime: &str, bytes: &[u8]) -> Option<ClipboardItem> {
++    let bytes = bytes.strip_suffix(&[0]).unwrap_or(bytes);
++    let mut lines = std::str::from_utf8(bytes).ok()?.lines();
++    match mime {
++        GNOME_FILES => match lines.next()? {
++            "copy" | "cut" => {}
++            _ => return None,
++        },
++        URI_LIST => {}
++        _ => return None,
++    }
++    let mut paths = ExternalPaths(Default::default());
++    for line in lines {
++        if line.is_empty() || (mime == URI_LIST && line.starts_with('#')) {
++            continue;
++        }
++        // Refuse the whole offer if any item isn't a local file.
++        // The source may also offer a normal link or some text.
++        if !line.starts_with("file:/")
++            || line.starts_with("file:////")
++            || line.chars().any(char::is_control)
++        {
++            return None;
++        }
++        let url = Url::parse(line).ok()?;
++        if url.host_str().is_some_and(|host| host != "localhost")
++            || url.query().is_some()
++            || url.fragment().is_some()
++            || url.path().starts_with("//")
++            || url
++                .path()
++                .as_bytes()
++                .windows(3)
++                .any(|s| s.eq_ignore_ascii_case(b"%2f"))
++        {
++            return None;
++        }
++        let path = url.to_file_path().ok()?;
++        if !path.is_absolute() || path.as_os_str().as_encoded_bytes().contains(&0) {
++            return None;
++        }
++        paths.0.push(path);
++    }
++    (!paths.0.is_empty()).then(|| ClipboardEntry::ExternalPaths(paths).into())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::path::PathBuf;
++
++    fn paths(mime: &str, data: &[u8]) -> Vec<PathBuf> {
++        let item = read(mime, data).expect("file list");
++        let [ClipboardEntry::ExternalPaths(files)] = item.entries() else {
++            panic!("expected a single file list");
++        };
++        files.paths().to_vec()
++    }
++
++    #[test]
++    fn local_files_keep_order_and_escapes() {
++        assert_eq!(
++            paths(URI_LIST,b"# clipboard\r\nfile:///tmp/a%20b%23c.txt\r\nfile://localhost/tmp/%C3%BC.png\r\n\0"),
++            [PathBuf::from("/tmp/a b#c.txt"),PathBuf::from("/tmp/ü.png")]
++        );
++        for action in ["cut", "copy"] {
++            assert_eq!(
++                paths(
++                    GNOME_FILES,
++                    format!("{action}\nfile:///tmp/a\nfile:///tmp/b").as_bytes()
++                ),
++                [PathBuf::from("/tmp/a"), PathBuf::from("/tmp/b")]
++            );
++        }
++    }
++
++    #[test]
++    fn ordinary_text_and_non_local_lists_are_not_files() {
++        assert!(read("text/plain", b"file:///tmp/test").is_none());
++        assert!(read(GNOME_FILES, b"file:///tmp/test").is_none());
++        assert!(read(GNOME_FILES, b"paste\nfile:///tmp/test").is_none());
++        for offer in [
++            "",
++            "# nothing\n",
++            "/tmp/a",
++            "file:relative",
++            "https://example.org/",
++            "file://server/share/report",
++            "file:////server/share",
++            "file:///tmp/a?b",
++            "file:///tmp/a#b",
++            "file:///tmp/a%00b",
++            "file:///tmp%2Fhidden",
++            "file:///tmp/ok\nhttps://example.org/",
++            "file:///tmp/a\0b",
++        ] {
++            assert!(read(URI_LIST, offer.as_bytes()).is_none(), "{offer:?}");
++        }
++    }
++}
+diff --git a/crates/gpui_linux/src/linux/wayland/clipboard.rs b/crates/gpui_linux/src/linux/wayland/clipboard.rs
+index 86dc7da..37bf060 100644
+--- a/crates/gpui_linux/src/linux/wayland/clipboard.rs
++++ b/crates/gpui_linux/src/linux/wayland/clipboard.rs
+@@ -10,13 +10,14 @@
+ use wayland_client::{Connection, protocol::wl_data_offer::WlDataOffer};
+ use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1;
+
++use crate::linux::clipboard_files;
+ use crate::linux::platform::{PIPE_READ_TIMEOUT, read_fd_with_timeout};
+ use gpui::{ClipboardEntry, ClipboardItem, Image, ImageFormat, hash};
+
+ /// Text mime types that we'll offer to other programs.
+ pub(crate) const TEXT_MIME_TYPES: [&str; 3] =
+     ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
+-pub(crate) const FILE_LIST_MIME_TYPE: &str = "text/uri-list";
++pub(crate) const FILE_LIST_MIME_TYPE: &str = clipboard_files::URI_LIST;
+
+ /// Text mime types that we'll accept from other programs.
+ pub(crate) const ALLOWED_TEXT_MIME_TYPES: [&str; 2] = ["text/plain;charset=utf-8", "UTF8_STRING"];
+@@ -93,6 +94,13 @@
+                 None
+             }
+         }
++    }
++
++    fn read_files(&self, connection: &Connection) -> Option<ClipboardItem> {
++        [clipboard_files::GNOME_FILES, clipboard_files::URI_LIST]
++            .into_iter()
++            .filter(|mime| self.has_mime_type(mime))
++            .find_map(|mime| clipboard_files::read(mime, &self.read_bytes(connection, mime)?))
+     }
+
+     fn read_text(&self, connection: &Connection) -> Option<ClipboardItem> {
+@@ -201,7 +209,8 @@
+         }
+
+         let item = offer
+-            .read_text(&self.connection)
++            .read_files(&self.connection)
++            .or_else(|| offer.read_text(&self.connection))
+             .or_else(|| offer.read_image(&self.connection))?;
+
+         self.cached_read = Some(item.clone());
+diff --git a/crates/gpui_linux/src/linux/x11/clipboard.rs b/crates/gpui_linux/src/linux/x11/clipboard.rs
+index 9835786..530144d 100644
+--- a/crates/gpui_linux/src/linux/x11/clipboard.rs
++++ b/crates/gpui_linux/src/linux/x11/clipboard.rs
+@@ -47,6 +47,7 @@
+     wrapper::ConnectionExt as _,
+ };
+
++use crate::linux::clipboard_files;
+ use gpui::{ClipboardItem, Image, ImageFormat, hash};
+ use strum::IntoEnumIterator;
+
+@@ -78,7 +79,8 @@
+         TEXT_MIME_UNKNOWN: b"text/plain",
+
+         // HTML: b"text/html",
+-        // URI_LIST: b"text/uri-list",
++        GNOME_FILES: clipboard_files::GNOME_FILES.as_bytes(),
++        URI_LIST: clipboard_files::URI_LIST.as_bytes(),
+
+         PNG__MIME: ImageFormat::mime_type(ImageFormat::Png ).as_bytes(),
+         JPEG_MIME: ImageFormat::mime_type(ImageFormat::Jpeg).as_bytes(),
+@@ -1037,13 +1039,29 @@
+             self.inner.atoms.TEXT_MIME_UNKNOWN,
+         ];
+
+-        // image formats first, as they are more specific, and read will return the first
+-        // format that the contents can be converted to
+-        let mut format_atoms = Vec::with_capacity(image_entries.len() + text_format_atoms.len());
++        // A file manager often also offers a thumbnail or the paths as text.
++        // Keep the primary selection (middle-click) as text or an image.
++        let mut format_atoms = Vec::with_capacity(2 + image_entries.len() + text_format_atoms.len());
++        if matches!(selection, ClipboardKind::Clipboard) {
++            format_atoms.extend([self.inner.atoms.GNOME_FILES, self.inner.atoms.URI_LIST]);
++        }
++        let files_end = format_atoms.len();
+         format_atoms.extend(image_entries.iter().map(|(atom, _)| *atom));
+         format_atoms.extend_from_slice(text_format_atoms);
+
+-        let result = self.inner.read(&format_atoms, selection)?;
++        let mut result = self.inner.read(&format_atoms, selection)?;
++        if format_atoms[..files_end].contains(&result.format) {
++            let mime = if result.format == self.inner.atoms.GNOME_FILES {
++                clipboard_files::GNOME_FILES
++            } else {
++                clipboard_files::URI_LIST
++            };
++            if let Some(files) = clipboard_files::read(mime, &result.bytes) {
++                return Ok(files);
++            }
++            // A browser can advertise ordinary web links as text/uri-list.
++            result = self.inner.read(&format_atoms[files_end..], selection)?;
++        }
+
+         log::trace!(
+             "read clipboard as format {:?}",
 diff --git a/crates/gpui_linux/src/linux/platform.rs b/crates/gpui_linux/src/linux/platform.rs
 index b24300b..a8ff6de 100644
 --- a/crates/gpui_linux/src/linux/platform.rs
@@ -7256,10 +7480,10 @@ index 8ede1a5..44b256d 100644
          AtlasTextureKind::Subpixel => unreachable!(),
      };
 diff --git a/crates/gpui_platform/src/gpui_platform.rs b/crates/gpui_platform/src/gpui_platform.rs
-index 0b2dde5..94dbe5e 100644
+index 0b2dde5..741454f 100644
 --- a/crates/gpui_platform/src/gpui_platform.rs
 +++ b/crates/gpui_platform/src/gpui_platform.rs
-@@ -58,6 +58,15 @@ pub fn web_init() {
+@@ -58,6 +58,17 @@ pub fn web_init() {
      gpui_web::init_logging();
  }
  
@@ -7267,6 +7491,8 @@ index 0b2dde5..94dbe5e 100644
 +/// (`gpui_windows::health`).
 +#[cfg(target_os = "windows")]
 +pub use gpui_windows::health::{RenderHealth, render_health};
++#[cfg(target_os = "windows")]
++pub use gpui_windows::set_end_session_flush;
 +
 +/// Test hooks that make draws fail or devices be recreated.
 +#[cfg(all(target_os = "windows", feature = "test-support"))]
@@ -7386,11 +7612,14 @@ index 46f9ffd..ce3a553 100644
                          let paths = &scene.paths[range];
                          if paths.is_empty() {
 diff --git a/crates/gpui_windows/Cargo.toml b/crates/gpui_windows/Cargo.toml
-index 37e4a2f..3549115 100644
+index 37e4a2f..156f7ac 100644
 --- a/crates/gpui_windows/Cargo.toml
 +++ b/crates/gpui_windows/Cargo.toml
-@@ -58,6 +58,7 @@ windows = { workspace = true, features = [
+@@ -56,8 +56,10 @@ windows = { workspace = true, features = [
+     "Win32_Storage_Packaging_Appx",
+     "Win32_System_DataExchange",
      "Win32_System_Diagnostics_Debug",
++    "Win32_System_Kernel",
      "Win32_System_Memory",
      "Win32_System_Performance",
 +    "Win32_System_RemoteDesktop",
@@ -11524,10 +11753,26 @@ index 4cce3e0..b8b90cd 100644
 +    }
 +}
 diff --git a/crates/gpui_windows/src/dispatcher.rs b/crates/gpui_windows/src/dispatcher.rs
-index 55f18b5..9fe3928 100644
+index 55f18b5..d07fc75 100644
 --- a/crates/gpui_windows/src/dispatcher.rs
 +++ b/crates/gpui_windows/src/dispatcher.rs
-@@ -93,6 +93,7 @@ impl WindowsDispatcher {
+@@ -27,6 +27,7 @@ use gpui::{
+ 
+ pub(crate) struct WindowsDispatcher {
+     pub(crate) wake_posted: AtomicBool,
++    pub(crate) shutting_down: AtomicBool,
+     main_sender: PriorityQueueSender<RunnableVariant>,
+     main_thread_id: ThreadId,
+     pub(crate) platform_window_handle: SafeHwnd,
+@@ -48,6 +49,7 @@ impl WindowsDispatcher {
+             platform_window_handle,
+             validation_number,
+             wake_posted: AtomicBool::new(false),
++            shutting_down: AtomicBool::new(false),
+         }
+     }
+ 
+@@ -93,6 +95,7 @@ impl WindowsDispatcher {
          let location = runnable.metadata().location;
          let spawned = runnable.metadata().spawned;
          gpui::profiler::update_running_task(spawned, location);
@@ -11535,6 +11780,60 @@ index 55f18b5..9fe3928 100644
          runnable.run();
          gpui::profiler::save_task_timing();
      }
+@@ -116,17 +119,27 @@ impl PlatformDispatcher for WindowsDispatcher {
+     }
+ 
+     fn dispatch_on_main_thread(&self, runnable: RunnableVariant, priority: Priority) {
++        if self.shutting_down.load(Ordering::Acquire) {
++            // Platform window is being destroyed during shutdown; avoid posting to an invalid HWND
++            // and avoid dropping a potentially !Send runnable on a background thread.
++            std::mem::forget(runnable);
++            return;
++        }
+         match self.main_sender.send(priority, runnable) {
+             Ok(_) => {
+                 if !self.wake_posted.swap(true, Ordering::AcqRel) {
+-                    unsafe {
++                    let result = unsafe {
+                         PostMessageW(
+                             Some(self.platform_window_handle.as_raw()),
+                             WM_GPUI_TASK_DISPATCHED_ON_MAIN_THREAD,
+                             WPARAM(self.validation_number),
+                             LPARAM(0),
+                         )
+-                        .log_err();
++                    };
++                    if let Err(error) = result
++                        && !self.shutting_down.load(Ordering::Acquire)
++                    {
++                        Err::<(), _>(error).log_err();
+                     }
+                 }
+             }
+@@ -189,3 +202,23 @@ unsafe extern "system" fn run_timer_callback(
+     WindowsDispatcher::execute_runnable(runnable);
+     unsafe { CloseThreadpoolTimer(timer) };
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use gpui::{ForegroundExecutor, PriorityQueueReceiver};
++    use std::sync::Arc;
++
++    #[test]
++    fn dispatch_on_main_thread_skips_post_when_shutting_down() {
++        let (sender, mut receiver) = PriorityQueueReceiver::new();
++        let dispatcher = Arc::new(WindowsDispatcher::new(sender, HWND::default(), 42));
++        dispatcher.shutting_down.store(true, Ordering::Release);
++
++        let executor = ForegroundExecutor::new(dispatcher.clone());
++        executor.spawn(async {}).detach();
++
++        assert!(!dispatcher.wake_posted.load(Ordering::Acquire));
++        assert!(receiver.try_pop().unwrap().is_none());
++    }
++}
 diff --git a/crates/gpui_windows/src/events.rs b/crates/gpui_windows/src/events.rs
 index 4dd0c38..1da9294 100644
 --- a/crates/gpui_windows/src/events.rs
@@ -12255,7 +12554,7 @@ index 0000000..6ca6249
 +    }
 +}
 diff --git a/crates/gpui_windows/src/gpui_windows.rs b/crates/gpui_windows/src/gpui_windows.rs
-index e7a45a0..0bea8ab 100644
+index e7a45a0..41434b9 100644
 --- a/crates/gpui_windows/src/gpui_windows.rs
 +++ b/crates/gpui_windows/src/gpui_windows.rs
 @@ -11,6 +11,8 @@ mod directx_renderer;
@@ -12275,6 +12574,14 @@ index e7a45a0..0bea8ab 100644
  pub(crate) use keyboard::*;
  pub(crate) use platform::*;
  pub(crate) use system_notifications::*;
+@@ -38,6 +41,6 @@ pub(crate) use vsync::*;
+ pub(crate) use window::*;
+ pub(crate) use wrapper::*;
+ 
+-pub use platform::WindowsPlatform;
++pub use platform::{WindowsPlatform, set_end_session_flush};
+ 
+ pub(crate) use windows::Win32::Foundation::HWND;
 diff --git a/crates/gpui_windows/src/health.rs b/crates/gpui_windows/src/health.rs
 new file mode 100644
 index 0000000..9f5b447
@@ -12549,21 +12856,120 @@ index 0000000..9f5b447
 +    }
 +}
 diff --git a/crates/gpui_windows/src/platform.rs b/crates/gpui_windows/src/platform.rs
-index 4cf4b6b..f962c64 100644
+index 4cf4b6b..b991203 100644
 --- a/crates/gpui_windows/src/platform.rs
 +++ b/crates/gpui_windows/src/platform.rs
-@@ -28,7 +28,9 @@ use windows::{
+@@ -14,7 +14,7 @@ use anyhow::{Context as _, Result, anyhow};
+ use futures::channel::oneshot::Receiver;
+ use gpui_util::{ResultExt, get_powershell, new_std_command};
+ use itertools::Itertools;
+-use parking_lot::RwLock;
++use parking_lot::{Mutex, RwLock};
+ use smallvec::SmallVec;
+ use windows::{
+     UI::ViewManagement::UISettings,
+@@ -24,12 +24,21 @@ use windows::{
+         Security::Credentials::*,
+         System::{
+             Com::*,
++            Diagnostics::Debug::{
++                EXCEPTION_POINTERS, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX,
++                SEM_NOOPENFILEERRORBOX, SetErrorMode, SetUnhandledExceptionFilter,
++            },
+             LibraryLoader::*,
              Ole::*,
              Power::*,
              SystemInformation::*,
 -            SystemServices::{GUID_POWER_SAVING_STATUS, POWER_REQUEST_CONTEXT_VERSION},
+-            Threading::{POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0},
 +            SystemServices::{
 +                GUID_CONSOLE_DISPLAY_STATE, GUID_POWER_SAVING_STATUS, POWER_REQUEST_CONTEXT_VERSION,
 +            },
-             Threading::{POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0},
++            Threading::{
++                GetCurrentProcess, POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT,
++                REASON_CONTEXT_0, TerminateProcess,
++            },
          },
          UI::{Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
-@@ -42,9 +44,15 @@ use gpui::*;
+     },
+@@ -39,12 +48,92 @@ use windows::{
+ use crate::*;
+ use gpui::*;
+ 
++static END_SESSION_FLUSH: Mutex<Option<fn()>> = Mutex::new(None);
++static END_SESSION_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
++
++/// Registers a synchronous flush callback run during `WM_ENDSESSION` before the process exits,
++/// even when `AppCell` is borrowed and the GPUI quit callback cannot run.
++pub fn set_end_session_flush(flush: fn()) {
++    *END_SESSION_FLUSH.lock() = Some(flush);
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum EndSessionBranch {
++    ShutdownCompleted,
++    AppBorrowed,
++    NoQuitCallback,
++    ShutdownPanicked,
++}
++
++impl EndSessionBranch {
++    fn as_str(self) -> &'static str {
++        match self {
++            Self::ShutdownCompleted => "shutdown_completed",
++            Self::AppBorrowed => "app_borrowed",
++            Self::NoQuitCallback => "no_quit_callback",
++            Self::ShutdownPanicked => "shutdown_panicked",
++        }
++    }
++}
++
++unsafe extern "system" fn end_session_exception_filter(_: *const EXCEPTION_POINTERS) -> i32 {
++    unsafe {
++        let _ = TerminateProcess(GetCurrentProcess(), 0);
++    }
++    0
++}
++
++fn suppress_end_session_error_boxes() {
++    let flags = SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX;
++    unsafe {
++        let previous = SetErrorMode(flags);
++        SetErrorMode(previous | flags);
++        SetUnhandledExceptionFilter(Some(end_session_exception_filter));
++    }
++}
++
++fn execute_end_session(
++    in_progress: &AtomicBool,
++    flags: u32,
++    suppress_error_boxes: impl FnOnce(),
++    run_quit: impl FnOnce() -> Option<bool>,
++    flush_state: impl FnOnce(),
++    flush_log: impl FnOnce(),
++    terminate: impl FnOnce(u32),
++) -> Option<EndSessionBranch> {
++    if in_progress.swap(true, Ordering::AcqRel) {
++        return None;
++    }
++    suppress_error_boxes();
++    log::info!("Windows end-session received (flags={flags:#x})");
++    let branch = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run_quit)) {
++        Ok(Some(true)) => EndSessionBranch::ShutdownCompleted,
++        Ok(Some(false)) => EndSessionBranch::AppBorrowed,
++        Ok(None) => EndSessionBranch::NoQuitCallback,
++        Err(_) => EndSessionBranch::ShutdownPanicked,
++    };
++    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(flush_state));
++    log::info!(
++        "exiting process on Windows end-session (branch={})",
++        branch.as_str()
++    );
++    flush_log();
++    terminate(0);
++    Some(branch)
++}
++
  struct TrackedWindow {
      handle: SafeHwnd,
      frame_signal: Arc<PlatformFrameSignal>,
@@ -12579,7 +12985,7 @@ index 4cf4b6b..f962c64 100644
      fn as_raw(&self) -> HWND {
          self.handle.as_raw()
      }
-@@ -71,6 +79,8 @@ pub struct WindowsPlatform {
+@@ -71,6 +160,8 @@ pub struct WindowsPlatform {
      handle: HWND,
      suspend_resume_notification: RefCell<Option<HPOWERNOTIFY>>,
      power_saving_notification: RefCell<Option<HPOWERNOTIFY>>,
@@ -12588,7 +12994,7 @@ index 4cf4b6b..f962c64 100644
      disable_direct_composition: bool,
      has_package_identity: bool,
      app_identity: RefCell<Option<(String, String)>>,
-@@ -248,6 +258,9 @@ impl WindowsPlatform {
+@@ -248,6 +339,9 @@ impl WindowsPlatform {
              .context("CreateWindowExW did not run correctly")?;
          let handle = result?;
  
@@ -12598,7 +13004,7 @@ index 4cf4b6b..f962c64 100644
          let disable_direct_composition = std::env::var(DISABLE_DIRECT_COMPOSITION)
              .is_ok_and(|value| value == "true" || value == "1");
          let background_executor = BackgroundExecutor::new(dispatcher.clone());
-@@ -278,8 +291,9 @@ impl WindowsPlatform {
+@@ -278,8 +372,9 @@ impl WindowsPlatform {
              background_executor,
              foreground_executor,
              text_system,
@@ -12609,7 +13015,7 @@ index 4cf4b6b..f962c64 100644
              disable_direct_composition,
              has_package_identity: has_package_identity(),
              drop_target_helper,
-@@ -432,60 +446,175 @@ impl WindowsPlatform {
+@@ -432,60 +527,175 @@ impl WindowsPlatform {
          };
          let stop = Arc::new(AtomicBool::new(false));
          *self.vsync_stop.borrow_mut() = Some(stop.clone());
@@ -12805,7 +13211,19 @@ index 4cf4b6b..f962c64 100644
  fn encode_restart_arguments(arguments: &[OsString]) -> OsString {
      // `Start-Process` accepts a single native command line, so quote each argument according to
      // the Windows argv parsing rules before passing the complete string through the environment.
-@@ -597,6 +726,12 @@ impl Platform for WindowsPlatform {
+@@ -581,10 +791,7 @@ impl Platform for WindowsPlatform {
+         let mut msg = MSG::default();
+         unsafe {
+             while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+-                if !self.inner.translate_accelerator(&msg) {
+-                    _ = TranslateMessage(&msg);
+-                    DispatchMessageW(&msg);
+-                }
++                self.inner.dispatch_message(&msg);
+             }
+         }
+ 
+@@ -597,6 +804,12 @@ impl Platform for WindowsPlatform {
      }
  
      fn quit(&self) {
@@ -12818,7 +13236,7 @@ index 4cf4b6b..f962c64 100644
          self.foreground_executor()
              .spawn(async { unsafe { PostQuitMessage(0) } })
              .detach();
-@@ -752,7 +887,10 @@ impl Platform for WindowsPlatform {
+@@ -752,7 +965,10 @@ impl Platform for WindowsPlatform {
          self.raw_window_handles.write().push(TrackedWindow {
              handle: handle.into(),
              frame_signal: window.state.frame_signal.clone(),
@@ -12829,7 +13247,125 @@ index 4cf4b6b..f962c64 100644
  
          Ok(Box::new(window))
      }
-@@ -1217,7 +1355,25 @@ impl WindowsPlatformInner {
+@@ -1152,6 +1368,84 @@ impl Platform for WindowsPlatform {
+     }
+ }
+ 
++/// TranslateMessage posts characters at the back of the queue. A burst of
++/// posted keys can therefore run Enter (or change the editor) before the
++/// characters from the preceding keys. Take just this translation, leaving
++/// any existing text, other windows, IME and quit messages in queue order.
++/// When text is already queued for the window (an IME's backspace and WM_CHAR
++/// replacement), the key is translated on the hidden `scratch_hwnd` of the same
++/// thread instead, so its characters neither fall behind nor mix with that text.
++fn translate_key_text(key: &MSG, scratch_hwnd: HWND) -> SmallVec<[MSG; 2]> {
++    let peek = |text: &mut MSG, hwnd: HWND, flags| unsafe {
++        PeekMessageW(
++            text,
++            Some(hwnd),
++            WM_CHAR,
++            WM_DEADCHAR,
++            flags | PM_QS_POSTMESSAGE,
++        )
++        .as_bool()
++    };
++    let mut out = SmallVec::new();
++    let mut text = MSG::default();
++    let mut target = key.hwnd;
++    let mut had_text = peek(&mut text, target, PM_NOREMOVE);
++    if had_text && scratch_hwnd != key.hwnd && !scratch_hwnd.is_invalid() {
++        target = scratch_hwnd;
++        had_text = peek(&mut text, target, PM_NOREMOVE);
++    }
++    let translated = MSG {
++        hwnd: target,
++        ..*key
++    };
++    // Its return value is true even for keys that produce no characters.
++    unsafe { _ = TranslateMessage(&translated) };
++    if !had_text {
++        // A single translation may include a surrogate pair or a dead
++        // key followed by a character. No dispatch between peek and take.
++        while peek(&mut text, target, PM_NOREMOVE)
++            && matches!(text.message, WM_CHAR | WM_DEADCHAR)
++            && text.hwnd == target
++            && text.lParam == key.lParam
++            && peek(&mut text, target, PM_REMOVE)
++        {
++            if text.message == WM_QUIT {
++                unsafe { PostQuitMessage(text.wParam.0 as i32) };
++                break;
++            }
++            text.hwnd = key.hwnd;
++            out.push(text);
++        }
++    }
++    out
++}
++
++// TranslateMessage posts text separately from the input that produced it.
++// The foreground pump's PM_QS_INPUT filter skips those posts. Yield to the
++// outer GetMessageW loop before a later Enter, shortcut or click changes the
++// target of that text. Leave the post (and any WM_QUIT) in normal queue order.
++fn posted_key_waiting() -> bool {
++    let mut pending = MSG::default();
++    unsafe {
++        PeekMessageW(
++            &mut pending,
++            None,
++            WM_KEYFIRST,
++            WM_IME_COMPOSITION,
++            PM_NOREMOVE | PM_QS_POSTMESSAGE,
++        )
++        .as_bool()
++            || PeekMessageW(
++                &mut pending,
++                None,
++                WM_IME_CHAR,
++                WM_IME_CHAR,
++                PM_NOREMOVE | PM_QS_POSTMESSAGE,
++            )
++            .as_bool()
++    }
++}
++
+ impl WindowsPlatformInner {
+     fn new(context: &mut PlatformWindowCreateContext) -> Result<Rc<Self>> {
+         let state = WindowsPlatformState::new(context.directx_devices.take());
+@@ -1180,13 +1474,26 @@ impl WindowsPlatformInner {
+             .and_then(|window| window_from_hwnd(window.as_raw()))
+     }
+ 
+-    fn translate_accelerator(&self, msg: &MSG) -> bool {
+-        if msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN {
+-            return false;
++    fn dispatch_message(&self, msg: &MSG) {
++        if matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN)
++            && let Some(window) = self.window_from_hwnd(msg.hwnd)
++        {
++            if window.handle_keydown_msg(msg.wParam, msg.lParam) == Some(0) {
++                return;
++            }
++            if msg.message == WM_KEYDOWN && msg.wParam.0 != VK_PROCESSKEY.0 as usize {
++                let text = translate_key_text(msg, self.dispatcher.platform_window_handle.as_raw());
++                unsafe { DispatchMessageW(msg) };
++                for ch in &text {
++                    unsafe { DispatchMessageW(ch) };
++                }
++                return;
++            }
++        }
++        unsafe {
++            _ = TranslateMessage(msg);
++            DispatchMessageW(msg);
+         }
+-
+-        self.window_from_hwnd(msg.hwnd)
+-            .is_some_and(|window| window.handle_keydown_msg(msg.wParam, msg.lParam) == Some(0))
+     }
+ 
+     /// Calls `project` to project to the corresponding callback field, removes it from callbacks, calls `f` with the callback and then puts the callback back.
+@@ -1217,9 +1524,27 @@ impl WindowsPlatformInner {
              | WM_GPUI_DISPLAYS_CHANGED
              | WM_GPUI_GPU_DEVICE_LOST => self.handle_gpui_events(msg, wparam, lparam),
              WM_POWERBROADCAST => self.handle_power_broadcast(wparam, lparam),
@@ -12854,9 +13390,80 @@ index 4cf4b6b..f962c64 100644
 +                Some(0)
 +            }
              WM_QUERYENDSESSION => Some(1),
-             WM_ENDSESSION if wparam.0 != 0 => self.handle_end_session(),
+-            WM_ENDSESSION if wparam.0 != 0 => self.handle_end_session(),
++            WM_ENDSESSION if wparam.0 != 0 => self.handle_end_session(lparam),
              _ => None,
-@@ -1401,12 +1557,20 @@ impl WindowsPlatformInner {
+         };
+         if let Some(result) = handled {
+@@ -1271,21 +1596,30 @@ impl WindowsPlatformInner {
+         Some(0)
+     }
+ 
+-    fn handle_end_session(&self) -> Option<isize> {
+-        let mut shutdown_completed = false;
+-        self.with_callback(
+-            |callbacks| &callbacks.quit,
+-            |callback| shutdown_completed = callback(),
++    fn handle_end_session(&self, lparam: LPARAM) -> Option<isize> {
++        let _ = execute_end_session(
++            &END_SESSION_IN_PROGRESS,
++            lparam.0 as u32,
++            suppress_end_session_error_boxes,
++            || {
++                let mut result = None;
++                self.with_callback(
++                    |callbacks| &callbacks.quit,
++                    |callback| result = Some(callback()),
++                );
++                result
++            },
++            || {
++                let flush = *END_SESSION_FLUSH.lock();
++                if let Some(flush) = flush {
++                    flush();
++                }
++            },
++            || log::logger().flush(),
++            |code| unsafe {
++                let _ = TerminateProcess(GetCurrentProcess(), code);
++            },
+         );
+-        log::logger().flush();
+-        if shutdown_completed {
+-            std::process::exit(0);
+-        }
+-
+-        // Shutdown couldn't run synchronously, since the AppCell is already borrowed.
+-        // Windows may terminate the application as soon as we return from this handler, but if we post a WM_QUIT message now,
+-        // we may get to gracefully shut down the app before we're terminated by the OS.
+-        unsafe { PostQuitMessage(0) };
+         Some(0)
+     }
+ 
+@@ -1317,12 +1651,7 @@ impl WindowsPlatformInner {
+                     // then quit out of foreground work to allow us to process other gpui events first before returning back to foreground task work
+                     // if we don't we might not for example process window quit events
+                     let mut msg = MSG::default();
+-                    let process_message = |msg: &_| {
+-                        if !self.translate_accelerator(msg) {
+-                            _ = unsafe { TranslateMessage(msg) };
+-                            unsafe { DispatchMessageW(msg) };
+-                        }
+-                    };
++                    let process_message = |msg: &_| self.dispatch_message(msg);
+                     let peek_msg = |msg: &mut _, msg_kind| unsafe {
+                         PeekMessageW(msg, None, 0, 0, PM_REMOVE | msg_kind).as_bool()
+                     };
+@@ -1331,7 +1660,7 @@ impl WindowsPlatformInner {
+                     if peek_msg(&mut msg, PM_QS_PAINT) {
+                         process_message(&msg);
+                     }
+-                    while peek_msg(&mut msg, PM_QS_INPUT) {
++                    while !posted_key_waiting() && peek_msg(&mut msg, PM_QS_INPUT) {
+                         process_message(&msg);
+                     }
+                     // Allow the main loop to process other gpui events before going back into `run_foreground_task`
+@@ -1401,12 +1730,20 @@ impl WindowsPlatformInner {
      fn handle_power_broadcast(&self, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
          match wparam.0 as u32 {
              PBT_APMSUSPEND => {
@@ -12877,7 +13484,7 @@ index 4cf4b6b..f962c64 100644
                  if let Some(enabled) = unsafe { power_saving_status(lparam) } {
                      if self.state.low_power_mode_enabled.replace(enabled) != enabled {
                          self.with_callback(
-@@ -1434,6 +1598,65 @@ impl WindowsPlatformInner {
+@@ -1434,6 +1771,65 @@ impl WindowsPlatformInner {
      }
  }
  
@@ -12943,7 +13550,18 @@ index 4cf4b6b..f962c64 100644
  unsafe fn power_saving_status(lparam: LPARAM) -> Option<bool> {
      let setting = unsafe { (lparam.0 as *const POWERBROADCAST_SETTING).as_ref()? };
      if setting.PowerSetting != GUID_POWER_SAVING_STATUS || setting.DataLength != 4 {
-@@ -1464,6 +1687,11 @@ impl Drop for WindowsPlatform {
+@@ -1453,6 +1849,10 @@ unsafe fn power_saving_status(lparam: LPARAM) -> Option<bool> {
+ 
+ impl Drop for WindowsPlatform {
+     fn drop(&mut self) {
++        self.inner
++            .dispatcher
++            .shutting_down
++            .store(true, Ordering::Release);
+         if let Some(stop) = self.vsync_stop.borrow_mut().take() {
+             stop.store(true, Ordering::Release);
+         }
+@@ -1464,6 +1864,11 @@ impl Drop for WindowsPlatform {
              if let Some(notification) = self.power_saving_notification.borrow_mut().take() {
                  UnregisterPowerSettingNotification(notification).log_err();
              }
@@ -12955,7 +13573,7 @@ index 4cf4b6b..f962c64 100644
              DestroyWindow(self.handle)
                  .context("Destroying platform window")
                  .log_err();
-@@ -1705,6 +1933,45 @@ fn should_auto_hide_scrollbars() -> Result<bool> {
+@@ -1705,6 +2110,45 @@ fn should_auto_hide_scrollbars() -> Result<bool> {
      Ok(ui_settings.AutoHideScrollBars()?)
  }
  
@@ -13001,7 +13619,7 @@ index 4cf4b6b..f962c64 100644
  fn check_device_lost(device: &ID3D11Device) -> bool {
      let device_state = unsafe { device.GetDeviceRemovedReason() };
      match device_state {
-@@ -1784,22 +2051,31 @@ fn handle_gpu_device_lost(
+@@ -1784,22 +2228,31 @@ fn handle_gpu_device_lost(
          );
      }
  
@@ -13039,7 +13657,7 @@ index 4cf4b6b..f962c64 100644
                      WM_GPUI_FORCE_UPDATE_WINDOW,
                      Some(WPARAM(validation_number)),
                      None,
-@@ -1807,6 +2083,10 @@ fn handle_gpu_device_lost(
+@@ -1807,6 +2260,10 @@ fn handle_gpu_device_lost(
              }
          }
      }
@@ -13050,10 +13668,131 @@ index 4cf4b6b..f962c64 100644
      Ok(())
  }
  
-@@ -1921,6 +2201,17 @@ mod tests {
+@@ -1921,6 +2378,138 @@ mod tests {
  
      use crate::{read_from_clipboard, write_to_clipboard};
      use gpui::ClipboardItem;
++
++    #[test]
++    fn translated_text_comes_before_the_next_posted_key() {
++        use windows::Win32::{Foundation::*, UI::WindowsAndMessaging::*};
++
++        std::thread::spawn(|| unsafe {
++            // A message-only window with its own queue. No keyboard state
++            // changes or input to a visible window. Space is layout-independent.
++            let hwnd = CreateWindowExW(
++                WINDOW_EX_STYLE(0),
++                windows::core::w!("STATIC"),
++                None,
++                WINDOW_STYLE(0),
++                0,
++                0,
++                0,
++                0,
++                Some(HWND_MESSAGE),
++                None,
++                None,
++                None,
++            )
++            .unwrap();
++            let scratch = CreateWindowExW(
++                WINDOW_EX_STYLE(0),
++                windows::core::w!("STATIC"),
++                None,
++                WINDOW_STYLE(0),
++                0,
++                0,
++                0,
++                0,
++                Some(HWND_MESSAGE),
++                None,
++                None,
++                None,
++            )
++            .unwrap();
++            let key = MSG {
++                hwnd,
++                message: WM_KEYDOWN,
++                wParam: WPARAM(32),
++                lParam: LPARAM(0x390001),
++                ..Default::default()
++            };
++            let mut next = MSG::default();
++            let pop = |m: &mut MSG| PeekMessageW(m, Some(hwnd), 0, 0, PM_REMOVE).as_bool();
++            PostMessageW(Some(hwnd), WM_KEYDOWN, WPARAM(13), LPARAM(0x1c0001)).unwrap();
++            for _ in 0..6 {
++                let text = super::translate_key_text(&key, scratch);
++                assert_eq!(text.len(), 1);
++                assert_eq!(
++                    (text[0].hwnd, text[0].message, text[0].wParam.0),
++                    (hwnd, WM_CHAR, 32)
++                );
++            }
++            assert!(pop(&mut next));
++            assert_eq!((next.message, next.wParam.0), (WM_KEYDOWN, 13));
++            assert!(!pop(&mut next));
++
++            // A later backspace + posted WM_CHAR on `hwnd` must not defer `key`'s
++            // own translation behind them, nor be pulled ahead of the backspace.
++            PostMessageW(Some(hwnd), WM_KEYDOWN, WPARAM(8), LPARAM(0x000e0001)).unwrap();
++            PostMessageW(Some(hwnd), WM_CHAR, WPARAM(0x00ea), LPARAM(1)).unwrap();
++            let text = super::translate_key_text(&key, scratch);
++            assert_eq!(text.len(), 1);
++            assert_eq!(
++                (text[0].hwnd, text[0].message, text[0].wParam.0),
++                (hwnd, WM_CHAR, 32)
++            );
++            assert!(pop(&mut next));
++            assert_eq!((next.message, next.wParam.0), (WM_KEYDOWN, 8));
++            assert!(pop(&mut next));
++            assert_eq!((next.message, next.wParam.0), (WM_CHAR, 0x00ea));
++            assert!(!pop(&mut next));
++
++            // Without a separate scratch window, do not pull pre-existing text ahead.
++            PostMessageW(Some(hwnd), WM_CHAR, WPARAM(65), key.lParam).unwrap();
++            assert!(super::translate_key_text(&key, hwnd).is_empty());
++            for c in [65, 32] {
++                assert!(pop(&mut next));
++                assert_eq!((next.message, next.wParam.0), (WM_CHAR, c));
++            }
++            assert!(!pop(&mut next));
++            DestroyWindow(scratch).unwrap();
++            DestroyWindow(hwnd).unwrap();
++        })
++        .join()
++        .unwrap();
++    }
++
++    #[test]
++    fn foreground_input_yields_to_posted_text_without_consuming_it() {
++        use windows::Win32::{Foundation::*, UI::WindowsAndMessaging::*};
++
++        // Own the queue. No window, keyboard layout or actual keystrokes involved.
++        std::thread::spawn(|| unsafe {
++            let mut msg = MSG::default();
++            assert!(!super::posted_key_waiting());
++            PostMessageW(None, WM_APP, WPARAM(0), LPARAM(0)).unwrap();
++            assert!(!super::posted_key_waiting());
++            for kind in [
++                WM_CHAR,
++                WM_DEADCHAR,
++                WM_SYSCHAR,
++                WM_SYSDEADCHAR,
++                WM_IME_COMPOSITION,
++                WM_IME_CHAR,
++            ] {
++                PostMessageW(None, kind, WPARAM(65), LPARAM(0)).unwrap();
++                assert!(super::posted_key_waiting());
++                assert!(PeekMessageW(&mut msg, None, kind, kind, PM_REMOVE).as_bool());
++                assert_eq!((msg.message, msg.wParam.0), (kind, 65));
++            }
++            assert!(!super::posted_key_waiting());
++            assert!(PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool());
++            assert_eq!(msg.message, WM_APP);
++        })
++        .join()
++        .unwrap();
++    }
 +
 +    #[test]
 +    fn device_recovery_backs_off_and_resets() {
@@ -13068,6 +13807,251 @@ index 4cf4b6b..f962c64 100644
      use windows::Win32::Security::Credentials::{
          CRED_PERSIST_SESSION, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree, CredReadW,
          CredWriteW,
+@@ -2023,4 +2612,244 @@ mod tests {
+             )),
+         );
+     }
++
++    #[test]
++    fn test_execute_end_session_runs_ordered_steps_and_terminates_for_every_branch() {
++        use std::cell::{Cell, RefCell};
++        use std::sync::atomic::AtomicBool;
++
++        let cases: [(&str, fn() -> Option<bool>, super::EndSessionBranch); 4] = [
++            ("completed", || Some(true), super::EndSessionBranch::ShutdownCompleted),
++            ("borrowed", || Some(false), super::EndSessionBranch::AppBorrowed),
++            ("no_callback", || None, super::EndSessionBranch::NoQuitCallback),
++            (
++                "panicked",
++                || panic!("simulated quit panic"),
++                super::EndSessionBranch::ShutdownPanicked,
++            ),
++        ];
++
++        for (name, run_quit, expected_branch) in cases {
++            let in_progress = AtomicBool::new(false);
++            let steps: RefCell<Vec<&'static str>> = RefCell::new(Vec::new());
++            let exit_code = Cell::new(None);
++            let branch = super::execute_end_session(
++                &in_progress,
++                0,
++                || steps.borrow_mut().push("suppress"),
++                || {
++                    steps.borrow_mut().push("quit");
++                    run_quit()
++                },
++                || steps.borrow_mut().push("flush_state"),
++                || steps.borrow_mut().push("flush_log"),
++                |code| {
++                    steps.borrow_mut().push("terminate");
++                    exit_code.set(Some(code));
++                },
++            );
++            assert_eq!(branch, Some(expected_branch), "case {name}");
++            assert_eq!(exit_code.get(), Some(0), "case {name}");
++            assert_eq!(
++                *steps.borrow(),
++                vec!["suppress", "quit", "flush_state", "flush_log", "terminate"],
++                "case {name}"
++            );
++
++            // Re-entering while end-session is already in progress is a no-op.
++            let second = super::execute_end_session(
++                &in_progress,
++                0,
++                || panic!("must not re-enter"),
++                || panic!("must not re-enter"),
++                || panic!("must not re-enter"),
++                || panic!("must not re-enter"),
++                |_| panic!("must not re-enter"),
++            );
++            assert_eq!(second, None, "reentrancy case {name}");
++        }
++    }
++
++    #[test]
++    fn test_end_session_child_process() {
++        use gpui::Platform as _;
++        use gpui_util::new_std_command;
++        use parking_lot::Mutex;
++        use std::io::{BufRead, BufReader, Write as _};
++        use std::path::PathBuf;
++        use std::process::Stdio;
++        use std::time::{Duration, Instant};
++        use windows::Win32::{Foundation::*, UI::WindowsAndMessaging::*};
++
++        const CHILD_MODE_ENV: &str = "GPUI_END_SESSION_TEST_MODE";
++        const CHILD_LOG_ENV: &str = "GPUI_END_SESSION_TEST_LOG";
++        const CHILD_STATE_ENV: &str = "GPUI_END_SESSION_TEST_STATE";
++
++        if let Ok(mode) = std::env::var(CHILD_MODE_ENV) {
++            let log_path = PathBuf::from(std::env::var_os(CHILD_LOG_ENV).unwrap());
++            let state_path = PathBuf::from(std::env::var_os(CHILD_STATE_ENV).unwrap());
++
++            struct FileLogger {
++                file: Mutex<std::fs::File>,
++            }
++            impl log::Log for FileLogger {
++                fn enabled(&self, metadata: &log::Metadata) -> bool {
++                    metadata.level() <= log::Level::Info
++                }
++                fn log(&self, record: &log::Record) {
++                    if self.enabled(record.metadata()) {
++                        let mut file = self.file.lock();
++                        let _ = writeln!(file, "{} {}", record.level(), record.args());
++                    }
++                }
++                fn flush(&self) {
++                    let mut file = self.file.lock();
++                    let _ = file.flush();
++                    let _ = file.sync_data();
++                }
++            }
++
++            let logger = Box::leak(Box::new(FileLogger {
++                file: Mutex::new(std::fs::File::create(&log_path).unwrap()),
++            }));
++            let _ = log::set_logger(logger);
++            log::set_max_level(log::LevelFilter::Info);
++
++            static STATE_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
++            *STATE_PATH.lock() = Some(state_path);
++            super::set_end_session_flush(|| {
++                if let Some(path) = STATE_PATH.lock().as_ref() {
++                    let _ = std::fs::write(path, b"flushed");
++                }
++            });
++
++            let platform = super::WindowsPlatform::new(true).unwrap();
++            let quit_returns = mode == "completed";
++            platform.on_quit(Box::new(move || quit_returns));
++            let hwnd = platform.handle.0 as usize;
++            platform.run(Box::new(move || {
++                println!("HWND={hwnd}");
++                let _ = std::io::stdout().flush();
++            }));
++            return;
++        }
++
++        let exe = std::env::current_exe().unwrap();
++        let pid = std::process::id();
++        for (mode, expected_branch) in [
++            ("completed", "shutdown_completed"),
++            ("borrowed", "app_borrowed"),
++        ] {
++            let base = std::env::temp_dir().join(format!("gpui-end-session-{pid}-{mode}"));
++            let _ = std::fs::remove_dir_all(&base);
++            std::fs::create_dir_all(&base).unwrap();
++            let log_path = base.join("session.log");
++            let state_path = base.join("state.txt");
++
++            let mut command = new_std_command(&exe);
++            command
++                .arg("--exact")
++                .arg("platform::tests::test_end_session_child_process")
++                .arg("--nocapture")
++                .env(CHILD_MODE_ENV, mode)
++                .env(CHILD_LOG_ENV, &log_path)
++                .env(CHILD_STATE_ENV, &state_path)
++                .stdout(Stdio::piped())
++                .stderr(Stdio::null());
++            let mut child = command.spawn().unwrap();
++
++            let stdout = child.stdout.take().unwrap();
++            let mut reader = BufReader::new(stdout);
++            let mut hwnd_raw = None;
++            let mut line = String::new();
++            while reader.read_line(&mut line).unwrap() > 0 {
++                if let Some(rest) = line.trim().strip_prefix("HWND=") {
++                    hwnd_raw = rest.parse::<usize>().ok();
++                    break;
++                }
++                line.clear();
++            }
++            let hwnd = HWND(hwnd_raw.expect("child must report hidden platform HWND") as *mut _);
++
++            let mut query_result = 0usize;
++            let sent = unsafe {
++                SendMessageTimeoutW(
++                    hwnd,
++                    WM_QUERYENDSESSION,
++                    WPARAM(0),
++                    LPARAM(0),
++                    SMTO_ABORTIFHUNG | SMTO_BLOCK,
++                    5000,
++                    Some(&mut query_result),
++                )
++            };
++            assert_ne!(sent.0, 0, "WM_QUERYENDSESSION failed for mode {mode}");
++            assert_eq!(query_result, 1, "WM_QUERYENDSESSION must return 1");
++
++            // A cancelled shutdown (wParam == 0) must leave the process running.
++            let mut cancel_result = 0usize;
++            let cancel_sent = unsafe {
++                SendMessageTimeoutW(
++                    hwnd,
++                    WM_ENDSESSION,
++                    WPARAM(0),
++                    LPARAM(0),
++                    SMTO_ABORTIFHUNG | SMTO_BLOCK,
++                    5000,
++                    Some(&mut cancel_result),
++                )
++            };
++            assert_ne!(cancel_sent.0, 0, "WM_ENDSESSION(FALSE) failed for mode {mode}");
++            assert!(
++                child.try_wait().unwrap().is_none(),
++                "cancelled WM_ENDSESSION must not exit child in mode {mode}"
++            );
++
++            let mut end_result = 0usize;
++            unsafe {
++                let _ = SendMessageTimeoutW(
++                    hwnd,
++                    WM_ENDSESSION,
++                    WPARAM(1),
++                    LPARAM(0),
++                    SMTO_ABORTIFHUNG | SMTO_BLOCK,
++                    5000,
++                    Some(&mut end_result),
++                );
++            }
++
++            let deadline = Instant::now() + Duration::from_secs(5);
++            let status = loop {
++                if let Some(status) = child.try_wait().unwrap() {
++                    break status;
++                }
++                if Instant::now() >= deadline {
++                    let _ = child.kill();
++                    let _ = child.wait();
++                    panic!("child did not exit after WM_ENDSESSION in mode {mode}");
++                }
++                std::thread::sleep(Duration::from_millis(20));
++            };
++
++            assert_eq!(status.code(), Some(0), "mode {mode}");
++            assert_eq!(
++                std::fs::read_to_string(&state_path).unwrap_or_default(),
++                "flushed",
++                "mode {mode} must flush state before exit"
++            );
++            let log_text = std::fs::read_to_string(&log_path).unwrap_or_default();
++            assert!(
++                log_text.contains("Windows end-session received (flags=0x0)"),
++                "missing arrival line in mode {mode}: {log_text}"
++            );
++            assert!(
++                log_text.contains(&format!(
++                    "exiting process on Windows end-session (branch={expected_branch})"
++                )),
++                "missing exit branch line in mode {mode}: {log_text}"
++            );
++
++            let _ = std::fs::remove_dir_all(&base);
++        }
++    }
+ }
 diff --git a/crates/gpui_windows/src/shaders.hlsl b/crates/gpui_windows/src/shaders.hlsl
 index 2f9a00c..d1c0572 100644
 --- a/crates/gpui_windows/src/shaders.hlsl
@@ -14074,7 +15058,7 @@ index 5121c41..8eb2964 100644
      }
  }
 diff --git a/crates/gpui_windows/src/window.rs b/crates/gpui_windows/src/window.rs
-index 5d8415a..43e192f 100644
+index 5d8415a..15e6038 100644
 --- a/crates/gpui_windows/src/window.rs
 +++ b/crates/gpui_windows/src/window.rs
 @@ -55,6 +55,8 @@ pub struct WindowsWindowState {
@@ -14186,7 +15170,33 @@ index 5d8415a..43e192f 100644
                          let physical_bounds = this.state.display.get().physical_bounds();
                          StyleAndBounds {
                              style,
-@@ -946,6 +1011,21 @@ impl PlatformWindow for WindowsWindow {
+@@ -613,7 +678,11 @@ impl rwh::HasDisplayHandle for WindowsWindow {
+ impl Drop for WindowsWindow {
+     fn drop(&mut self) {
+         self.0.dialog_owner.close();
+-        unsafe { ShowWindowAsync(self.0.hwnd, SW_HIDE).ok().log_err() };
++        unsafe {
++            if IsWindow(Some(self.0.hwnd)).as_bool() {
++                let _ = ShowWindowAsync(self.0.hwnd, SW_HIDE);
++            }
++        }
+         // `DestroyWindow` below sends `WM_SHOWWINDOW`; without a callback the
+         // resulting visibility report has nothing to notify.
+         self.0.state.callbacks.visibility_change.take();
+@@ -625,8 +694,10 @@ impl Drop for WindowsWindow {
+                 this.dialog_owner.when_idle().await;
+                 let handle = this.hwnd;
+                 unsafe {
+-                    RevokeDragDrop(handle).log_err();
+-                    DestroyWindow(handle).log_err();
++                    if IsWindow(Some(handle)).as_bool() {
++                        RevokeDragDrop(handle).log_err();
++                        DestroyWindow(handle).log_err();
++                    }
+                 }
+             })
+             .detach();
+@@ -946,6 +1017,21 @@ impl PlatformWindow for WindowsWindow {
          unsafe { ShowWindowAsync(self.0.hwnd, SW_MINIMIZE).ok().log_err() };
      }
  
@@ -14208,7 +15218,7 @@ index 5d8415a..43e192f 100644
      fn zoom(&self) {
          unsafe {
              if IsWindowVisible(self.0.hwnd).as_bool() {
-@@ -974,6 +1054,20 @@ impl PlatformWindow for WindowsWindow {
+@@ -974,6 +1060,20 @@ impl PlatformWindow for WindowsWindow {
          self.state.callbacks.request_frame.set(Some(callback));
      }
  
@@ -14229,7 +15239,7 @@ index 5d8415a..43e192f 100644
      fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>) {
          self.state.callbacks.input.set(Some(callback));
      }
-@@ -1036,13 +1130,57 @@ impl PlatformWindow for WindowsWindow {
+@@ -1036,13 +1136,57 @@ impl PlatformWindow for WindowsWindow {
      }
  
      fn draw(&self, scene: &Scene) {

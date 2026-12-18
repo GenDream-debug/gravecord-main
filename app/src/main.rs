@@ -53,6 +53,7 @@ mod spinner;
 mod spotify;
 mod start_trace;
 mod storage;
+mod stored_frame;
 mod system_events;
 mod text_buffer;
 mod themes;
@@ -699,7 +700,7 @@ fn run() -> Result<()> {
         .ok();
     record_panics();
     record_log();
-    // A tester build always keeps a log for bug reports (Settings > Report a Bug), other builds when it is switched on
+    // A tester build always keeps a log for bug reports (Settings > Gravecord > Report a bug), other builds when it is switched on
     // there; a capture run never writes one.
     if !storage::is_capture_run()
         && logging::keep_log()
@@ -816,6 +817,11 @@ fn run() -> Result<()> {
     if let Some(path) = mem_report::requested_path() {
         mem_report::write(&path, &[], false, "before the window");
     }
+    #[cfg(windows)]
+    gpui_platform::set_end_session_flush(|| {
+        storage::flush();
+        latency::flush();
+    });
     application()
         .with_assets(Assets { root: assets_root })
         .run(move |cx: &mut App| {
@@ -957,6 +963,8 @@ fn run() -> Result<()> {
                             ..Default::default()
                         },
                         move |window, cx| {
+                            #[cfg(windows)]
+                            editor::install_ime_input(window);
                             notifications::observe_window(window);
                             start_trace::mark("window_created");
                             let cached = cache_task.and_then(|task| task.join().ok()).flatten();

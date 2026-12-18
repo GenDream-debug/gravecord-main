@@ -1,7 +1,7 @@
 //! Playback and stills of one clip file for the editor, off the interface thread.
 //!
 //! One thread reads the file's index (`moov`) first, shows the picture at the playhead from the few samples it needs,
-//! then reads the whole file, keeps its video as access units and answers commands: show the picture at a time, play
+//! then reads the audio tracks and fetches video samples on demand. It can show the picture at a time, play
 //! from a time to a time at the clip's own pace, and cut strip cells again at their exact time. The strip itself is
 //! cut from the index by its own thread (`strip.rs`) as soon as the index is read. Pictures are decoded through the
 //! VOD H.264 decoder (`Decoder::new_vod()`, D3D11VA hardware with automatic CPU fallback and reorder depth `0` for
@@ -13,7 +13,7 @@
 //! is already in continues from where it stands instead of starting over.
 use super::strip;
 use dc_clips::mp4;
-use dc_clips::preview::{self, Unit};
+use dc_clips::preview;
 use dc_media::Picture;
 use dc_media::decode::{DecodeError, Decoder};
 use std::collections::VecDeque;
@@ -66,12 +66,38 @@ pub(in crate::ui) struct Probe {
     pub height: u32,
 }
 
-/// What the file turned out to hold, known once it is read.
+/// The decoder, strip refiner and deferred thumbnail can share the index
+/// without keeping the encoded video in the process. The file stays the
+/// same even if another edit replaces the path before the thumbnail runs.
+pub(super) struct VideoSource {
+    index: Arc<mp4::VideoIndex>,
+    file: Mutex<std::fs::File>,
+}
+
+#[derive(Clone)]
+pub(super) enum Sample {
+    Indexed(Arc<VideoSource>, usize),
+    // The thumbnail worker already has its single keyframe.
+    Resident(Vec<u8>),
+}
+
+impl Sample {
+    fn read(&self) -> std::io::Result<std::borrow::Cow<'_, [u8]>> {
+        use std::borrow::Cow;
+        match self {
+            Self::Resident(data) => Ok(Cow::Borrowed(data)),
+            Self::Indexed(source, at) => {
+                let mut file = source.file.lock().unwrap_or_else(|e| e.into_inner());
+                source.index.read_unit(&mut *file, *at).map(Cow::Owned)
+            }
+        }
+    }
+}
+
+pub(super) type Unit = preview::Unit<Sample>;
+
 pub(in crate::ui) struct Loaded {
-    pub units: Arc<Vec<Unit>>,
-    pub duration_ms: u64,
-    pub width: u32,
-    pub height: u32,
+    pub(super) units: Arc<Vec<Unit>>,
     /// The audio track names (`application`, `voice`, `{userId}:voice`) with their packet counts.
     pub tracks: Vec<(String, u32)>,
 }
@@ -111,13 +137,17 @@ pub(super) enum Command {
     Quit,
 }
 
+pub(in crate::ui) type AudioTrack = (String, Arc<dc_clips::preview_audio::PreviewTrack>);
+
 #[derive(Default)]
 pub(in crate::ui) struct Shared {
     /// Set as soon as the index is read, long before `loaded`.
     pub probe: OnceLock<Probe>,
     pub loaded: OnceLock<Loaded>,
-    /// Decoded mono 48 kHz samples per track name, populated asynchronously off the video-open path.
-    pub audio_tracks: OnceLock<Vec<(String, Vec<f32>)>>,
+    /// Cancels both indexing and background waveform reads on close.
+    pub audio_cancelled: Arc<AtomicBool>,
+    /// Shared seekable mono tracks, indexed after the first picture.
+    pub audio_tracks: OnceLock<Vec<AudioTrack>>,
     pub failed: Mutex<Option<String>>,
     pub frame: Mutex<Option<Frame>>,
     pub thumbs: Mutex<Vec<Thumb>>,
@@ -185,6 +215,7 @@ impl Player {
 
 impl Drop for Player {
     fn drop(&mut self) {
+        self.shared.audio_cancelled.store(true, Ordering::Relaxed);
         if let Some(strip) = &self.strip {
             let _ = strip.send(strip::Message::Quit);
         }
@@ -194,27 +225,68 @@ impl Drop for Player {
     }
 }
 
-/// Reads the file into video units and raw encoded audio tracks (Opus decoding happens asynchronously).
-fn load(path: &Path) -> Result<(Loaded, Vec<mp4::AudioInput>), String> {
-    let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
-    let mut reader = std::io::BufReader::with_capacity(1 << 20, file);
-    let clip = mp4::read_clip(&mut reader).map_err(|error| error.to_string())?;
-    let (units, duration_ms) = preview::units(&clip);
-    if units.is_empty() {
+/// Only timestamps and sample references live for the duration of a session.
+/// A two-minute recording can otherwise take hundreds of MiB to open.
+fn load(
+    path: &Path,
+    shared: &Shared,
+    main: Option<&mut Feeder>,
+    size: (u32, u32),
+    seek_ms: Option<u64>,
+    strip: Option<&Sender<strip::Message>>,
+) -> Result<(Loaded, Vec<mp4::AudioInput>), String> {
+    let mut file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    let index = Arc::new(mp4::read_video_index(&mut file).map_err(|error| error.to_string())?);
+    if index.samples.is_empty() {
         return Err("the clip has no video".to_owned());
     }
+    if let Some(strip) = strip {
+        let _ = strip.send(strip::Message::Index(index.clone()));
+    }
+    let _ = shared.probe.set(Probe {
+        duration_ms: index.duration_ms,
+        width: index.width,
+        height: index.height,
+    });
+    crate::latency::clip_player(crate::latency::ClipStage::Probed);
+    let source = Arc::new(VideoSource {
+        index: index.clone(),
+        file: Mutex::new(file),
+    });
+    let units: Vec<Unit> = index
+        .samples
+        .iter()
+        .enumerate()
+        .map(|(at, sample)| Unit {
+            start_ms: sample.start_ms,
+            sync: sample.sync,
+            data: Sample::Indexed(source.clone(), at),
+        })
+        .collect();
+    // Show the first frame before loading or decoding any audio.
+    if let (Some(main), Some(ms)) = (main, seek_ms) {
+        let at = index.sample_at(ms);
+        if let Some(picture) = main.picture_at(&units, at)
+            && let Some(frame) = to_frame_crisp(&picture, size, units[at].start_ms, 1)
+        {
+            shared.decoded.fetch_add(1, Ordering::Relaxed);
+            *shared.frame.lock().unwrap() = Some(frame);
+            crate::latency::clip_player(crate::latency::ClipStage::FirstFrame);
+        }
+    }
+    let audio = {
+        let mut file = source.file.lock().unwrap_or_else(|e| e.into_inner());
+        let mut reader = std::io::BufReader::new(&mut *file);
+        mp4::read_audio_tracks(&mut reader).map_err(|error| error.to_string())?
+    };
     let loaded = Loaded {
-        duration_ms,
-        width: clip.video.info.width,
-        height: clip.video.info.height,
-        tracks: clip
-            .audio
+        tracks: audio
             .iter()
             .map(|track| (track.name.clone(), track.packets.len() as u32))
             .collect(),
         units: Arc::new(units),
     };
-    Ok((loaded, clip.audio))
+    Ok((loaded, audio))
 }
 
 #[inline]
@@ -272,10 +344,11 @@ impl Feeder {
 
     fn feed_unit(&mut self, unit: &Unit) -> Result<Vec<(i64, Picture)>, DecodeError> {
         self.needs_flush = true;
-        match self
-            .decoder
-            .decode_vod(&unit.data, pts_100ns(unit.start_ms))
-        {
+        let Ok(data) = unit.data.read() else {
+            self.fed = None;
+            return Err(DecodeError::Invalid);
+        };
+        match self.decoder.decode_vod(&data, pts_100ns(unit.start_ms)) {
             Ok(frames) => Ok(frames),
             Err(error) => {
                 self.fed = None;
@@ -349,11 +422,6 @@ impl Feeder {
             }
         }
         best.map(|(_, picture)| picture)
-    }
-
-    /// Forgets where the decoder stands, for units fed from another list than the one it continues in.
-    fn forget(&mut self) {
-        self.fed = None;
     }
 
     /// Primes the decoder through `first` for continuous playback without ending the stream via `finish_vod()`, so
@@ -761,60 +829,6 @@ fn wait_until_due(
     }
 }
 
-/// Reads the index, shows the picture at `seek_ms` from the samples of its group of pictures alone and hands the
-/// index to the strip thread. `None` when the file has no readable index.
-fn probe(
-    path: &Path,
-    shared: &Shared,
-    main: Option<&mut Feeder>,
-    size: (u32, u32),
-    seek_ms: Option<u64>,
-    strip: Option<&Sender<strip::Message>>,
-) -> Option<()> {
-    let mut file = std::fs::File::open(path).ok()?;
-    let index = mp4::read_video_index(&mut file).ok()?;
-    if index.samples.is_empty() {
-        return None;
-    }
-    let probed = Probe {
-        duration_ms: index.duration_ms,
-        width: index.width,
-        height: index.height,
-    };
-    let index = Arc::new(index);
-    // The strip thread has the index before the editor, which asks for the strip once it sees the probe.
-    if let Some(strip) = strip {
-        let _ = strip.send(strip::Message::Index(index.clone()));
-    }
-    let _ = shared.probe.set(probed);
-    crate::latency::clip_player(crate::latency::ClipStage::Probed);
-    let (Some(main), Some(seek_ms)) = (main, seek_ms) else {
-        return Some(());
-    };
-    let target = index.sample_at(seek_ms);
-    let key = index
-        .keyframe_for(index.samples[target].start_ms)
-        .min(target);
-    let units: Vec<Unit> = (key..=target)
-        .map(|at| {
-            Some(Unit {
-                data: index.read_unit(&mut file, at).ok()?,
-                start_ms: index.samples[at].start_ms,
-                sync: index.samples[at].sync,
-            })
-        })
-        .collect::<Option<_>>()?;
-    let picture = main.picture_at(&units, units.len() - 1);
-    // The units fed were a slice of their own; the full list's indices start over.
-    main.forget();
-    let picture = picture?;
-    shared.decoded.fetch_add(1, Ordering::Relaxed);
-    let frame = to_frame_crisp(&picture, size, index.samples[target].start_ms, 1)?;
-    *shared.frame.lock().unwrap() = Some(frame);
-    crate::latency::clip_player(crate::latency::ClipStage::FirstFrame);
-    Some(())
-}
-
 fn run(
     path: &std::path::Path,
     receiver: &Receiver<Command>,
@@ -824,54 +838,56 @@ fn run(
     strip: Option<Sender<strip::Message>>,
 ) {
     let mut main = Feeder::new();
-    let shown = probe(
+    let loaded = load(
         path,
         shared,
         main.as_mut(),
         size,
         initial_seek_ms,
         strip.as_ref(),
-    )
-    .is_some()
-        && shared.frame.lock().unwrap().is_some();
+    );
     drop(strip);
-    let (loaded, raw_audio) = match load(path) {
+    let (loaded, raw_audio) = match loaded {
         Ok(res) => res,
         Err(error) => {
             *shared.failed.lock().unwrap() = Some(error);
             return;
         }
     };
+    let shown = shared.decoded.load(Ordering::Relaxed) > 0;
     let units = loaded.units.clone();
-    let _ = shared.probe.set(Probe {
-        duration_ms: loaded.duration_ms,
-        width: loaded.width,
-        height: loaded.height,
-    });
     let _ = shared.loaded.set(loaded);
-    crate::latency::clip_player(crate::latency::ClipStage::Probed);
 
-    // Decode Opus audio tracks asynchronously off the critical path so video frame 0 appears immediately.
+    // Index saved Opus once away from video. Each consumer carries a
+    // small independent cursor, even when the editor resizes mid-play.
     if raw_audio.is_empty() {
         let _ = shared.audio_tracks.set(Vec::new());
     } else {
-        let audio_shared = shared.clone();
-        let _ = std::thread::Builder::new()
-            .name("clip-audio-decode".into())
+        let audio_shared = Arc::downgrade(shared);
+        let cancelled = shared.audio_cancelled.clone();
+        let started = std::thread::Builder::new()
+            .name("clip-audio-index".into())
             .spawn(move || {
-                let decoded: Vec<(String, Vec<f32>)> = raw_audio
-                    .into_iter()
-                    .map(|track| {
-                        let pcm = dc_clips::audio::decode_track_mono(
-                            track.channels,
-                            track.pre_skip,
-                            &track.packets,
-                        );
-                        (track.name, pcm)
-                    })
-                    .collect();
-                let _ = audio_shared.audio_tracks.set(decoded);
+                let mut tracks = Vec::with_capacity(raw_audio.len());
+                for track in raw_audio {
+                    let Some(audio) = dc_clips::preview_audio::PreviewTrack::build(
+                        track.channels,
+                        track.pre_skip,
+                        track.packets,
+                        || cancelled.load(Ordering::Relaxed),
+                    ) else {
+                        return;
+                    };
+                    tracks.push((track.name, audio));
+                }
+                if let Some(shared) = audio_shared.upgrade() {
+                    let _ = shared.audio_tracks.set(tracks);
+                }
             });
+        if let Err(error) = started {
+            tracing::warn!(%error,"cannot start the clip audio reader");
+            let _ = shared.audio_tracks.set(Vec::new());
+        }
     }
 
     let Some(mut main) = main.or_else(Feeder::new) else {
@@ -1158,12 +1174,79 @@ mod tests {
                 assert_eq!(sps[1], 77, "expected H.264 Profile::Main");
             }
             units.push(Unit {
-                data: frame.data,
+                data: Sample::Resident(frame.data),
                 start_ms: index as u64 * step_ms,
                 sync: frame.keyframe,
             });
         }
         units
+    }
+
+    #[test]
+    fn indexed_seeks_match_the_old_full_decode_and_a_deferred_thumbnail() {
+        let mut generator = dc_media::synthetic::Generator::new(160, 96, 30, 400_000).unwrap();
+        let recorder = dc_clips::standalone();
+        recorder.configure(true, 5_000);
+        let tap = recorder.attach();
+        for i in 0..60u32 {
+            let mut frame = generator.next(i % 15 == 0).unwrap().unwrap();
+            frame.timestamp = i * 3_000;
+            let now = 1_000 + u64::from(i) * 1_000 / 30;
+            tap.push_video_at(&frame, now);
+            tap.push_audio_at(dc_clips::Track::Application, &[0.1; 1920], now);
+        }
+        let captured = recorder.snapshot_at(3_000).unwrap();
+        tap.finish();
+        let id = uuid::Uuid::new_v4().to_string();
+        let path = std::env::temp_dir().join(format!("gravecord-player-{id}.mp4"));
+        let mut meta = dc_clips::ClipMetadata::new_manual(id, 1, "Test".into(), vec![]);
+        captured.write(&path, &mut meta).unwrap();
+        drop(captured);
+        let mut file = std::fs::File::open(&path).unwrap();
+        let full = mp4::read_clip(&mut file).unwrap();
+        drop(file);
+        let (expected, duration) = preview::units(&full);
+        let shared = Shared::default();
+        let mut feeder = Feeder::new().expect("decoder");
+        let (loaded, audio) = load(
+            &path,
+            &shared,
+            Some(&mut feeder),
+            (160, 96),
+            Some(633),
+            None,
+        )
+        .unwrap();
+        assert_eq!(shared.probe.get().unwrap().duration_ms, duration);
+        assert!(shared.frame.lock().unwrap().is_some());
+        assert_eq!(audio.len(), 1);
+        assert_eq!(audio[0].packets, full.audio[0].packets);
+        assert_eq!(loaded.units.len(), expected.len());
+        let Sample::Indexed(source, _) = &loaded.units[0].data else {
+            panic!("eager video")
+        };
+        let file_lifetime = Arc::downgrade(source);
+        for at in [59, 0, 13, 24, 15, 54, 7] {
+            let unit = &loaded.units[at];
+            let Sample::Indexed(reader, i) = &unit.data else {
+                panic!("eager video")
+            };
+            assert!(Arc::ptr_eq(reader, source));
+            assert_eq!(*i, at);
+            assert_eq!(
+                unit.data.read().unwrap().as_ref(),
+                expected[at].data.as_slice()
+            );
+            assert_eq!(unit.start_ms, expected[at].start_ms);
+            assert_eq!(unit.sync, expected[at].sync);
+            assert!(feeder.picture_at(&loaded.units, at).is_some());
+        }
+        let deferred = loaded.units.clone();
+        drop(loaded);
+        assert!(still_data_url(&deferred, 820, (160, 96)).is_some());
+        drop(deferred);
+        assert!(file_lifetime.upgrade().is_none());
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -1198,7 +1281,7 @@ mod tests {
                 sync: u.sync,
             })
             .collect();
-        with_corrupt[7].data = vec![0, 0, 0, 1, 0x41, 0xff, 0x00, 0x11];
+        with_corrupt[7].data = Sample::Resident(vec![0, 0, 0, 1, 0x41, 0xff, 0x00, 0x11]);
         let _ = feeder.picture_at(&with_corrupt, 7);
         let recovered = feeder
             .picture_at(&units, 12)
@@ -1286,7 +1369,7 @@ mod tests {
 
         // Catch-up picks the latest sync keyframe strictly after `index`, `<= clock_clip_ms`, and `< to_ms`.
         let unit = |start_ms, sync| Unit {
-            data: Vec::new(),
+            data: Sample::Resident(Vec::new()),
             start_ms,
             sync,
         };

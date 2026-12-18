@@ -7,7 +7,8 @@ use super::{Root, color};
 use dc_state::Id;
 use gpui::{AnyElement, Context, IntoElement, SharedString, div, prelude::*, px};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(crate) struct Route {
     pub guild: Option<Id>,
     pub channel: Option<Id>,
@@ -29,7 +30,7 @@ pub(crate) struct Route {
     pub library: bool,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct History {
     back: Vec<Route>,
     forward: Vec<Route>,
@@ -127,7 +128,7 @@ impl Root {
         }
     }
 
-    fn apply_route(&mut self, route: Route, cx: &mut Context<Self>) {
+    pub(super) fn apply_route(&mut self, route: Route, cx: &mut Context<Self>) {
         self.history.replaying = true;
         match route.guild {
             Some(guild) if self.stores.guilds.iter().any(|known| known.id == guild) => {
@@ -254,7 +255,10 @@ impl Root {
                         })
                     }),
             );
-        let left = px(if back { 9. } else { 37. });
+        // `.backForwardButtons_nS9Yqn` (`599618.css`): `min-width: var(--custom-guild-list-width)` with two 26px
+        // arrows and a 2px gap centred inside it (5/9/13px left at 64/72/80px rail width).
+        let left_base = (self.rail_width() - 54.) / 2.;
+        let left = px(if back { left_base } else { left_base + 28. });
         if enabled {
             let tip = Tip::shortcut(
                 dc_intl::tr(if back { "Go back" } else { "Go forward" }),

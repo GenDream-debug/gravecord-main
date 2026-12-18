@@ -487,6 +487,11 @@ impl ServerSettings {
 
 /// An image file as the data URI the API takes for icons.
 pub(super) fn data_uri(path: &std::path::Path) -> Option<String> {
+    data_uri_with_bytes(path).map(|(uri, _)| uri)
+}
+
+/// Keep the exact file which was encoded, even if the user edits it mid-upload.
+pub(super) fn data_uri_with_bytes(path: &std::path::Path) -> Option<(String, Vec<u8>)> {
     use base64::Engine;
     let bytes = std::fs::read(path).ok()?;
     let mime = match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
@@ -496,10 +501,8 @@ pub(super) fn data_uri(path: &std::path::Path) -> Option<String> {
         "webp" => "image/webp",
         _ => return None,
     };
-    Some(format!(
-        "data:{mime};base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(bytes)
-    ))
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    Some((format!("data:{mime};base64,{encoded}"), bytes))
 }
 
 impl ServerSettings {
@@ -601,13 +604,20 @@ impl Root {
         }
         // Module 595818: Server Profile, which every view of the sidebar holds.
         let initial_page = Page::Profile;
-        let plain = |cx: &mut Context<Self>| cx.new(|cx| Editor::new(super::editor_style(), cx));
+        let plain = |cx: &mut Context<Self>| {
+            cx.new(|cx| {
+                let mut editor = Editor::new(super::editor_style(), cx);
+                editor.set_scrolling_single_line();
+                editor
+            })
+        };
         let name = plain(cx);
         let description = cx.new(|cx| {
             // `.textArea_uI0xjn` keeps `line-height: normal`: a 21px pitch (module 989433, `rows` 3).
             let mut style = super::editor_style();
             style.line_height = 21.;
             let mut editor = Editor::new(style, cx);
+            editor.set_max_height(px(3. * 21.));
             editor.set_placeholder("Tell the world a bit about this server.".to_owned());
             editor
         });
@@ -853,7 +863,11 @@ impl Root {
             cx.notify();
             return;
         }
-        let field = cx.new(|cx| Editor::new(super::editor_style(), cx));
+        let field = cx.new(|cx| {
+            let mut editor = Editor::new(super::editor_style(), cx);
+            editor.set_scrolling_single_line();
+            editor
+        });
         let events = cx.subscribe(&field, |this, _, event: &EditorEvent, cx| {
             if let Some(open) = this.server_settings.as_mut() {
                 match event {
@@ -976,7 +990,7 @@ impl Root {
                 .px(px(if height > 40. { 10. } else { 12. }))
                 .when(height <= 40., |this| this.flex().items_center())
                 .when(height > 40., |this| this.pt(px(12.)))
-                .child(div().w_full().child(editor))
+                .child(div().w_full().min_w(px(0.)).overflow_hidden().child(editor))
         };
         let label = |text: &'static str| {
             div()
@@ -1154,7 +1168,13 @@ impl Root {
                                     }
                                 })),
                         )
-                        .child(div().flex_1().min_w(px(0.)).child(editor.clone()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .overflow_hidden()
+                                .child(editor.clone()),
+                        )
                         .when(filled, |this| {
                             this.child(
                                 div()
@@ -1895,7 +1915,13 @@ impl Root {
                     .px(px(12.))
                     .flex()
                     .items_center()
-                    .child(div().w_full().child(field.clone())),
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w(px(0.))
+                            .overflow_hidden()
+                            .child(field.clone()),
+                    ),
             )
             .when(wrong, |this| {
                 this.child(

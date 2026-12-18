@@ -47,12 +47,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     LLKHF_LOWER_IL_INJECTED, LLMHF_INJECTED, LLMHF_LOWER_IL_INJECTED, MSG, MSLLHOOKSTRUCT,
     PM_NOREMOVE, PeekMessageW, PostThreadMessageW, RI_KEY_BREAK, RI_KEY_E0, RI_KEY_E1,
     RI_MOUSE_BUTTON_4_DOWN, RI_MOUSE_BUTTON_4_UP, RI_MOUSE_BUTTON_5_DOWN, RI_MOUSE_BUTTON_5_UP,
-    RI_MOUSE_MIDDLE_BUTTON_DOWN,
-    RI_MOUSE_MIDDLE_BUTTON_UP, RI_MOUSE_RIGHT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_UP,
-    RegisterClassW, SetWindowsHookExW, UnhookWindowsHookEx, UnregisterClassW, WH_KEYBOARD_LL,
-    WH_MOUSE_LL, WM_APP, WM_INPUT, WM_KEYDOWN, WM_KEYFIRST, WM_KEYLAST, WM_KEYUP, WM_MBUTTONDOWN,
-    WM_MBUTTONUP, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
-    WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW,
+    RI_MOUSE_MIDDLE_BUTTON_DOWN, RI_MOUSE_MIDDLE_BUTTON_UP, RI_MOUSE_RIGHT_BUTTON_DOWN,
+    RI_MOUSE_RIGHT_BUTTON_UP, RegisterClassW, SetWindowsHookExW, UnhookWindowsHookEx,
+    UnregisterClassW, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_INPUT, WM_KEYDOWN, WM_KEYFIRST,
+    WM_KEYLAST, WM_KEYUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW,
 };
 
 const WM_SYNC_MOUSE_HOOK: u32 = WM_APP + 1;
@@ -160,7 +159,8 @@ impl AltGrState {
     fn reset(&self) {
         self.physical_lctrl.store(false, Ordering::Release);
         self.synthetic_lctrl.store(false, Ordering::Release);
-        self.last_lctrl_was_synthetic.store(false, Ordering::Release);
+        self.last_lctrl_was_synthetic
+            .store(false, Ordering::Release);
     }
 
     /// Processes a `WH_KEYBOARD_LL` transition. Returns `false` when the event is a synthetic
@@ -182,7 +182,8 @@ impl AltGrState {
         if vk_code == VK_LCONTROL {
             self.physical_lctrl.store(down, Ordering::Release);
             if down {
-                self.last_lctrl_was_synthetic.store(false, Ordering::Release);
+                self.last_lctrl_was_synthetic
+                    .store(false, Ordering::Release);
             } else if self.synthetic_lctrl.load(Ordering::Acquire) {
                 self.last_lctrl_was_synthetic.store(true, Ordering::Release);
             }
@@ -298,9 +299,15 @@ fn peek_queued_altgr_rmenu() -> bool {
         pt: windows_sys::Win32::Foundation::POINT { x: 0, y: 0 },
     };
     // SAFETY: inspects the calling thread's next queued keyboard message without removing it.
-    let has_next =
-        unsafe { PeekMessageW(&mut msg, ptr::null_mut(), WM_KEYFIRST, WM_KEYLAST, PM_NOREMOVE) }
-            != 0;
+    let has_next = unsafe {
+        PeekMessageW(
+            &mut msg,
+            ptr::null_mut(),
+            WM_KEYFIRST,
+            WM_KEYLAST,
+            PM_NOREMOVE,
+        )
+    } != 0;
     if !has_next {
         return false;
     }
@@ -755,6 +762,35 @@ fn queued_vk_down(vk: u32) -> bool {
     unsafe { GetKeyState(vk as i32) < 0 }
 }
 
+fn resolve_key_with(
+    candidates: &[u32],
+    held: &[u32],
+    down: bool,
+    is_down: impl Fn(u32) -> bool,
+) -> Option<u32> {
+    if candidates.len() <= 1 {
+        return candidates.first().copied();
+    }
+    if down {
+        candidates
+            .iter()
+            .copied()
+            .find(|&vk| !held.contains(&vk) && is_down(vk))
+            .or_else(|| candidates.iter().copied().find(|&vk| is_down(vk)))
+    } else {
+        candidates
+            .iter()
+            .copied()
+            .find(|&vk| held.contains(&vk) && !is_down(vk))
+    }
+}
+
+/// Resolves an ambiguous keystroke (e.g. numpad vs main-row digit or operator) using the calling
+/// thread's synchronous message-queue key state (`GetKeyState`).
+pub fn resolve_key_code(candidates: &[u32], held: &[u32], down: bool) -> Option<u32> {
+    resolve_key_with(candidates, held, down, queued_vk_down)
+}
+
 /// Resolves generic window modifier booleans to exact Windows left/right virtual-key codes,
 /// filtering out Windows' synthetic `VK_LCONTROL` injected for `AltGr` even when `WH_KEYBOARD_LL`
 /// has not observed the event.
@@ -872,7 +908,11 @@ fn raw_modifier_key_event(
             if extended { VK_RCONTROL } else { VK_LCONTROL }
         }
         VK_MENU => {
-            if extended { VK_RMENU } else { VK_LMENU }
+            if extended {
+                VK_RMENU
+            } else {
+                VK_LMENU
+            }
         }
         code @ (VK_CAPITAL | VK_LWIN | VK_RWIN | VK_LSHIFT..=VK_RMENU) => code,
         _ => return None,
@@ -1036,7 +1076,8 @@ impl ModifierTapEntry {
                 if prev_mask & bit != 0 && Some(vk) != mapped && !modifier_mask_holds(modifiers, vk)
                 {
                     self.down_mask.fetch_and(!bit, Ordering::Relaxed);
-                    self.skipped_raw_down_mask.fetch_and(!bit, Ordering::Relaxed);
+                    self.skipped_raw_down_mask
+                        .fetch_and(!bit, Ordering::Relaxed);
                     if !self.closed.load(Ordering::Acquire) {
                         (self.on_modifier)(vk, false);
                     }
@@ -1048,7 +1089,8 @@ impl ModifierTapEntry {
         };
         let bit = tap_bit(vk).unwrap_or(0);
         if bit != 0 {
-            self.skipped_raw_down_mask.fetch_and(!bit, Ordering::Relaxed);
+            self.skipped_raw_down_mask
+                .fetch_and(!bit, Ordering::Relaxed);
         }
         if down {
             if bit != 0 && self.down_mask.fetch_or(bit, Ordering::Relaxed) & bit != 0 {
@@ -1081,7 +1123,8 @@ impl ModifierTapEntry {
                 return;
             }
             if bit != 0 {
-                self.skipped_raw_down_mask.fetch_and(!bit, Ordering::Relaxed);
+                self.skipped_raw_down_mask
+                    .fetch_and(!bit, Ordering::Relaxed);
                 if self.down_mask.fetch_or(bit, Ordering::Relaxed) & bit != 0 {
                     return;
                 }
@@ -1092,7 +1135,11 @@ impl ModifierTapEntry {
         } else {
             let was_down = bit != 0 && self.down_mask.fetch_and(!bit, Ordering::Relaxed) & bit != 0;
             let was_skipped = bit != 0
-                && self.skipped_raw_down_mask.fetch_and(!bit, Ordering::Relaxed) & bit != 0;
+                && self
+                    .skipped_raw_down_mask
+                    .fetch_and(!bit, Ordering::Relaxed)
+                    & bit
+                    != 0;
             if (was_down || was_skipped) && !self.closed.load(Ordering::Acquire) {
                 (self.on_modifier)(vk, false);
             }
@@ -1283,7 +1330,11 @@ fn register_raw_keyboard(hwnd_target: HWND, enable: bool) -> bool {
     let device = RAWINPUTDEVICE {
         usUsagePage: HID_USAGE_PAGE_GENERIC,
         usUsage: HID_USAGE_GENERIC_KEYBOARD,
-        dwFlags: if enable { RIDEV_INPUTSINK } else { RIDEV_REMOVE },
+        dwFlags: if enable {
+            RIDEV_INPUTSINK
+        } else {
+            RIDEV_REMOVE
+        },
         hwndTarget: if enable { hwnd_target } else { ptr::null_mut() },
     };
     // SAFETY: `device` points at one initialized RAWINPUTDEVICE whose `hwndTarget` lives on this thread while enabled.
@@ -2260,7 +2311,10 @@ mod tests {
 
     #[test]
     fn raw_browser_keys_filter_and_dedup_injected_vs_hardware() {
-        assert_eq!(raw_browser_key_event(VK_BROWSER_BACK, 0), Some((0xA6, true)));
+        assert_eq!(
+            raw_browser_key_event(VK_BROWSER_BACK, 0),
+            Some((0xA6, true))
+        );
         assert_eq!(
             raw_browser_key_event(VK_BROWSER_FORWARD, RI_KEY_BREAK as u16),
             Some((0xA7, false))
@@ -2273,7 +2327,11 @@ mod tests {
         // when raw sink is active, while injected events (LLKHF_INJECTED = 16) and inactive fallback pass.
         assert!(!should_submit_browser_key_from_hook(true, 0xA6, 0));
         assert!(!should_submit_browser_key_from_hook(true, 0xA6, 1));
-        assert!(should_submit_browser_key_from_hook(true, 0xA6, LLKHF_INJECTED));
+        assert!(should_submit_browser_key_from_hook(
+            true,
+            0xA6,
+            LLKHF_INJECTED
+        ));
         assert!(should_submit_browser_key_from_hook(false, 0xA7, 0));
     }
 
@@ -2454,6 +2512,85 @@ mod tests {
     }
 
     #[test]
+    fn resolve_key_with_distinguishes_numpad_from_main_keys_on_press_and_release() {
+        const MAIN_3: u32 = 51;
+        const NUMPAD_3: u32 = 99;
+        const CANDIDATES: &[u32] = &[NUMPAD_3, MAIN_3];
+
+        // Numpad 3 pressed alone, then released.
+        assert_eq!(
+            resolve_key_with(CANDIDATES, &[], true, |vk| vk == NUMPAD_3),
+            Some(NUMPAD_3)
+        );
+        assert_eq!(
+            resolve_key_with(CANDIDATES, &[NUMPAD_3], false, |_| false),
+            Some(NUMPAD_3)
+        );
+
+        // Main 3 pressed alone, then released.
+        assert_eq!(
+            resolve_key_with(CANDIDATES, &[], true, |vk| vk == MAIN_3),
+            Some(MAIN_3)
+        );
+        assert_eq!(
+            resolve_key_with(CANDIDATES, &[MAIN_3], false, |_| false),
+            Some(MAIN_3)
+        );
+
+        // Both held simultaneously: pressing main 3 while numpad 3 is held picks main 3,
+        // and releasing numpad 3 while main 3 stays held releases only numpad 3.
+        assert_eq!(
+            resolve_key_with(CANDIDATES, &[NUMPAD_3], true, |vk| matches!(
+                vk,
+                NUMPAD_3 | MAIN_3
+            )),
+            Some(MAIN_3)
+        );
+        assert_eq!(
+            resolve_key_with(CANDIDATES, &[NUMPAD_3, MAIN_3], false, |vk| vk == MAIN_3),
+            Some(NUMPAD_3)
+        );
+
+        // Neither down in queue state -> None so caller falls back to layout mapping.
+        assert_eq!(resolve_key_with(CANDIDATES, &[], true, |_| false), None);
+    }
+
+    #[test]
+    fn both_digits_can_be_held_and_released_in_either_order_in_the_window_queue() {
+        // This disposable thread has its own keyboard state. No system input
+        // or hook is used and no other window sees these synthetic keys.
+        std::thread::spawn(|| {
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetKeyboardState;
+            let set = |keys: &[u32]| {
+                let mut state = [0_u8; 256];
+                for key in keys {
+                    state[*key as usize] = 0x80;
+                }
+                // SAFETY: SetKeyboardState reads 256 bytes for this thread's queue.
+                assert_ne!(unsafe { SetKeyboardState(state.as_ptr()) }, 0);
+            };
+            for digit in 0..=9 {
+                let pair = [96 + digit, 48 + digit];
+                for [first, second] in [pair, [pair[1], pair[0]]] {
+                    set(&[first]);
+                    assert_eq!(resolve_key_code(&pair, &[], true), Some(first));
+                    set(&pair);
+                    assert_eq!(resolve_key_code(&pair, &[first], true), Some(second));
+                    set(&[second]);
+                    assert_eq!(resolve_key_code(&pair, &pair, false), Some(first));
+                    // Only the second key is ours now. A late release from
+                    // the other key must not end the shortcut still held.
+                    assert_eq!(resolve_key_code(&pair, &[second], false), None);
+                    set(&[]);
+                    assert_eq!(resolve_key_code(&pair, &[second], false), Some(second));
+                }
+            }
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
     fn raw_modifier_key_event_maps_sides_and_filters_fake_packets() {
         let shift_map = |code| if code == 0x36 { VK_RSHIFT } else { VK_LSHIFT };
         assert_eq!(
@@ -2504,7 +2641,10 @@ mod tests {
             None
         );
         assert_eq!(raw_modifier_key_event(17, 0x021D, 0, shift_map), None);
-        assert_eq!(raw_modifier_key_event(b'A' as u16, 0x1E, 0, shift_map), None);
+        assert_eq!(
+            raw_modifier_key_event(b'A' as u16, 0x1E, 0, shift_map),
+            None
+        );
     }
 
     #[test]
@@ -2588,11 +2728,7 @@ mod tests {
         // Next key sees only generic VK_SHIFT bit (no side-specific VK_LSHIFT bit): keep VK_LSHIFT held.
         tap.dispatch_key(65, true, generic_shift);
         // If only VK_RSHIFT is down alongside generic VK_SHIFT, stale VK_LSHIFT is pruned.
-        tap.dispatch_key(
-            65,
-            false,
-            generic_shift | modifier_bit(VK_RSHIFT).unwrap(),
-        );
+        tap.dispatch_key(65, false, generic_shift | modifier_bit(VK_RSHIFT).unwrap());
         assert_eq!(
             *log.lock().unwrap(),
             vec![(VK_LSHIFT, true), (VK_LSHIFT, false)]

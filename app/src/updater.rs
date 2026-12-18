@@ -156,6 +156,7 @@ pub fn set_channel(channel: Channel) {
         launch::forget_staged(&dir.join("update"));
     }
     set_state(State::NotAvailable);
+    set_status(|status| status.release_notes = None);
     let capture = crate::storage::is_capture_run();
     CHECK_REQUESTS.request_or_recheck(capture, state().allows_check());
 }
@@ -176,6 +177,41 @@ impl Version {
     /// A tester build's version: `x.y.z-nightly.N`.
     pub fn is_nightly(&self) -> bool {
         self.pre.first().is_some_and(|part| part == "nightly")
+    }
+
+    /// The `major.minor.patch` core without any pre-release suffix.
+    pub fn core_string(&self) -> String {
+        if let Some(raw) = &self.raw_tag {
+            return raw.clone();
+        }
+        format!("{}.{}.{}", self.core[0], self.core[1], self.core[2])
+    }
+
+    /// Date `(year, month, day)` from a nightly version's `YYYYMMDD...` timestamp identifier
+    /// or a `build-YYYYMMDD[.N]` tag, if present.
+    pub fn nightly_stamp_date(&self) -> Option<(i32, u32, u32)> {
+        if self.raw_tag.is_some()
+            && self.core[0] >= 2020
+            && (1..=12).contains(&self.core[1])
+            && (1..=31).contains(&self.core[2])
+        {
+            return Some((
+                self.core[0] as i32,
+                self.core[1] as u32,
+                self.core[2] as u32,
+            ));
+        }
+        if !self.is_nightly() {
+            return None;
+        }
+        let stamp = self.pre.get(1)?;
+        if stamp.len() < 8 || !stamp.as_bytes()[..8].iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        let year = stamp[0..4].parse().ok()?;
+        let month = stamp[4..6].parse().ok()?;
+        let day = stamp[6..8].parse().ok()?;
+        Some((year, month, day))
     }
 
     pub fn parse(text: &str) -> Result<Self> {
@@ -711,6 +747,19 @@ pub async fn check_offer(
     kind: Asset,
     accept: &(dyn Fn(&Version) -> bool + Sync),
 ) -> Result<Check> {
+    let (check, _) = check_offer_with_notes(client, feed, policy, kind, accept).await?;
+    Ok(check)
+}
+
+/// Like [`check_offer`], also returning any parsed [`ReleaseNotes`] from the feed answer (even when no newer update is
+/// offered, so `Settings > Gravecord` can show "New in this version").
+async fn check_offer_with_notes(
+    client: &reqwest::Client,
+    feed: &Url,
+    policy: Policy,
+    kind: Asset,
+    accept: &(dyn Fn(&Version) -> bool + Sync),
+) -> Result<(Check, Option<ReleaseNotes>)> {
     // GitHub answers an unchanged release with 304, which does not count against the 60 requests an hour an address
     // may make without signing in.
     let cached = LAST_FEED
@@ -728,7 +777,7 @@ pub async fn check_offer(
     let response = request.send().await?;
     let status = response.status();
     if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::GONE {
-        return Ok(Check::NoUpdate);
+        return Ok((Check::NoUpdate, None));
     }
     let body = if status == reqwest::StatusCode::NOT_MODIFIED
         && let Some((_, _, body)) = cached
@@ -750,11 +799,16 @@ pub async fn check_offer(
         body
     };
     let manifest = Manifest::parse_for(&body, feed, policy, kind)?;
-    Ok(if accept(&manifest.version) {
+    let release_notes = (!manifest.notes.is_empty()).then(|| ReleaseNotes {
+        version: manifest.version.clone(),
+        body: manifest.notes.clone(),
+    });
+    let outcome = if accept(&manifest.version) {
         Check::Available(Box::new(manifest))
     } else {
         Check::NoUpdate
-    })
+    };
+    Ok((outcome, release_notes))
 }
 
 // ---- the file ----
@@ -1441,6 +1495,8 @@ pub struct Status {
     pub available_size: Option<u64>,
     /// Whether the user clicked "Later" on the toast/banner for this session.
     pub dismissed_later: bool,
+    /// Structured release notes from the last release answer on this channel (for `Settings > Gravecord`).
+    pub release_notes: Option<ReleaseNotes>,
 }
 
 static STATUS: Mutex<Status> = Mutex::new(Status {
@@ -1454,6 +1510,7 @@ static STATUS: Mutex<Status> = Mutex::new(Status {
     html_url: None,
     available_size: None,
     dismissed_later: false,
+    release_notes: None,
 });
 
 pub fn auto_check() -> bool {
@@ -1665,7 +1722,14 @@ pub fn quit_and_install() -> Result<()> {
     }
     let exe = std::env::current_exe()?;
     if matches!(ready.manifest.kind, Asset::PortableZip | Asset::PortableExe) {
-        portable::apply_portable_update(&exe, &ready.path)?;
+        let data_storage = crate::storage::data_dir().map(|d| d.join("storage.json"));
+        portable::apply_portable_update_with_storage(&exe, &ready.path, data_storage.as_deref())?;
+        if let Some(exe_dir) = exe.parent() {
+            let local_storage = exe_dir.join("storage.json");
+            if data_storage.as_deref() != Some(local_storage.as_path()) {
+                let _ = portable::backup_storage_file(&local_storage);
+            }
+        }
         crate::relaunch::start_successor().context("could not relaunch updated gravecord")?;
         return Ok(());
     }
@@ -1784,7 +1848,7 @@ async fn cycle() -> Result<()> {
         offer_rule(&current, channel, staged_version, offered)
             && skipped.as_deref() != Some(offered.to_string().as_str())
     };
-    let found = check_offer(
+    let (found, release_notes) = check_offer_with_notes(
         source.client,
         source.feed,
         source.policy,
@@ -1792,6 +1856,11 @@ async fn cycle() -> Result<()> {
         &accept,
     )
     .await?;
+    if let Some(rn) = release_notes
+        && self::channel() == channel
+    {
+        set_status(|s| s.release_notes = Some(rn));
+    }
     let found = match found {
         Check::Available(manifest) if channel == Channel::Stable && manifest.prerelease => {
             Check::NoUpdate
@@ -2043,7 +2112,7 @@ async fn refresh(
     let accept = |offered: &Version| {
         offer_rule(current, channel, staged_version, offered) && !refuse(offered)
     };
-    let found = check_offer(
+    let (found, release_notes) = check_offer_with_notes(
         source.client,
         source.feed,
         source.policy,
@@ -2051,6 +2120,11 @@ async fn refresh(
         &accept,
     )
     .await?;
+    if let Some(rn) = release_notes
+        && self::channel() == channel
+    {
+        set_status(|s| s.release_notes = Some(rn));
+    }
     tracing::debug!(
         channel = channel.key(),
         current = %current,
@@ -2393,8 +2467,19 @@ fn relaunch_when_closed(appimage: &Path) -> std::io::Result<()> {
         .map(drop)
 }
 
+/// Capture-harness helper: injects synthetic release notes for `Settings > Gravecord` screenshots.
+#[cfg(feature = "capture")]
+pub fn script_release_notes(body: String) {
+    let version = current_version();
+    set_status(|status| {
+        status.release_notes = Some(ReleaseNotes { version, body });
+    });
+}
+
 pub mod launch;
+pub mod notes;
 pub mod portable;
+pub use notes::ReleaseNotes;
 
 #[cfg(test)]
 mod tests;

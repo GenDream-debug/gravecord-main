@@ -507,7 +507,7 @@ impl Root {
             style.text = "--input-text-default".into();
             style.caret = "--input-text-default".into();
             style.placeholder = "--input-placeholder-text-default".into();
-            let mut editor = Editor::new(style, cx);
+            let mut editor = Editor::search(style, cx);
             editor.set_placeholder("Search by username or id".to_owned());
             editor
         });
@@ -530,7 +530,7 @@ impl Root {
             cx.notify();
         });
         let join_search = cx.new(|cx| {
-            let mut editor = Editor::new(super::editor_style(), cx);
+            let mut editor = Editor::search(super::editor_style(), cx);
             editor.set_placeholder(dc_intl::t("YwJnGz").to_owned());
             editor
         });
@@ -633,6 +633,28 @@ impl Root {
             key: format!("{MEMBERS_PREFIX}guild:{guild}"),
             route: format!("/guilds/{guild}"),
         });
+    }
+
+    /// Module 891522 `sD` (`sy.A.open(guildId, MEMBERS)` + `sy.A.selectRole(roleId)`): opens Server Settings >
+    /// Members filtered on `role`.
+    pub(super) fn open_server_settings_members_role(
+        &mut self,
+        guild: Id,
+        role: Id,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_server_settings(guild, cx);
+        if !self.server_settings_page_allowed(guild, super::server_settings::Page::Members) {
+            return;
+        }
+        let state = Self::new_members_state(guild, cx);
+        if let Some(open) = self.server_settings.as_mut() {
+            open.page = super::server_settings::Page::Members;
+            let members = open.members.get_or_insert(state);
+            members.filters.roles = vec![role];
+        }
+        self.request_members_page(guild, cx);
+        cx.notify();
     }
 
     /// The channel list's Members row: the server's Members view replaces the chat.
@@ -1352,7 +1374,7 @@ impl Root {
                                             .border_color(color("--input-border-default"))
                                             .bg(color("--input-background-default"))
                                             // `sm_0PLWhS`: the 22px icon box 4px in (11px glass), the input 4px after it.
-                                            .pl(px(4.))
+                                            .pl(px(4.)).cursor_text().on_mouse_down(gpui::MouseButton::Left,crate::editor::Editor::focus_on_padding(&state.search,cx))
                                             .flex()
                                             .items_center()
                                             .gap(px(4.))
@@ -2410,6 +2432,11 @@ impl Root {
             rows.push(
                 div()
                     .id("members-table-invite-code-search")
+                    .cursor_text()
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        crate::editor::Editor::focus_on_padding(&state.join_search, cx),
+                    )
                     .flex_none()
                     .h(px(32.))
                     .rounded(px(8.))

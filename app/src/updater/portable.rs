@@ -1,9 +1,11 @@
 //! Portable Windows self-update staging, hardened ZIP extraction, checksum parsing, and atomic swap.
 //!
 //! Zero external installers are required: Windows allows renaming a running `.exe`, so we rename
-//! `gravecord.exe` -> `gravecord.exe.old`, move the verified new binary into place, sync updated
-//! runtime assets (`app/assets/`, `*.dll`, `LICENSE`) without ever touching `storage.json` or caches,
-//! and relaunch. On failure mid-swap, `gravecord.exe.old` is restored automatically.
+//! `gravecord.exe` -> `gravecord.exe.old`, move the verified new binary into place, sync strictly
+//! allowlisted runtime assets (`app/assets/` without `*.exe`, VC++ runtime DLLs, `LICENSE`)
+//! without ever touching `storage.json`, caches, banners, logs, or unknown user files, and relaunch.
+//! Before swapping, `backup_storage_file` atomically writes `storage.json.bak`. On failure mid-swap,
+//! `gravecord.exe.old` is restored automatically.
 
 use anyhow::{Context, Result, bail};
 use crc32fast::Hasher as Crc32;
@@ -124,21 +126,151 @@ pub fn verify_pe_header(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn is_protected_user_path(rel: &Path) -> bool {
-    let Some(first) = rel.components().next() else {
+fn is_allowed_runtime_dll(lower_name: &str) -> bool {
+    if !lower_name.ends_with(".dll") {
+        return false;
+    }
+    if matches!(lower_name, "concrt140.dll" | "vccorlib140.dll") {
         return true;
-    };
-    let top = first.as_os_str().to_string_lossy().to_ascii_lowercase();
+    }
+    lower_name.starts_with("vcruntime140") || lower_name.starts_with("msvcp140")
+}
+
+fn is_protected_segment_strict(lower: &str) -> bool {
+    is_protected_segment_common(lower)
+        || lower.contains("token")
+        || lower.contains("session")
+        || lower.contains("secret")
+        || lower.contains("cookie")
+        || lower.contains("credential")
+        || lower.contains("auth")
+}
+
+fn is_protected_segment_common(lower: &str) -> bool {
     matches!(
-        top.as_str(),
+        lower,
         "storage.json"
             | "storage.json.bak"
             | "panic.log"
             | "logs"
             | "update"
             | "local_cosmetics_cache"
+            | "banners"
             | "cache"
-    ) || top.ends_with(".log")
+            | "sessions"
+            | "session"
+            | "tokens"
+            | "auth"
+    ) || lower.ends_with(".log")
+        || lower.ends_with(".db")
+        || lower.ends_with(".db-wal")
+        || lower.ends_with(".db-shm")
+        || lower.ends_with(".sqlite")
+        || lower.ends_with(".sqlite3")
+        || lower.ends_with(".bak")
+        || lower.starts_with(".env")
+}
+
+fn is_protected_user_path(rel: &Path) -> bool {
+    let parts: Vec<String> = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+        .collect();
+    if parts.is_empty() {
+        return true;
+    }
+    let under_app_assets = parts.len() >= 3 && parts[0] == "app" && parts[1] == "assets";
+    if under_app_assets {
+        parts[2..]
+            .iter()
+            .any(|seg| is_protected_segment_common(seg))
+    } else {
+        parts.iter().any(|seg| is_protected_segment_strict(seg))
+    }
+}
+
+/// Strict allowlist for files that a portable update archive or staging directory is permitted
+/// to extract or sync into the installation folder.
+///
+/// Allowed paths only:
+/// - `gravecord.exe` (at root)
+/// - `LICENSE` / `LICENSE.txt` (at root)
+/// - VC++ runtime DLLs (`vcruntime140*.dll`, `msvcp140*.dll`, `concrt140.dll`, `vccorlib140.dll`)
+/// - `app/assets/**` (excluding any `*.exe` and any protected user-data segment)
+pub fn is_allowed_update_path(rel: &Path) -> bool {
+    if is_protected_user_path(rel) {
+        return false;
+    }
+    let parts: Vec<String> = rel
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(s.to_string_lossy().to_ascii_lowercase()),
+            _ => None,
+        })
+        .collect();
+    if parts.is_empty() || parts.len() != rel.components().count() {
+        return false;
+    }
+    match parts.as_slice() {
+        [single] => {
+            single == "gravecord.exe"
+                || single == "license"
+                || single == "license.txt"
+                || is_allowed_runtime_dll(single)
+        }
+        [first, second, rest @ ..] if first == "app" && second == "assets" && !rest.is_empty() => {
+            let file_name = &rest[rest.len() - 1];
+            !file_name.ends_with(".exe")
+        }
+        _ => false,
+    }
+}
+
+/// Atomically creates a `<name>.bak` backup beside `storage_path` (e.g. `storage.json` ->
+/// `storage.json.bak`) using a sibling temporary file + `sync_all` + rename.
+///
+/// - Returns `Ok(None)` when `storage_path` does not exist yet.
+/// - Never truncates or modifies the live `storage_path` if backup fails.
+/// - Cleans up its temporary file on any error, leaving any prior `.bak` intact.
+pub fn backup_storage_file(storage_path: &Path) -> Result<Option<PathBuf>> {
+    if !storage_path.is_file() {
+        return Ok(None);
+    }
+    let parent = storage_path
+        .parent()
+        .context("storage file has no parent directory")?;
+    let name = storage_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .context("storage file has no valid file name")?;
+    let bak_path = parent.join(format!("{name}.bak"));
+    let tmp_path = parent.join(format!("{name}.bak.tmp.{}", std::process::id()));
+
+    let write_res = (|| -> Result<()> {
+        let mut src = File::open(storage_path)
+            .with_context(|| format!("could not open {} for backup", storage_path.display()))?;
+        let mut tmp = File::create(&tmp_path)
+            .with_context(|| format!("could not create backup temp {}", tmp_path.display()))?;
+        std::io::copy(&mut src, &mut tmp)
+            .with_context(|| format!("could not copy {} to backup", storage_path.display()))?;
+        tmp.flush()?;
+        tmp.sync_all()?;
+        drop(tmp);
+        std::fs::rename(&tmp_path, &bak_path).with_context(|| {
+            format!(
+                "could not move backup {} into place at {}",
+                tmp_path.display(),
+                bak_path.display()
+            )
+        })?;
+        Ok(())
+    })();
+
+    if let Err(error) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(error);
+    }
+    Ok(Some(bak_path))
 }
 
 fn sanitize_zip_rel(name: &str) -> Result<Option<PathBuf>> {
@@ -320,7 +452,7 @@ pub fn extract_portable_zip(zip_path: &Path, staging_dir: &Path) -> Result<()> {
                 .to_path_buf(),
             None => entry.rel,
         };
-        if rel.as_os_str().is_empty() || is_protected_user_path(&rel) {
+        if rel.as_os_str().is_empty() || !is_allowed_update_path(&rel) {
             continue;
         }
         file.seek(SeekFrom::Start(entry.local_header_offset))?;
@@ -401,21 +533,41 @@ fn sync_dir_contents(src: &Path, dst: &Path) -> Result<()> {
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
         let name = entry.file_name();
+        let lower = name.to_string_lossy().to_ascii_lowercase();
+        if is_protected_segment_common(&lower) {
+            continue;
+        }
         let src_path = entry.path();
         let dst_path = dst.join(&name);
         if src_path.is_dir() {
             sync_dir_contents(&src_path, &dst_path)?;
         } else if src_path.is_file() {
+            // Never place any executable (e.g. a stale gravecord.exe) inside app/assets/.
+            if lower.ends_with(".exe") {
+                continue;
+            }
             std::fs::copy(&src_path, &dst_path)?;
         }
     }
     Ok(())
 }
 
-/// Atomically swaps `exe_path` with `staging_dir/gravecord.exe`, syncs updated assets/DLLs
-/// without touching user data (`storage.json`, caches, logs), and rolls back automatically if
-/// replacing the executable fails.
+/// Atomically swaps `exe_path` with `staging_dir/gravecord.exe`, syncs strictly allowlisted
+/// runtime files (`app/assets/` without `*.exe`, `LICENSE`, VC++ runtime DLLs) without touching
+/// user data (`storage.json`, `storage.json.bak`, `*.db`, caches, banners, logs, or unknown files),
+/// and rolls back automatically if replacing the executable or syncing `app/assets/` fails.
 pub fn apply_portable_update(exe_path: &Path, staging_dir: &Path) -> Result<()> {
+    let default_storage = exe_path.parent().map(|d| d.join("storage.json"));
+    apply_portable_update_with_storage(exe_path, staging_dir, default_storage.as_deref())
+}
+
+/// Like [`apply_portable_update`], backing up `storage_path` to `<name>.bak` atomically before
+/// swapping the executable. If the backup fails, the update aborts before touching `exe_path`.
+pub fn apply_portable_update_with_storage(
+    exe_path: &Path,
+    staging_dir: &Path,
+    storage_path: Option<&Path>,
+) -> Result<()> {
     let exe_dir = exe_path
         .parent()
         .context("running executable has no parent directory")?;
@@ -428,6 +580,12 @@ pub fn apply_portable_update(exe_path: &Path, staging_dir: &Path) -> Result<()> 
         bail!("staged update is missing gravecord.exe");
     }
     verify_pe_header(&staged_exe)?;
+
+    // Back up live storage BEFORE moving the running executable.
+    if let Some(storage) = storage_path {
+        backup_storage_file(storage)
+            .context("could not back up storage.json before applying portable update")?;
+    }
 
     let old_exe = exe_dir.join(format!("{exe_name}{OLD_EXE_SUFFIX}"));
     if old_exe.exists() {
@@ -444,7 +602,7 @@ pub fn apply_portable_update(exe_path: &Path, staging_dir: &Path) -> Result<()> 
         return Err(error).context("could not place updated gravecord.exe; rolled back");
     }
 
-    // Sync updated runtime files (`app/assets/`, `LICENSE`, bundled DLLs) while preserving user data.
+    // Sync strictly allowlisted runtime files (`app/assets/` without `*.exe`, `LICENSE`, VC++ DLLs).
     let staged_assets = staging_dir.join("app").join("assets");
     if staged_assets.is_dir()
         && let Err(error) = sync_dir_contents(&staged_assets, &exe_dir.join("app").join("assets"))
@@ -466,10 +624,285 @@ pub fn apply_portable_update(exe_path: &Path, staging_dir: &Path) -> Result<()> 
             if lower == "gravecord.exe" || is_protected_user_path(Path::new(name)) {
                 continue;
             }
-            if lower.ends_with(".dll") || lower == "license" || lower == "license.txt" {
+            if is_allowed_runtime_dll(&lower) || lower == "license" || lower == "license.txt" {
                 let _ = std::fs::copy(&path, exe_dir.join(name));
             }
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crc32fast::Hasher as Crc32;
+
+    fn make_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut cd = Vec::new();
+        for (name, data) in entries {
+            let offset = out.len() as u32;
+            let mut hasher = Crc32::new();
+            hasher.update(data);
+            let crc = hasher.finalize();
+            let size = data.len() as u32;
+            let name_bytes = name.as_bytes();
+            let name_len = name_bytes.len() as u16;
+
+            out.extend_from_slice(b"PK\x03\x04");
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&size.to_le_bytes());
+            out.extend_from_slice(&size.to_le_bytes());
+            out.extend_from_slice(&name_len.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name_bytes);
+            out.extend_from_slice(data);
+
+            cd.extend_from_slice(b"PK\x01\x02");
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&crc.to_le_bytes());
+            cd.extend_from_slice(&size.to_le_bytes());
+            cd.extend_from_slice(&size.to_le_bytes());
+            cd.extend_from_slice(&name_len.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&offset.to_le_bytes());
+            cd.extend_from_slice(name_bytes);
+        }
+        let cd_offset = out.len() as u32;
+        let cd_size = cd.len() as u32;
+        out.extend_from_slice(&cd);
+        out.extend_from_slice(b"PK\x05\x06");
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "gc-portable-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn allowlist_permits_only_expected_runtime_files() {
+        for ok in [
+            "gravecord.exe",
+            "LICENSE",
+            "LICENSE.txt",
+            "vcruntime140.dll",
+            "vcruntime140_1.dll",
+            "msvcp140.dll",
+            "msvcp140_1.dll",
+            "msvcp140_atomic_wait.dll",
+            "concrt140.dll",
+            "vccorlib140.dll",
+            "app/assets/icons/home.svg",
+            "app/assets/icons/oauth_arrow_down.svg",
+            "app/assets/icons/settings_lead_connected_games_authorized_apps_navigator.svg",
+            "app/assets/branding/gravecord/spinner.webp",
+        ] {
+            assert!(
+                is_allowed_update_path(Path::new(ok)),
+                "expected allowed: {ok}"
+            );
+        }
+        for bad in [
+            "storage.json",
+            "storage.json.bak",
+            "local.db",
+            "cache.sqlite3",
+            "auth.json",
+            "my_token.txt",
+            "session.dat",
+            ".env",
+            "local_cosmetics_cache/abc.png",
+            "banners/user.gif",
+            "logs/app.log",
+            "app/assets/gravecord.exe",
+            "app/assets/nested/stale.exe",
+            "app/assets/storage.json",
+            "evil.dll",
+            "notes.txt",
+            "custom_user_file.json",
+            "subdir/random.bin",
+        ] {
+            assert!(
+                !is_allowed_update_path(Path::new(bad)),
+                "expected rejected: {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn backup_storage_file_creates_atomic_bak_and_handles_missing() {
+        let dir = temp_dir("backup");
+        let storage = dir.join("storage.json");
+        assert_eq!(backup_storage_file(&storage).unwrap(), None);
+
+        std::fs::write(&storage, br#"{"theme":"dark","v":1}"#).unwrap();
+        let bak = backup_storage_file(&storage).unwrap().unwrap();
+        assert_eq!(bak, dir.join("storage.json.bak"));
+        assert_eq!(std::fs::read(&bak).unwrap(), br#"{"theme":"dark","v":1}"#);
+        assert_eq!(
+            std::fs::read(&storage).unwrap(),
+            br#"{"theme":"dark","v":1}"#
+        );
+        // No leftover temp files.
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(!names.iter().any(|n| n.contains(".tmp.")), "{names:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extract_zip_strictly_filters_to_allowlist() {
+        let dir = temp_dir("extract-allowlist");
+        let zip_path = dir.join("update.zip");
+        let staging = staging_dir_for(&dir);
+        let zip = make_zip(&[
+            ("Gravecord/gravecord.exe", b"MZ_NEW_EXE"),
+            ("Gravecord/LICENSE", b"MIT"),
+            ("Gravecord/vcruntime140.dll", b"CRT"),
+            ("Gravecord/app/assets/icon.svg", b"<svg/>"),
+            ("Gravecord/app/assets/gravecord.exe", b"MZ_STALE"),
+            ("Gravecord/storage.json", b"WIPED"),
+            ("Gravecord/storage.json.bak", b"WIPED_BAK"),
+            ("Gravecord/user.db", b"WIPED_DB"),
+            ("Gravecord/local_cosmetics_cache/item.png", b"WIPED_CACHE"),
+            ("Gravecord/banners/hero.gif", b"WIPED_BANNER"),
+            ("Gravecord/logs/last.log", b"WIPED_LOG"),
+            ("Gravecord/evil.dll", b"UNTRUSTED"),
+            ("Gravecord/random_user.txt", b"USER"),
+        ]);
+        std::fs::write(&zip_path, zip).unwrap();
+        extract_portable_zip(&zip_path, &staging).unwrap();
+
+        assert!(staging.join("gravecord.exe").is_file());
+        assert!(staging.join("LICENSE").is_file());
+        assert!(staging.join("vcruntime140.dll").is_file());
+        assert!(staging.join("app/assets/icon.svg").is_file());
+        assert!(!staging.join("app/assets/gravecord.exe").exists());
+        assert!(!staging.join("storage.json").exists());
+        assert!(!staging.join("storage.json.bak").exists());
+        assert!(!staging.join("user.db").exists());
+        assert!(!staging.join("local_cosmetics_cache").exists());
+        assert!(!staging.join("banners").exists());
+        assert!(!staging.join("logs").exists());
+        assert!(!staging.join("evil.dll").exists());
+        assert!(!staging.join("random_user.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_swap_creates_bak_preserves_user_data_and_unknown_files_and_cleans_only_staging() {
+        let dir = temp_dir("apply-allowlist");
+        let exe = dir.join("gravecord.exe");
+        let storage = dir.join("storage.json");
+        let cosmetics = dir.join("local_cosmetics_cache");
+        let banners = dir.join("banners");
+        let unknown = dir.join("my_notes.txt");
+        let staging = staging_dir_for(&dir);
+
+        std::fs::write(&exe, b"MZ_OLD").unwrap();
+        std::fs::write(&storage, br#"{"keep":true}"#).unwrap();
+        std::fs::create_dir_all(&cosmetics).unwrap();
+        std::fs::write(cosmetics.join("deco.webp"), b"DECO").unwrap();
+        std::fs::create_dir_all(&banners).unwrap();
+        std::fs::write(banners.join("me.gif"), b"BANNER").unwrap();
+        std::fs::write(&unknown, b"DO NOT DELETE").unwrap();
+
+        std::fs::create_dir_all(staging.join("app/assets")).unwrap();
+        std::fs::write(staging.join("gravecord.exe"), b"MZ_NEW").unwrap();
+        std::fs::write(staging.join("LICENSE"), b"NEW_LIC").unwrap();
+        std::fs::write(staging.join("vcruntime140.dll"), b"NEW_CRT").unwrap();
+        std::fs::write(staging.join("evil.dll"), b"BAD").unwrap();
+        std::fs::write(staging.join("storage.json"), b"BAD_STORAGE").unwrap();
+        std::fs::write(staging.join("app/assets/ui.svg"), b"<svg/>").unwrap();
+        std::fs::write(staging.join("app/assets/gravecord.exe"), b"MZ_STALE").unwrap();
+
+        apply_portable_update_with_storage(&exe, &staging, Some(&storage)).unwrap();
+
+        assert_eq!(std::fs::read(&exe).unwrap(), b"MZ_NEW");
+        assert_eq!(std::fs::read(&storage).unwrap(), br#"{"keep":true}"#);
+        assert_eq!(
+            std::fs::read(dir.join("storage.json.bak")).unwrap(),
+            br#"{"keep":true}"#
+        );
+        assert_eq!(std::fs::read(cosmetics.join("deco.webp")).unwrap(), b"DECO");
+        assert_eq!(std::fs::read(banners.join("me.gif")).unwrap(), b"BANNER");
+        assert_eq!(std::fs::read(&unknown).unwrap(), b"DO NOT DELETE");
+        assert_eq!(std::fs::read(dir.join("LICENSE")).unwrap(), b"NEW_LIC");
+        assert_eq!(
+            std::fs::read(dir.join("vcruntime140.dll")).unwrap(),
+            b"NEW_CRT"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("app/assets/ui.svg")).unwrap(),
+            b"<svg/>"
+        );
+        assert!(!dir.join("app/assets/gravecord.exe").exists());
+        assert!(!dir.join("evil.dll").exists());
+
+        cleanup_stale_portable_update(&exe);
+        assert!(!dir.join("gravecord.exe.old").exists());
+        assert!(!staging.exists());
+        assert_eq!(std::fs::read(&unknown).unwrap(), b"DO NOT DELETE");
+        assert_eq!(std::fs::read(&storage).unwrap(), br#"{"keep":true}"#);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_rollback_restores_exe_and_preserves_user_data() {
+        let dir = temp_dir("rollback");
+        let exe = dir.join("gravecord.exe");
+        let storage = dir.join("storage.json");
+        let staging = staging_dir_for(&dir);
+
+        std::fs::write(&exe, b"MZ_OLD").unwrap();
+        std::fs::write(&storage, br#"{"safe":1}"#).unwrap();
+        std::fs::create_dir_all(staging.join("app/assets")).unwrap();
+        std::fs::write(staging.join("gravecord.exe"), b"MZ_NEW").unwrap();
+        // Make target app/assets a regular file so sync_dir_contents fails and triggers rollback.
+        std::fs::create_dir_all(dir.join("app")).unwrap();
+        std::fs::write(dir.join("app/assets"), b"BLOCK").unwrap();
+        std::fs::write(staging.join("app/assets/a.svg"), b"<svg/>").unwrap();
+
+        assert!(apply_portable_update_with_storage(&exe, &staging, Some(&storage)).is_err());
+        assert_eq!(std::fs::read(&exe).unwrap(), b"MZ_OLD");
+        assert_eq!(std::fs::read(&storage).unwrap(), br#"{"safe":1}"#);
+        assert_eq!(
+            std::fs::read(dir.join("storage.json.bak")).unwrap(),
+            br#"{"safe":1}"#
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

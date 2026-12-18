@@ -13,6 +13,8 @@ publish.workspace = true
 sim = []
 
 [dependencies]
+# Same libopus that opus2 uses, to save the decoder state for exact seeks in the clip editor.
+libopus_sys = { version = "=0.3.3", default-features = false, features = ["static", "bundled"] }
 openh264.workspace = true
 rav1d.workspace = true
 rtrb.workspace = true
@@ -45,18 +47,22 @@ windows = { version = "0.62", features = [
     "Win32_Media_DirectShow",
     "Win32_Media_MediaFoundation",
     "Win32_Security",
+    "Win32_Storage_Xps",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Diagnostics",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_LibraryLoader",
     "Win32_System_Ole",
+    "Win32_System_Performance",
+    "Win32_System_StationsAndDesktops",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_System_Variant",
     "Win32_System_WinRT",
     "Win32_System_WinRT_Direct3D11",
     "Win32_System_WinRT_Graphics_Capture",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

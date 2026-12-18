@@ -4,10 +4,132 @@ use crate::Id;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
+/// Keep inactive guild activity lists compact until a reader actually needs
+/// details. Status and revision queries never have to reconstruct JSON trees.
+#[derive(Clone, Debug)]
+pub struct Activities(ActivityData);
+
+type LoadActivities = Box<dyn FnOnce() -> Vec<Value> + Send + Sync>;
+#[derive(Clone, Debug)]
+enum ActivityData {
+    Ready(Vec<Value>),
+    Saved(std::sync::Arc<SavedActivities>),
+}
+
+#[derive(Debug)]
+struct SavedActivities {
+    items: std::sync::LazyLock<Vec<Value>, LoadActivities>,
+    count: usize,
+    bytes: usize,
+    party: Option<Box<str>>,
+}
+
+impl Default for Activities {
+    fn default() -> Self {
+        Self(ActivityData::Ready(Vec::new()))
+    }
+}
+
+impl std::ops::Deref for Activities {
+    type Target = [Value];
+    fn deref(&self) -> &Self::Target {
+        match &self.0 {
+            ActivityData::Ready(values) => values,
+            ActivityData::Saved(saved) => &saved.items,
+        }
+    }
+}
+impl<'a> IntoIterator for &'a Activities {
+    type Item = &'a Value;
+    type IntoIter = std::slice::Iter<'a, Value>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl Activities {
+    pub fn as_slice(&self) -> &[Value] {
+        self
+    }
+    pub fn len(&self) -> usize {
+        match &self.0 {
+            ActivityData::Ready(values) => values.len(),
+            ActivityData::Saved(saved) => saved.count,
+        }
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    fn may_have_party(&self, matches: impl FnOnce(&str) -> bool) -> bool {
+        match &self.0 {
+            ActivityData::Ready(_) => true,
+            ActivityData::Saved(saved) => saved.party.as_deref().is_some_and(matches),
+        }
+    }
+
+    fn saved_bytes(&self) -> usize {
+        match &self.0 {
+            ActivityData::Saved(saved) if std::sync::LazyLock::get(&saved.items).is_none() => {
+                saved.bytes
+            }
+            _ => 0,
+        }
+    }
+
+    fn pack(&mut self) {
+        // Integer timestamps, IDs, booleans and strings round-trip exactly.
+        // Leave floating-point payloads and unusually deeply nested data alone.
+        fn packable(value: &Value, depth: u8) -> bool {
+            if depth > 48 {
+                return false;
+            }
+            match value {
+                Value::Number(v) => !v.is_f64(),
+                Value::Array(v) => v.iter().all(|x| packable(x, depth + 1)),
+                Value::Object(v) => v.values().all(|x| packable(x, depth + 1)),
+                _ => true,
+            }
+        }
+        if self.is_empty()
+            || self.saved_bytes() > 0
+            || !self
+                .iter()
+                .all(|value| value.is_object() && packable(value, 0))
+        {
+            return;
+        }
+        let mut parties = self
+            .iter()
+            .filter_map(|activity| activity["party"]["id"].as_str());
+        let party = parties.next();
+        if parties.next().is_some() {
+            return;
+        }
+        let party = party.map(Box::<str>::from);
+        let Ok(encoded) = serde_json::to_vec(self.as_slice()) else {
+            return;
+        };
+        let encoded = encoded.into_boxed_slice();
+        let count = self.len();
+        let bytes = encoded.len() + party.as_deref().map_or(0, str::len);
+        // LazyLock consumes the closure, releasing the bytes as soon as the
+        // original list has been reconstituted. It is never a second cache.
+        let load: LoadActivities = Box::new(move || {
+            serde_json::from_slice(&encoded).expect("bounded activity list encoded in memory")
+        });
+        self.0 = ActivityData::Saved(std::sync::Arc::new(SavedActivities {
+            items: std::sync::LazyLock::new(load),
+            count,
+            bytes,
+            party,
+        }));
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Presence {
     pub status: String,
-    pub activities: Vec<Value>,
+    pub activities: Activities,
     pub clients: Clients,
     revision: u64,
 }
@@ -206,7 +328,7 @@ impl PresenceStore {
         self.revision += 1;
         self.own = Some(Presence {
             status: status.to_owned(),
-            activities,
+            activities: Activities(ActivityData::Ready(activities)),
             clients: Clients::default(),
             revision: self.revision,
         });
@@ -269,6 +391,15 @@ impl PresenceStore {
         self.entries.is_empty()
     }
 
+    /// Number and encoded byte count of inactive activity lists, without decoding them.
+    pub fn saved_activity_usage(&self) -> (usize, usize) {
+        self.entries
+            .values()
+            .map(|p| p.activities.saved_bytes())
+            .filter(|&n| n > 0)
+            .fold((0, 0), |(count, total), n| (count + 1, total + n))
+    }
+
     pub fn contains_user(&self, user: Id) -> bool {
         self.by_user.contains_key(&user)
     }
@@ -292,6 +423,12 @@ impl PresenceStore {
     pub fn spotify_activity_merged(&self, user: Id) -> Option<(Option<Id>, &Value)> {
         self.mark_asked(user);
         fn find_spotify(presence: &Presence) -> Option<&Value> {
+            if !presence
+                .activities
+                .may_have_party(|id| id.starts_with("spotify:"))
+            {
+                return None;
+            }
             presence.activities.iter().find(|activity| {
                 activity["party"]["id"]
                     .as_str()
@@ -369,6 +506,7 @@ impl PresenceStore {
         let mut members = Vec::new();
         let has_party = |presence: &Presence| {
             !Self::offline(&presence.status)
+                && presence.activities.may_have_party(|id| id == party_id)
                 && presence
                     .activities
                     .iter()
@@ -411,10 +549,36 @@ impl PresenceStore {
         active_guilds: &HashSet<Id>,
         protected_users: &HashSet<Id>,
     ) -> usize {
+        self.prune_with_rows(
+            max_entries,
+            active_guilds,
+            protected_users,
+            std::iter::empty(),
+        )
+    }
+
+    /// A cached member row may be displayed again without another gateway
+    /// update. Within the same priority tier, discard unlisted presences
+    /// first. Listed entries still count toward the limit and can be packed.
+    pub(crate) fn prune_with_rows(
+        &mut self,
+        max_entries: usize,
+        active_guilds: &HashSet<Id>,
+        protected_users: &HashSet<Id>,
+        rows: impl Iterator<Item = (Id, Id)>,
+    ) -> usize {
         let mut removed = 0;
         if self.entries.len() > max_entries {
             let excess = self.entries.len() - max_entries;
-            let mut candidates: Vec<(bool, u64, Id, Id)> = self
+            // Only allocate under pressure. Never collect the empty page
+            // slots of large guilds or rows which have no rich presence.
+            let listed: HashSet<_> = rows
+                .filter(|&(guild, user)| {
+                    !protected_users.contains(&user)
+                        && self.entries.contains_key(&(Some(guild), user))
+                })
+                .collect();
+            let mut candidates: Vec<_> = self
                 .entries
                 .iter()
                 .filter_map(|(&(scope, user), presence)| {
@@ -422,13 +586,31 @@ impl PresenceStore {
                     if self.me == Some(user) || protected_users.contains(&user) {
                         return None;
                     }
-                    Some((active_guilds.contains(&guild), presence.revision, guild, user))
+                    Some((
+                        active_guilds.contains(&guild),
+                        listed.contains(&(guild, user)),
+                        presence.revision,
+                        guild,
+                        user,
+                    ))
                 })
                 .collect();
             candidates.sort_unstable();
-            for (_, _, guild, user) in candidates.into_iter().take(excess) {
+            for (_, _, _, guild, user) in candidates.into_iter().take(excess) {
                 self.remove_entry(Some(guild), user);
                 removed += 1;
+            }
+        }
+        // Keep identities, scope priority and status available to every reader.
+        // Skip rows that the active view is likely to visit immediately.
+        for (&(scope, user), presence) in &mut self.entries {
+            if let Some(guild) = scope
+                && !presence.activities.is_empty()
+                && self.me != Some(user)
+                && !active_guilds.contains(&guild)
+                && !protected_users.contains(&user)
+            {
+                presence.activities.pack();
             }
         }
         crate::shrink_map_if_sparse(&mut self.entries);
@@ -526,8 +708,8 @@ impl PresenceStore {
             presence.status = status.to_owned();
         }
         if let Some(activities) = data.get("activities") {
-            presence.activities = activities.as_array().cloned().unwrap_or_default();
-            presence.activities.sort_by(|a, b| {
+            let mut activities = activities.as_array().cloned().unwrap_or_default();
+            activities.sort_by(|a, b| {
                 priority(b)
                     .cmp(&priority(a))
                     .then_with(|| rich(b).cmp(&rich(a)))
@@ -537,12 +719,13 @@ impl PresenceStore {
                             .cmp(&crate::id(&a["created_at"]).unwrap_or(0))
                     })
             });
+            presence.activities = Activities(ActivityData::Ready(activities));
         }
         if let Some(clients) = data.get("client_status") {
             presence.clients = Clients::from_value(clients);
         }
         if Self::offline(&presence.status) {
-            presence.activities.clear();
+            presence.activities = Activities::default();
             presence.clients = Clients::default();
             self.prune(user);
         }
@@ -700,6 +883,145 @@ pub fn activity_text(activity: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_member_rows_keep_games_before_unlisted_scopes_at_the_same_limit() {
+        let mut store = PresenceStore::default();
+        for (guild, user) in [(7, 1), (7, 2), (8, 1), (9, 1), (9, 3)] {
+            store.dispatch(
+                "PRESENCE_UPDATE",
+                &serde_json::json!({
+                    "guild_id":guild.to_string(),"user":{"id":user.to_string()},"status":"online",
+                    "activities":[{"type":0,"name":"Game"}]
+                }),
+            );
+        }
+        let none = HashSet::new();
+        let active = HashSet::from([9]);
+        let listed = [(7, 1), (7, 1), (7, 2), (7, 999)];
+        // An entry sharing a user ID on an unrelated server must not
+        // inherit the retention priority of that person's listed row.
+        assert_eq!(
+            store.prune_with_rows(4, &active, &none, listed.into_iter()),
+            1
+        );
+        assert_eq!(store.len(), 4);
+        assert!(store.get(1, Some(8)).is_none());
+        assert_eq!(store.saved_activity_usage().0, 2);
+        for user in [1, 2] {
+            let member = store.get(user, Some(7)).unwrap();
+            assert_eq!(member.visible_activities()[0]["name"], "Game");
+        }
+        // A listed row never displaces a user in the selected guild.
+        assert_eq!(
+            store.prune_with_rows(2, &active, &none, listed.into_iter()),
+            2
+        );
+        assert_eq!(store.len(), 2);
+        assert!(store.get(1, Some(9)).is_some());
+        assert!(store.get(3, Some(9)).is_some());
+        let unseen = std::iter::from_fn(|| panic!("no row scan below budget"));
+        assert_eq!(store.prune_with_rows(2, &active, &none, unseen), 0);
+    }
+
+    #[test]
+    fn packing_keeps_scope_priority_and_does_not_decode_on_status_queries() {
+        let mut store = PresenceStore::default();
+        let event = serde_json::json!({
+            "guild_id":"7", "user":{"id":"2"}, "status":"online",
+            "client_status":{"desktop":"online"},
+            "activities":[
+                {"name":"Map 🎶","type":0,"details":"İzmir","created_at":18446744073709551610u64,
+                 "assets":{"large_image":"logo"},"buttons":["docs"],"unknown":{"array":[null,1,true]}},
+                {"name":"Studio","type":0,"created_at":20}
+            ]
+        });
+        store.dispatch("PRESENCE_UPDATE", &event);
+        let original = store.get(2, Some(7)).unwrap().activities.to_vec();
+        let revision = store.latest_revision(2);
+        assert_eq!(
+            store.prune_to(100, &Default::default(), &Default::default()),
+            0
+        );
+        let bytes = store.saved_activity_usage();
+        assert_eq!(bytes.0, 1);
+        assert!(bytes.1 > 0);
+        assert_eq!(store.get(2, None).unwrap().status, "online");
+        assert_eq!(store.latest_revision(2), revision);
+        assert_eq!(store.get(2, Some(7)).unwrap().activities.len(), 2);
+        assert!(store.party_members("unrelated").is_empty());
+        assert_eq!(store.saved_activity_usage(), bytes);
+        assert_eq!(
+            store.get(2, Some(7)).unwrap().activities.as_slice(),
+            original
+        );
+        assert_eq!(store.saved_activity_usage(), (0, 0));
+        store.prune_to(100, &Default::default(), &Default::default());
+        assert_eq!(store.saved_activity_usage(), bytes);
+        store.dispatch(
+            "PRESENCE_UPDATE",
+            &serde_json::json!({"guild_id":"7","user":{"id":"2"},"status":"idle"}),
+        );
+        assert_eq!(store.saved_activity_usage(), bytes);
+        assert_eq!(store.get(2, None).unwrap().activities.as_slice(), original);
+        store.prune_to(100, &Default::default(), &Default::default());
+        store.dispatch(
+            "PRESENCE_UPDATE",
+            &serde_json::json!({"guild_id":"7","user":{"id":"2"},"activities":[]}),
+        );
+        assert_eq!(store.saved_activity_usage(), (0, 0));
+        assert!(store.get(2, None).unwrap().activities.is_empty());
+    }
+
+    #[test]
+    fn saved_parties_can_be_found_and_protected_scopes_stay_hot() {
+        let mut store = PresenceStore::default();
+        for (guild, user) in [(Some(7u64), 2u64), (Some(8), 3), (Some(8), 4), (None, 5)] {
+            store.dispatch("PRESENCE_UPDATE",&serde_json::json!({
+                "guild_id":guild,"user":{"id":user},"status":"online",
+                "activities":[{"name":"Spotify","type":2,"party":{"id":format!("spotify:{user}")}}]
+            }));
+        }
+        store.prune_to(10, &HashSet::from([7]), &HashSet::from([3]));
+        assert_eq!(store.saved_activity_usage().0, 1);
+        assert!(store.party_members("spotify:5-missing").is_empty());
+        assert_eq!(store.saved_activity_usage().0, 1);
+        assert_eq!(store.party_members("spotify:4"), [4]);
+        assert_eq!(store.spotify_activity_merged(4).unwrap().0, Some(8));
+        assert_eq!(store.saved_activity_usage().0, 0);
+        store.prune_to(10, &HashSet::from([7]), &HashSet::from([3]));
+        store.dispatch(
+            "PRESENCE_UPDATE",
+            &serde_json::json!({"guild_id":"8","user":{"id":"4"},"status":"offline"}),
+        );
+        assert!(store.get(4, Some(8)).is_none());
+        assert_eq!(store.saved_activity_usage().0, 0);
+    }
+
+    #[test]
+    fn unusual_payloads_avoid_reencoding() {
+        let mut data = Activities(ActivityData::Ready(vec![
+            serde_json::json!({"timestamp":12.3}),
+        ]));
+        data.pack();
+        assert_eq!(data.saved_bytes(), 0);
+        assert_eq!(data[0]["timestamp"], 12.3);
+        data = Activities(ActivityData::Ready(vec![
+            serde_json::json!({"party":{"id":"one"}}),
+            serde_json::json!({"party":{"id":"two"}}),
+        ]));
+        data.pack();
+        assert_eq!(data.saved_bytes(), 0);
+        let mut nested = Value::Null;
+        for _ in 0..60 {
+            nested = serde_json::json!({"key":nested});
+        }
+        data = Activities(ActivityData::Ready(vec![nested.clone()]));
+        data.pack();
+        assert_eq!(data.saved_bytes(), 0);
+        assert_eq!(data[0], nested);
+    }
+
     use serde_json::json;
 
     #[test]
