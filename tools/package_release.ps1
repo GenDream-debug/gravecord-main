@@ -59,12 +59,62 @@ $staleExe = Join-Path $assetsDst "gravecord.exe"
 if (Test-Path $staleExe) { Remove-Item $staleExe -Force }
 
 # Copy the VC++ 14.x x64 runtime DLLs next to the exe so the portable folder runs on a clean machine.
+# Discover the Visual Studio installation(s) on this machine: vswhere + the env that vcvars64.bat sets,
+# then scan both the VC\Redist and the MSVC toolset's own redist folders (some CI images only keep the latter).
+$vsRoots = New-Object System.Collections.Generic.List[string]
+$vsWhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+if (Test-Path $vsWhere) {
+    & $vsWhere -products * -property installationPath 2>$null | ForEach-Object {
+        if ($_ -and (Test-Path $_)) { $vsRoots.Add($_) }
+    }
+}
+foreach ($pf in @($env:ProgramFiles, ${env:ProgramFiles(x86)})) {
+    if (-not $pf) { continue }
+    $vsBase = Join-Path $pf "Microsoft Visual Studio"
+    if (Test-Path $vsBase) {
+        Get-ChildItem $vsBase -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+            Get-ChildItem $_.FullName -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+                $vsRoots.Add($_.FullName)
+            }
+        }
+    }
+}
+$crtDirs = New-Object System.Collections.Generic.List[string]
+foreach ($root in ($vsRoots | Sort-Object -Unique)) {
+    $vcvarsForRoot = Join-Path $root "VC\Auxiliary\Build\vcvars64.bat"
+    if (Test-Path $vcvarsForRoot) {
+        $vcEnv = cmd /c "`"$vcvarsForRoot`" >nul && echo VCToolsRedistDir=%VCToolsRedistDir%&& echo VCToolsInstallDir=%VCToolsInstallDir%&& echo VCINSTALLDIR=%VCINSTALLDIR%" 2>$null
+        foreach ($line in $vcEnv) {
+            if ($line -match '^VCToolsRedistDir=(.+)$') {
+                $redistDir = $Matches[1].Trim()
+                if ($redistDir -and (Test-Path $redistDir)) { $crtDirs.Add($redistDir) }
+            } elseif ($line -match '^VCToolsInstallDir=(.+)$') {
+                $toolsDir = $Matches[1].Trim()
+                if ($toolsDir) { $crtDirs.Add((Join-Path $toolsDir "redist")) }
+            } elseif ($line -match '^VCINSTALLDIR=(.+)$') {
+                $vcDir = $Matches[1].Trim()
+                if ($vcDir) { $crtDirs.Add((Join-Path $vcDir "Redist\MSVC")) }
+            }
+        }
+    }
+    $crtDirs.Add((Join-Path $root "VC\Redist\MSVC"))
+    $toolsMsvc = Join-Path $root "VC\Tools\MSVC"
+    if (Test-Path $toolsMsvc) {
+        Get-ChildItem $toolsMsvc -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+            $crtDirs.Add((Join-Path $_.FullName "redist"))
+        }
+    }
+}
 $crtGlobs = @(
-    "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Redist\MSVC\*\x64\Microsoft.VC143.CRT\*.dll",
-    "C:\Program Files\Microsoft Visual Studio\2022\*\VC\Redist\MSVC\*\x64\Microsoft.VC143.CRT\*.dll"
+    "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\*.dll",
+    "C:\Program Files\Microsoft Visual Studio\2022\*\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\*.dll",
+    "C:\Program Files\Microsoft Visual Studio\2022\*\VC\Tools\MSVC\*\redist\x64\Microsoft.VC*.CRT\*.dll"
 )
-if ($env:VCToolsRedistDir) {
-    $crtGlobs += (Join-Path $env:VCToolsRedistDir "x64\Microsoft.VC143.CRT\*.dll")
+foreach ($dir in ($crtDirs | Sort-Object -Unique)) {
+    if (-not $dir -or -not (Test-Path $dir)) { continue }
+    $crtGlobs += (Join-Path $dir "x64\Microsoft.VC*.CRT\*.dll")
+    $crtGlobs += (Join-Path $dir "*\x64\Microsoft.VC*.CRT\*.dll")
+    $crtGlobs += (Join-Path $dir "x64\Microsoft.VC*.CRT\*.dll")
 }
 $crtDlls = @()
 foreach ($crtGlob in $crtGlobs) {
