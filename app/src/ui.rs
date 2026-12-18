@@ -3915,6 +3915,10 @@ impl Root {
                     self.handle_local_sync_fetched(&key, &body, cx);
                     return;
                 }
+                if key.starts_with("local-publish:") {
+                    self.handle_local_publish_result(&key, &body, cx);
+                    return;
+                }
                 let Some(key) = self.search_response_key(key) else {
                     return;
                 };

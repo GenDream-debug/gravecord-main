@@ -239,10 +239,38 @@ fn cache_dir() -> Option<PathBuf> {
     crate::storage::data_dir().map(|d| d.join("local_cosmetics_cache"))
 }
 
+/// Strips volatile Discord CDN signing query parameters (`ex`, `is`, `hm`) while keeping host, path, and
+/// other query params intact so refreshed attachment URLs hit the disk cache without colliding across attachments.
+pub(in crate::ui) fn canonical_cache_key(source: &str) -> String {
+    if let Ok(mut url) = Url::parse(source)
+        && matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some_and(|h| {
+            let h = h.to_ascii_lowercase();
+            h == "cdn.discordapp.com" || h == "media.discordapp.net"
+        })
+        && (url.path().starts_with("/attachments/")
+            || url.path().starts_with("/ephemeral-attachments/"))
+    {
+        let kept: Vec<(String, String)> = url
+            .query_pairs()
+            .filter(|(k, _)| !matches!(k.as_ref(), "ex" | "is" | "hm"))
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        if kept.is_empty() {
+            url.set_query(None);
+        } else {
+            url.query_pairs_mut().clear().extend_pairs(kept);
+        }
+        return url.into();
+    }
+    source.to_owned()
+}
+
 fn cache_key_file(source: &str) -> Option<PathBuf> {
     let dir = cache_dir()?;
+    let canonical = canonical_cache_key(source);
     let mut hasher = Sha256::new();
-    hasher.update(source.as_bytes());
+    hasher.update(canonical.as_bytes());
     let hex: String = hasher
         .finalize()
         .iter()
@@ -481,5 +509,18 @@ mod tests {
         apng.extend_from_slice(&3u32.to_be_bytes()); // num_frames = 3
         apng.extend_from_slice(&0u32.to_be_bytes());
         assert!(animated(&apng));
+    }
+
+    #[test]
+    fn canonical_cache_key_strips_discord_signing_params_only() {
+        let a1 = "https://cdn.discordapp.com/attachments/10/20/cat.gif?ex=111&is=222&hm=aaa";
+        let a2 = "https://cdn.discordapp.com/attachments/10/20/cat.gif?ex=999&is=888&hm=bbb";
+        let b1 = "https://cdn.discordapp.com/attachments/10/21/cat.gif?ex=111&is=222&hm=aaa";
+        assert_eq!(canonical_cache_key(a1), canonical_cache_key(a2));
+        assert_ne!(canonical_cache_key(a1), canonical_cache_key(b1));
+        assert_eq!(
+            canonical_cache_key(a1),
+            "https://cdn.discordapp.com/attachments/10/20/cat.gif"
+        );
     }
 }

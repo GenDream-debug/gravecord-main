@@ -620,12 +620,9 @@ impl Root {
                 );
                 continue;
             }
-            // Instant disk cache check (or owner/slot alias fallback for attachment banners).
-            if let Some(cached) = assets::disk_cache_read(&source).or_else(|| {
-                (Some(uid) != self.local.owner)
-                    .then(|| assets::disk_cache_read_alias(uid, slot))
-                    .flatten()
-            }) {
+            // Instant disk cache check (canonical_cache_key keeps refreshed Discord CDN URLs hitting cache
+            // while guaranteeing any new attachment ID fetches fresh bytes).
+            if let Some(cached) = assets::disk_cache_read(&source) {
                 let anim = assets::animated(&cached);
                 let final_bytes = if anim {
                     cached
@@ -718,7 +715,7 @@ impl Root {
                                 (entry.source_guild_id, entry.banner_source_channel_id)
                         {
                             // Refresh expired Discord attachment URL from sync channel.
-                            this.fetch_sync_channel_page(gid, cid, None, 0, true, cx);
+                            this.fetch_sync_channel_page(gid, cid, None, 0, false, cx);
                         }
                         if next_attempt <= 4 {
                             let retry_key = key.clone();
@@ -863,6 +860,35 @@ impl Root {
         Ok((code, stripped_local))
     }
 
+    pub(super) fn build_share_code_with_local_banner(
+        &self,
+        target: Id,
+    ) -> Result<(String, Option<Upload>, bool), String> {
+        let owner = self.local.owner.ok_or_else(|| "Not signed in.".to_owned())?;
+        if target == owner
+            && let Some(raw_banner) = self.local.data.banner.as_deref()
+            && let Some(upload) = prepare_local_banner_upload(raw_banner)?
+        {
+            let mut for_share = self.local.data.clone();
+            for_share.banner = None;
+            let (clean, other_stripped) = for_share.sanitized_for_share();
+            let item = ShareItem {
+                user_id: target,
+                label: Some(self.local_user_label(target)),
+                editable: allow_others_to_edit(),
+                updated_at: now_unix_secs(),
+                cosmetics: clean,
+                banner_from_attachment: true,
+            };
+            let code = encode_share(&[item]).map_err(str::to_owned)?;
+            return Ok((code, Some(upload), other_stripped));
+        }
+        let (code, stripped_local) = self
+            .build_share_code_for(target)
+            .map_err(str::to_owned)?;
+        Ok((code, None, stripped_local))
+    }
+
     pub(super) fn build_group_pack_code(&self) -> Result<(String, bool), &'static str> {
         let owner = self.local.owner.ok_or("Not signed in.")?;
         let mut stripped_any = false;
@@ -913,7 +939,17 @@ impl Root {
         let mut shared_changed = false;
         for item in payload.entries {
             if item.user_id == owner {
-                self.local.data = item.cosmetics;
+                let mut next = item.cosmetics;
+                if let Some(existing_banner) = self.local.data.banner.as_ref()
+                    && existing_banner
+                        .trim()
+                        .get(..5)
+                        .is_some_and(|p| p.eq_ignore_ascii_case("file:"))
+                    && (item.banner_from_attachment || next.banner.is_none())
+                {
+                    next.banner = Some(existing_banner.clone());
+                }
+                self.local.data = next;
                 self_changed = true;
                 count += 1;
             } else {
@@ -974,7 +1010,12 @@ impl Root {
         }
     }
 
-    pub(super) fn share_code_to_composer(&mut self, code: String, cx: &mut Context<Self>) {
+    pub(super) fn share_code_to_composer(
+        &mut self,
+        code: String,
+        attachment: Option<Upload>,
+        cx: &mut Context<Self>,
+    ) {
         if self.channel.is_some() {
             let existing = self.composer.read(cx).text().to_owned();
             let next = if existing.trim().is_empty() {
@@ -985,18 +1026,47 @@ impl Root {
                 format!("{existing}\n{code}")
             };
             self.composer.update(cx, |editor, _| editor.set_text(&next));
+            let attached = if let Some(upload) = attachment {
+                self.sync_channel_attachments();
+                if let Some(mut pending) = super::uploads::Pending::from_upload(upload) {
+                    pending.anonymise = Some(false);
+                    if !self
+                        .pending_files
+                        .iter()
+                        .any(|existing| existing.path == pending.path)
+                    {
+                        self.pending_files.push(pending);
+                    }
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
             self.close_settings(cx);
             self.show_success_toast(
-                "Share code placed in chat box — press Enter to send!".to_owned(),
+                if attached {
+                    "Share code + banner attached in chat box — press Enter to send!".to_owned()
+                } else {
+                    "Share code placed in chat box — press Enter to send!".to_owned()
+                },
                 cx,
             );
             cx.notify();
         } else {
             cx.write_to_clipboard(ClipboardItem::new_string(code));
-            self.show_success_toast(
-                "No open channel — share code copied to clipboard!".to_owned(),
-                cx,
-            );
+            if attachment.is_some() {
+                let msg = "No open channel — share code copied without local banner. Open a channel or click Publish to Sync Channel to attach your local banner.".to_owned();
+                self.local.status = msg.clone();
+                self.show_success_toast(msg, cx);
+                cx.notify();
+            } else {
+                self.show_success_toast(
+                    "No open channel — share code copied to clipboard!".to_owned(),
+                    cx,
+                );
+            }
         }
     }
 
@@ -1083,6 +1153,9 @@ impl Root {
                 );
                 changed = true;
             }
+        }
+        if sync_changed {
+            self.local.sync.save(owner);
         }
         if changed {
             self.local.shared.save(owner);
@@ -1181,8 +1254,8 @@ impl Root {
         if now_ms.saturating_sub(last) < cooldown_ms {
             return;
         }
-        let after = (!force).then_some(cfg.last_seen_message_id).flatten();
-        self.fetch_sync_channel_page(guild_id, cfg.channel_id, after, 0, !force, cx);
+        // Fetch without `after` so automatic sync also sees edited posts and refreshed attachment URLs.
+        self.fetch_sync_channel_page(guild_id, cfg.channel_id, None, 0, !force, cx);
     }
 
     fn fetch_sync_channel_page(
@@ -1320,6 +1393,9 @@ impl Root {
         if sync_changed {
             self.local.sync.save(owner);
         }
+        if sync_changed {
+            self.local.sync.save(owner);
+        }
         if changed {
             self.local.shared.save(owner);
             self.hydrate_all_local(cx);
@@ -1350,40 +1426,24 @@ impl Root {
         let Some(owner) = self.local.owner else {
             return;
         };
-        let (mut clean, stripped_local) = self.local.data.sanitized_for_share();
+        let (mut clean, _) = self.local.data.sanitized_for_share();
         let mut files: Vec<Upload> = Vec::new();
         let mut banner_from_attachment = false;
 
-        if stripped_local
-            && let Some(raw_banner) = self.local.data.banner.as_deref()
-            && raw_banner.starts_with("file://")
-            && let Ok(url) = reqwest::Url::parse(raw_banner)
-            && let Ok(path) = url.to_file_path()
-            && path.is_file()
-        {
-            match std::fs::metadata(&path) {
-                Ok(meta) if meta.len() <= 8 * 1024 * 1024 => {
-                    let filename = path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("banner.png")
-                        .to_owned();
-                    files.push(Upload {
-                        path,
-                        name: filename,
-                        description: Some("Gravecord shared banner".to_owned()),
-                        is_clip: false,
-                        clip: None,
-                    });
+        if let Some(raw_banner) = self.local.data.banner.as_deref() {
+            match prepare_local_banner_upload(raw_banner) {
+                Ok(Some(upload)) => {
+                    files.push(upload);
                     clean.banner = None;
                     banner_from_attachment = true;
                 }
-                Ok(_) => {
-                    self.local.status =
-                        "Local banner exceeds 8 MiB Discord upload limit; publishing without banner."
-                            .to_owned();
+                Ok(None) => {}
+                Err(err) => {
+                    self.local.status = err.clone();
+                    self.put_app_toast(err, false, cx);
+                    cx.notify();
+                    return;
                 }
-                Err(_) => {}
             }
         }
 
@@ -1415,40 +1475,65 @@ impl Root {
             .find(|c| c.channel_id == channel_id)
             .and_then(|c| c.my_last_post_id);
 
-        if update_existing && let Some(prev_id) = prev_post {
-            if files.is_empty() {
-                let _ = self.requests.send(Request::Edit {
-                    channel: channel_id,
-                    message: prev_id,
-                    content: code,
-                });
-                self.show_success_toast("Updated your previous decoration post!".to_owned(), cx);
-                cx.notify();
-                return;
-            } else {
-                let _ = self.requests.send(Request::Delete {
-                    channel: channel_id,
-                    message: prev_id,
-                });
-            }
-        }
-
         let had_attachment = !files.is_empty();
-        let _ = self.requests.send(Request::Send {
+        let _ = self.requests.send(Request::PublishLocalCosmetics {
+            key: format!("local-publish:{guild_id}:{channel_id}"),
             channel: channel_id,
             content: code,
             files,
-            reply: None,
-            context: None,
+            replace_message: update_existing.then_some(prev_post).flatten(),
         });
-        self.show_success_toast(
-            if had_attachment {
-                "Published decorations with banner attachment!".to_owned()
+        self.local.status = if had_attachment {
+            "Publishing decorations with banner attachment…".to_owned()
+        } else {
+            "Publishing decorations to sync channel…".to_owned()
+        };
+        cx.notify();
+    }
+
+    pub(super) fn handle_local_publish_result(
+        &mut self,
+        key: &str,
+        body: &Value,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(rest) = key.strip_prefix("local-publish:") else {
+            return;
+        };
+        let mut parts = rest.split(':');
+        let (Some(gid), Some(cid)) = (
+            parts.next().and_then(|s| s.parse::<Id>().ok()),
+            parts.next().and_then(|s| s.parse::<Id>().ok()),
+        ) else {
+            return;
+        };
+        if body["ok"] == true {
+            if let Some(owner) = self.local.owner
+                && let Some(msg_id) = body["message"]["id"]
+                    .as_str()
+                    .and_then(|s| s.parse::<Id>().ok())
+            {
+                self.local
+                    .sync
+                    .record_my_post(gid, cid, msg_id, now_unix_ms());
+                self.local.sync.save(owner);
+            }
+            self.local.status.clear();
+            let toast = if body["had_attachment"] == true {
+                "Published decorations with banner attachment!"
+            } else if body["edited"] == true {
+                "Updated your previous decoration post!"
             } else {
-                "Published decorations to sync channel!".to_owned()
-            },
-            cx,
-        );
+                "Published decorations to sync channel!"
+            };
+            self.show_success_toast(toast.to_owned(), cx);
+        } else {
+            let err = body["error"]
+                .as_str()
+                .unwrap_or("Failed to publish decorations.");
+            self.local.status = err.to_owned();
+            self.put_app_toast(err.to_owned(), false, cx);
+        }
         cx.notify();
     }
 
@@ -1561,8 +1646,20 @@ impl Root {
             .cloned()
             .collect();
         let mut changed = false;
+        let mut sync_changed = false;
         let guild_id = self.guild_of_channel(channel);
         for message in candidates {
+            if let Some(gid) = guild_id {
+                if self.local.sync.register(gid, channel, false) {
+                    sync_changed = true;
+                }
+                if message.author.id == owner {
+                    self.local
+                        .sync
+                        .record_my_post(gid, channel, message.id, now_unix_ms());
+                    sync_changed = true;
+                }
+            }
             let Some(payload) = parse_message_share(&message.content) else {
                 continue;
             };
@@ -1575,7 +1672,16 @@ impl Root {
                     item.cosmetics.banner = Some(url.clone());
                 }
                 let existing = self.local.shared.entries.get(&item.user_id);
-                if should_auto_import(owner, message.author.id, message.id, &item, existing) {
+                let same_msg_url_refresh = existing.is_some_and(|prev| {
+                    prev.source_message_id == Some(message.id)
+                        && item.cosmetics.banner.is_some()
+                        && prev.cosmetics.banner != item.cosmetics.banner
+                });
+                if should_auto_import(owner, message.author.id, message.id, &item, existing)
+                    || (item.user_id == message.author.id
+                        && item.user_id != owner
+                        && same_msg_url_refresh)
+                {
                     let label = item
                         .label
                         .or_else(|| Some(message.author.display_name().to_owned()));
@@ -1599,6 +1705,9 @@ impl Root {
                     changed = true;
                 }
             }
+        }
+        if sync_changed {
+            self.local.sync.save(owner);
         }
         if changed {
             self.local.shared.save(owner);
@@ -1661,7 +1770,19 @@ impl Root {
 
         let already_applied = payload.entries.iter().all(|item| {
             if item.user_id == owner {
-                self.local.data == item.cosmetics
+                let (mine_clean, _) = self.local.data.sanitized_for_share();
+                let (item_clean, _) = item.cosmetics.sanitized_for_share();
+                let has_local_file_banner = self
+                    .local
+                    .data
+                    .banner
+                    .as_deref()
+                    .is_some_and(|b| b.trim().get(..5).is_some_and(|p| p.eq_ignore_ascii_case("file:")));
+                let mut item_cmp = item_clean;
+                if has_local_file_banner && item.banner_from_attachment && att_banner.is_some() {
+                    item_cmp.banner = None;
+                }
+                mine_clean == item_cmp
             } else {
                 self.local
                     .shared
@@ -2078,4 +2199,145 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn prepare_local_banner_upload_validates_and_normalizes_extensions() {
+        use std::io::Write as _;
+
+        // HTTPS URLs do not produce an attachment upload.
+        assert!(
+            prepare_local_banner_upload("https://cdn.example.com/banner.gif")
+                .unwrap()
+                .is_none()
+        );
+
+        let dir = std::env::temp_dir().join(format!(
+            "gravecord-banner-upload-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+
+        // Animated GIF saved with `.image` extension should be normalized to `.gif`.
+        let gif_path = dir.join("deadbeef.image");
+        std::fs::write(&gif_path, animated_gif_bytes()).unwrap();
+        let gif_url = assets::file_url(&gif_path).unwrap();
+        let gif_up = prepare_local_banner_upload(&gif_url)
+            .unwrap()
+            .expect("GIF upload");
+        assert_eq!(gif_up.name, "deadbeef.gif");
+        assert_eq!(
+            gif_up.description.as_deref(),
+            Some("Gravecord shared banner")
+        );
+
+        // Static JPEG keeps `.jpg`.
+        let jpg_path = dir.join("cat.jpg");
+        std::fs::write(&jpg_path, static_jpeg_bytes()).unwrap();
+        let jpg_url = assets::file_url(&jpg_path).unwrap();
+        let jpg_up = prepare_local_banner_upload(&jpg_url)
+            .unwrap()
+            .expect("JPEG upload");
+        assert_eq!(jpg_up.name, "cat.jpg");
+
+        // Oversized (> 8 MiB) file returns a clear error.
+        let big_path = dir.join("too-big.gif");
+        {
+            let mut f = std::fs::File::create(&big_path).unwrap();
+            f.write_all(&vec![0u8; assets::LIMIT + 1]).unwrap();
+        }
+        let big_url = assets::file_url(&big_path).unwrap();
+        assert!(prepare_local_banner_upload(&big_url).is_err());
+
+        // Missing file returns an error.
+        let missing_url = assets::file_url(&dir.join("missing.gif")).unwrap();
+        assert!(prepare_local_banner_upload(&missing_url).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Validates and prepares a local `file://` banner for Discord attachment upload (<= 8 MiB).
+/// Normalizes `.image` / extensionless files to a real image extension derived from magic bytes.
+pub(super) fn prepare_local_banner_upload(raw_banner: &str) -> Result<Option<Upload>, String> {
+    use std::io::Read as _;
+    let trimmed = raw_banner.trim();
+    if !trimmed
+        .get(..5)
+        .is_some_and(|p| p.eq_ignore_ascii_case("file:"))
+    {
+        return Ok(None);
+    }
+    let url = reqwest::Url::parse(trimmed)
+        .map_err(|_| "Local banner file path is invalid.".to_owned())?;
+    let path = url
+        .to_file_path()
+        .map_err(|()| "Local banner file path is invalid.".to_owned())?;
+    if !path.is_file() {
+        return Err("Local banner file could not be found on disk.".to_owned());
+    }
+    let meta = std::fs::metadata(&path)
+        .map_err(|_| "Local banner file could not be read.".to_owned())?;
+    if meta.len() > assets::LIMIT as u64 {
+        return Err("Local banner exceeds the 8 MiB Discord upload limit.".to_owned());
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(&path)
+        .map_err(|_| "Local banner file could not be opened.".to_owned())?
+        .take(assets::LIMIT as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "Local banner file could not be read.".to_owned())?;
+    if bytes.len() > assets::LIMIT {
+        return Err("Local banner exceeds the 8 MiB Discord upload limit.".to_owned());
+    }
+    if !assets::validate(&bytes) {
+        return Err(
+            "Local banner is not a supported GIF, WebP, PNG, or JPEG image.".to_owned(),
+        );
+    }
+    let fmt = image::guess_format(&bytes).map_err(|_| {
+        "Local banner is not a supported GIF, WebP, PNG, or JPEG image.".to_owned()
+    })?;
+    let canonical_ext = match fmt {
+        image::ImageFormat::Gif => "gif",
+        image::ImageFormat::WebP => "webp",
+        image::ImageFormat::Png => "png",
+        image::ImageFormat::Jpeg => "jpg",
+        _ => {
+            return Err(
+                "Local banner is not a supported GIF, WebP, PNG, or JPEG image.".to_owned(),
+            );
+        }
+    };
+    let current_ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    let ext_matches = match fmt {
+        image::ImageFormat::Gif => current_ext.as_deref() == Some("gif"),
+        image::ImageFormat::WebP => current_ext.as_deref() == Some("webp"),
+        image::ImageFormat::Png => matches!(current_ext.as_deref(), Some("png" | "apng")),
+        image::ImageFormat::Jpeg => matches!(current_ext.as_deref(), Some("jpg" | "jpeg")),
+        _ => false,
+    };
+    let name = if ext_matches {
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("banner.{canonical_ext}"))
+    } else {
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("banner");
+        format!("{stem}.{canonical_ext}")
+    };
+    Ok(Some(Upload {
+        path,
+        name,
+        description: Some("Gravecord shared banner".to_owned()),
+        is_clip: false,
+        clip: None,
+    }))
 }

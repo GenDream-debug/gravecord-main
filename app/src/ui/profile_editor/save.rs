@@ -684,7 +684,14 @@ fn local_source(uri: &str) -> Option<String> {
     }
     let dir = crate::storage::data_dir()?.join("local-art");
     std::fs::create_dir_all(&dir).ok()?;
-    let path = dir.join(format!("{:x}.image", Sha256::digest(&bytes)));
+    let ext = match image::guess_format(&bytes) {
+        Ok(image::ImageFormat::Gif) => "gif",
+        Ok(image::ImageFormat::WebP) => "webp",
+        Ok(image::ImageFormat::Jpeg) => "jpg",
+        Ok(image::ImageFormat::Png) => "png",
+        _ => "png",
+    };
+    let path = dir.join(format!("{:x}.{ext}", Sha256::digest(&bytes)));
     std::fs::write(&path, bytes).ok()?;
     assets::file_url(&path)
 }

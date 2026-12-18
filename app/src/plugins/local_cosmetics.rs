@@ -616,7 +616,8 @@ pub(crate) fn resolve_message_banner_attachment(message: &Message) -> Option<Str
             || lower_name.ends_with(".jpg")
             || lower_name.ends_with(".jpeg")
             || lower_name.ends_with(".apng");
-        if ct_ok || ext_ok {
+        let desc_ok = att.description.as_deref() == Some("Gravecord shared banner");
+        if ct_ok || ext_ok || desc_ok {
             let url = if !att.url.is_empty() {
                 &att.url
             } else {
@@ -778,10 +779,13 @@ pub(crate) fn should_auto_import(
         return false;
     }
     if let Some(prev) = existing {
-        if let Some(prev_msg) = prev.source_message_id
-            && message_id <= prev_msg
-        {
-            return false;
+        if let Some(prev_msg) = prev.source_message_id {
+            if message_id < prev_msg {
+                return false;
+            }
+            if message_id == prev_msg {
+                return item.updated_at > prev.updated_at;
+            }
         }
         if item.updated_at < prev.updated_at {
             return false;
@@ -925,6 +929,17 @@ mod tests {
         };
         assert!(!should_auto_import(100, 200, 9, &item, Some(&existing)));
         assert!(!should_auto_import(100, 200, 10, &item, Some(&existing)));
+        let edited_same_msg = ShareItem {
+            updated_at: 501,
+            ..item.clone()
+        };
+        assert!(should_auto_import(
+            100,
+            200,
+            10,
+            &edited_same_msg,
+            Some(&existing)
+        ));
         assert!(should_auto_import(100, 200, 11, &item, Some(&existing)));
 
         let older = ShareItem {
@@ -1045,6 +1060,27 @@ mod tests {
         assert_eq!(
             resolve_message_banner_attachment(&msg).as_deref(),
             Some("https://cdn.discordapp.com/attachments/1/2/banner.gif")
+        );
+
+        let tagged_msg = Message::from_value(&serde_json::json!({
+            "id": "11",
+            "channel_id": "20",
+            "author": {"id": "30", "username": "alice"},
+            "content": "look",
+            "timestamp": "2026-01-01T00:00:00.000000+00:00",
+            "attachments": [{
+                "id": "2",
+                "filename": "abcdef.image",
+                "description": "Gravecord shared banner",
+                "size": 1200000,
+                "url": "https://cdn.discordapp.com/attachments/1/2/abcdef.image",
+                "proxy_url": ""
+            }]
+        }))
+        .unwrap();
+        assert_eq!(
+            resolve_message_banner_attachment(&tagged_msg).as_deref(),
+            Some("https://cdn.discordapp.com/attachments/1/2/abcdef.image")
         );
 
         let mut qol = PersonalQolStore::default();

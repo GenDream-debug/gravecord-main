@@ -367,6 +367,17 @@ pub enum Request {
         existing: Vec<Value>,
         paths: Vec<std::path::PathBuf>,
     },
+    /// Publishes a LocalCosmetics decoration share message (with optional banner attachment) to a sync channel,
+    /// using the resilient resumable upload flow, preserving `content` alongside `attachments`, deleting
+    /// `replace_message` only after the new post succeeds, and reporting `{ok, message, error, had_attachment, edited}`
+    /// back under `key`.
+    PublishLocalCosmetics {
+        key: String,
+        channel: u64,
+        content: String,
+        files: Vec<Upload>,
+        replace_message: Option<u64>,
+    },
     /// Not in the pinned client: fetches public image/asset bytes over `fetch_public` (`Update::Fetched` `{ok, b64}`).
     PluginFetchBytes {
         key: String,
@@ -1626,6 +1637,7 @@ impl Request {
             Request::PluginService { .. } => "PluginService",
             Request::PluginRawService { .. } => "PluginRawService",
             Request::PluginAddAttachments { .. } => "PluginAddAttachments",
+            Request::PublishLocalCosmetics { .. } => "PublishLocalCosmetics",
             Request::PluginFetchBytes { .. } => "PluginFetchBytes",
             Request::PluginFontLoad { .. } => "PluginFontLoad",
             Request::PluginRichPresenceHttp { .. } => "PluginRichPresenceHttp",
@@ -1775,6 +1787,7 @@ impl Request {
             | Request::PluginClipUpload { .. }
             | Request::QuestActivityComplete { .. }
             | Request::PluginAddAttachments { .. }
+            | Request::PublishLocalCosmetics { .. }
             | Request::PluginFileUpload { .. }
             | Request::PluginFileUploadCancel { .. }
             | Request::PluginXSOverlay { .. }
@@ -1915,6 +1928,12 @@ pub(crate) fn inert_refuses(request: &Request, updates: &mpsc::UnboundedSender<U
             let _ = updates.send(Update::Fetched {
                 key: key.clone(),
                 body,
+            });
+        }
+        Request::PublishLocalCosmetics { key, .. } => {
+            let _ = updates.send(Update::Fetched {
+                key: key.clone(),
+                body: json!({"ok": false, "error": "refused in inert mode", "refused": true}),
             });
         }
         _ => {}
@@ -4932,6 +4951,25 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                     let _ = updates.send(Update::Fetched { key, body });
                 });
             }
+            Request::PublishLocalCosmetics {
+                key,
+                channel,
+                content,
+                files,
+                replace_message,
+            } => {
+                tokio::spawn(async move {
+                    let body = publish_local_cosmetics(
+                        &client,
+                        channel,
+                        &content,
+                        &files,
+                        replace_message,
+                    )
+                    .await;
+                    let _ = updates.send(Update::Fetched { key, body });
+                });
+            }
             Request::PluginFetchBytes { key, url } => {
                 tokio::spawn(async move {
                     let body = match client.fetch_public(&url).await {
@@ -6914,6 +6952,122 @@ async fn add_attachments(
         Err(error) => {
             warn!("adding attachments failed: {error}");
             json!({"ok": false, "message": "Failed to update message attachments."})
+        }
+    }
+}
+
+fn format_publish_error(context: &str, error: dc_http::Error) -> String {
+    match error {
+        dc_http::Error::Status { status, body, .. } => {
+            let detail = body["message"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned);
+            match detail {
+                Some(msg) => format!("{context} (HTTP {status}): {msg}"),
+                None => format!("{context} (HTTP {status})."),
+            }
+        }
+        other => format!("{context}: {other}"),
+    }
+}
+
+async fn publish_local_cosmetics(
+    client: &Client,
+    channel: u64,
+    content: &str,
+    files: &[Upload],
+    replace_message: Option<u64>,
+) -> Value {
+    let route = format!("/channels/{channel}/messages");
+    if !files.is_empty() {
+        let cancel = Arc::new(tokio::sync::Notify::new());
+        let report: crate::upload_flow::Report = Arc::new(|_, _, _| {});
+        let attachments =
+            match crate::upload_flow::upload_files(client, channel, files, report, cancel).await {
+                Ok(entries) => entries,
+                Err(ended) => {
+                    let detail = match ended {
+                        crate::upload_flow::End::Failed(failure) => failure
+                            .message
+                            .or_else(|| failure.status.map(|s| format!("HTTP {s}")))
+                            .unwrap_or_else(|| "upload failed".to_owned()),
+                        crate::upload_flow::End::Cancelled => "cancelled".to_owned(),
+                    };
+                    warn!("local cosmetics banner upload failed: {detail}");
+                    return json!({
+                        "ok": false,
+                        "error": format!("Failed to upload banner attachment: {detail}"),
+                    });
+                }
+            };
+        let mut body = send_body(channel, content, None);
+        body["attachments"] = Value::Array(attachments);
+        match client.post(&route, &body).await {
+            Ok(created) => {
+                if let Some(old_id) = replace_message
+                    && created["id"].as_str() != Some(&old_id.to_string())
+                {
+                    let del_route = format!("/channels/{channel}/messages/{old_id}");
+                    let _ = client.request(reqwest::Method::DELETE, &del_route, None).await;
+                }
+                json!({
+                    "ok": true,
+                    "message": created,
+                    "had_attachment": true,
+                    "edited": false,
+                })
+            }
+            Err(error) => {
+                warn!("publishing local cosmetics message failed: {error}");
+                json!({
+                    "ok": false,
+                    "error": format_publish_error("Failed to publish decorations", error),
+                })
+            }
+        }
+    } else {
+        if let Some(old_id) = replace_message {
+            let edit_route = format!("/channels/{channel}/messages/{old_id}");
+            let edit_body = json!({"content": content, "attachments": []});
+            match client
+                .request(reqwest::Method::PATCH, &edit_route, Some(&edit_body))
+                .await
+            {
+                Ok(updated) => {
+                    return json!({
+                        "ok": true,
+                        "message": updated,
+                        "had_attachment": false,
+                        "edited": true,
+                    });
+                }
+                Err(dc_http::Error::Status { status, .. })
+                    if status == reqwest::StatusCode::NOT_FOUND => {}
+                Err(error) => {
+                    warn!("editing local cosmetics message failed: {error}");
+                    return json!({
+                        "ok": false,
+                        "error": format_publish_error("Failed to update decoration post", error),
+                    });
+                }
+            }
+        }
+        let body = send_body(channel, content, None);
+        match client.post(&route, &body).await {
+            Ok(created) => json!({
+                "ok": true,
+                "message": created,
+                "had_attachment": false,
+                "edited": false,
+            }),
+            Err(error) => {
+                warn!("publishing local cosmetics message failed: {error}");
+                json!({
+                    "ok": false,
+                    "error": format_publish_error("Failed to publish decorations", error),
+                })
+            }
         }
     }
 }
@@ -9324,5 +9478,86 @@ pub(crate) mod warm_page_replay_tests {
         assert!(received.try_recv().is_err());
         assert_eq!(count.load(Ordering::SeqCst), 2);
         assert!(warm_pages::makes_page_stale("MESSAGE_UPDATE"));
+    }
+}
+
+#[cfg(test)]
+mod publish_local_cosmetics_tests {
+    use super::{Upload, publish_local_cosmetics};
+    use crate::upload_flow::test_server::{Put, client, fixture, serve_with_messages};
+    use serde_json::{Value, json};
+
+    #[tokio::test]
+    async fn publishes_single_message_with_both_content_and_banner_attachment() {
+        let path = fixture("cat-banner.gif", b"GIF89a\x01\x00\x01\x00\x00\x00\x00;");
+        let (origin, seen, server) =
+            serve_with_messages(200, Put::Ok, (200, json!({"id": "555"}))).await;
+        let file = Upload {
+            path: path.clone(),
+            name: "black-cat-5.gif".to_owned(),
+            description: Some("Gravecord shared banner".to_owned()),
+            is_clip: false,
+            clip: None,
+        };
+        let code = "gravecord-decor:v1:eJzT0wEA";
+        let res = publish_local_cosmetics(&client(&origin), 77, code, &[file], None).await;
+        server.abort();
+        let _ = std::fs::remove_file(path);
+
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["had_attachment"], true);
+        assert_eq!(res["edited"], false);
+
+        let seen = seen.lock().unwrap().clone();
+        let created = seen
+            .iter()
+            .find(|r| r.method == "POST" && r.path == "/channels/77/messages")
+            .expect("POST /channels/77/messages");
+        let body: Value = serde_json::from_slice(&created.body).unwrap();
+        assert_eq!(body["content"], code);
+        assert_eq!(body["attachments"][0]["filename"], "black-cat-5.gif");
+        assert_eq!(
+            body["attachments"][0]["description"],
+            "Gravecord shared banner"
+        );
+        assert!(body["attachments"][0]["uploaded_filename"].is_string());
+    }
+
+    #[tokio::test]
+    async fn failed_publish_does_not_delete_previous_post() {
+        let path = fixture("cat-banner-fail.gif", b"GIF89a\x01\x00\x01\x00\x00\x00\x00;");
+        let (origin, seen, server) = serve_with_messages(
+            200,
+            Put::Ok,
+            (403, json!({"message": "Missing Permissions"})),
+        )
+        .await;
+        let file = Upload {
+            path: path.clone(),
+            name: "black-cat-5.gif".to_owned(),
+            description: Some("Gravecord shared banner".to_owned()),
+            is_clip: false,
+            clip: None,
+        };
+        let res = publish_local_cosmetics(
+            &client(&origin),
+            77,
+            "gravecord-decor:v1:eJzT0wEA",
+            &[file],
+            Some(999),
+        )
+        .await;
+        server.abort();
+        let _ = std::fs::remove_file(path);
+
+        assert_eq!(res["ok"], false);
+        assert!(
+            res["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("Missing Permissions")
+        );
+        let seen = seen.lock().unwrap().clone();
+        assert!(!seen.iter().any(|r| r.method == "DELETE"));
     }
 }

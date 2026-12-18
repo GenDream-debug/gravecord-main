@@ -263,6 +263,19 @@ impl Root {
         let Some(target) = self.local_active_target() else {
             return;
         };
+        if !group_pack && to_chat {
+            match self.build_share_code_with_local_banner(target) {
+                Ok((code, attachment, _)) => {
+                    self.share_code_to_composer(code, attachment, cx);
+                }
+                Err(err) => {
+                    self.local.status = err.clone();
+                    self.put_app_toast(err, false, cx);
+                    cx.notify();
+                }
+            }
+            return;
+        }
         let res = if group_pack {
             self.build_group_pack_code()
         } else {
@@ -271,11 +284,15 @@ impl Root {
         match res {
             Ok((code, stripped_local)) => {
                 if to_chat {
-                    self.share_code_to_composer(code, cx);
+                    self.share_code_to_composer(code, None, cx);
+                    if stripped_local {
+                        self.local.status = "Group pack shared without local file:// banners — use Publish to Sync Channel or Share Mine in Chat to attach your local banner.".to_owned();
+                        cx.notify();
+                    }
                 } else {
                     cx.write_to_clipboard(ClipboardItem::new_string(code));
                     self.local.status = if stripped_local {
-                        "Share code copied! (Local file:// images were omitted; use HTTPS URLs to share custom art.)".to_owned()
+                        "Share code copied! (Local file:// banner omitted in text — use Publish to Sync Channel or Share Mine in Chat to attach it.)".to_owned()
                     } else {
                         "Share code copied to clipboard!".to_owned()
                     };
@@ -688,18 +705,28 @@ impl Root {
                 ));
             }
 
-            let active_sync_target = self.guild.and_then(|gid| {
-                self.local
-                    .sync
-                    .channels_for_guild(gid)
-                    .first()
-                    .map(|c| (gid, c.channel_id))
-                    .or_else(|| {
-                        self.channel
-                            .filter(|&cid| self.guild_of_channel(cid) == Some(gid))
-                            .map(|cid| (gid, cid))
-                    })
-            });
+            let active_sync_target = self
+                .guild
+                .and_then(|gid| {
+                    self.local
+                        .sync
+                        .channels_for_guild(gid)
+                        .first()
+                        .map(|c| (gid, c.channel_id))
+                        .or_else(|| {
+                            self.channel
+                                .filter(|&cid| self.guild_of_channel(cid) == Some(gid))
+                                .map(|cid| (gid, cid))
+                        })
+                })
+                .or_else(|| {
+                    self.local
+                        .sync
+                        .all_channels()
+                        .into_iter()
+                        .next()
+                        .map(|(gid, cfg)| (gid, cfg.channel_id))
+                });
             let update_in_place = self.local.update_in_place;
             let mut sync_row = row();
             if let Some((gid, cid)) = active_sync_target {
