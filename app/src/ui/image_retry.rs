@@ -261,6 +261,30 @@ impl Retries {
         keys
     }
 
+    /// Number of keys starting with `prefix` currently resting after failure.
+    pub(super) fn resting_count_with_prefix(&self, prefix: &str) -> usize {
+        self.resting
+            .iter()
+            .filter(|k| k.starts_with(prefix))
+            .count()
+    }
+
+    /// Drops any resting/failed entries whose key starts with `prefix` so an explicit user retry
+    /// re-requests them immediately. Returns the cleared keys.
+    pub(super) fn forget_resting_with_prefix(&mut self, prefix: &str) -> Vec<String> {
+        let keys: Vec<String> = self
+            .resting
+            .iter()
+            .filter(|k| k.starts_with(prefix))
+            .cloned()
+            .collect();
+        for key in &keys {
+            self.resting.remove(key);
+            self.entries.remove(key);
+        }
+        keys
+    }
+
     /// Whether `key` has an active in-flight, waiting, or resting retry record.
     pub(super) fn is_tracked(&self, key: &str) -> bool {
         self.entries.contains_key(key)
@@ -1963,5 +1987,22 @@ d=\"M36 18c0 9.941-8.059 18-18 18S0 27.941 0 18 8.059 0 18 0s18 8.059 18 18\"/><
         assert_eq!(dropped, vec!["attachment:2".to_owned()]);
         assert!(images.contains_key("attachment:1"));
         assert!(images.contains_key("attachment:3"));
+    }
+
+    #[test]
+    fn forget_resting_with_prefix_clears_only_matching_resting_entries() {
+        let mut retries = Retries::default();
+        retries.sent("local-preview:fail", "https://cdn/1.png");
+        retries.failed("local-preview:fail", Failure::Permanent, 100, 0.0);
+        retries.sent("local-preview:inflight", "https://cdn/2.png");
+        retries.sent("avatar:fail", "https://cdn/3.png");
+        retries.failed("avatar:fail", Failure::Permanent, 100, 0.0);
+
+        assert_eq!(retries.resting_count_with_prefix("local-preview:"), 1);
+        let cleared = retries.forget_resting_with_prefix("local-preview:");
+        assert_eq!(cleared, vec!["local-preview:fail".to_owned()]);
+        assert_eq!(retries.resting_count_with_prefix("local-preview:"), 0);
+        assert!(retries.is_tracked("local-preview:inflight"));
+        assert!(retries.is_resting("avatar:fail"));
     }
 }

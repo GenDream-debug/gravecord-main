@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.6 - 2026-12-19
+
+### Highlights
+- **Local cosmetics auto-sync**: new **Auto-sync my changes** toggle (enabled by default) that debounces local cosmetic edits and publishes them to every configured sync channel. Existing decoration posts are updated in place (with fallback to a new post if the old one is gone), successful payloads are deduplicated, and per-channel sync errors now show inline with a Retry action. Syncing also shares local avatars alongside banners, using a dedicated attachment tag so imports restore the correct image.
+- **Studio artwork resilience**: effect tiles now try a lightweight static preview chain (`thumbnailPreviewSrc` -> `reducedMotionSrc` -> `staticFrameSrc` -> first layer) and static Studio previews are downscaled off-thread to 512 px, while full multi-layer animation remains on the live preview. Catalog, image and GIF decode failures are tracked per item, retried automatically where safe, and surfaced with a short reason (HTTP status, timeout, truncated body) plus a **Retry missing artwork** button. Hover previews no longer go stale or inherit another effect's layers.
+- **Online soundboard search**: provider search pages are scoped to the results section so unrelated discovery feeds and sidebars are excluded, results are ranked by relevance and deduplicated, stale responses during search debounce are ignored, and submitting a query clears the selected category pill. Tuna searches no longer force the trending sort.
+- **Release pipeline**: repaired the vendored GPUI patch context lines so `git apply` accepts it in CI; the 0.6.6 release is built by the fixed workflow.
+
 ## 0.6.5 - 2026-12-19
 
 ### Highlights

@@ -621,7 +621,7 @@ pub(in crate::ui) fn render_online_tab<V: 'static>(
         .pb(px(8.))
         .flex_none()
         .children(ONLINE_CATEGORIES.iter().map(|&cat| {
-            let active = selected_category.eq_ignore_ascii_case(cat);
+            let active = query.trim().is_empty() && selected_category.eq_ignore_ascii_case(cat);
             let on_cat = on_action.clone();
             div()
                 .id(SharedString::from(format!("psb-onl-cat-{cat}")))

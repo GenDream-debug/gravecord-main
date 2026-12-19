@@ -549,13 +549,27 @@ pub(crate) struct CosmeticPreset {
     pub updated_at: u64,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct PersonalQolStore {
     pub presets: Vec<CosmeticPreset>,
     pub favorites: BTreeSet<String>,
     pub recents: Vec<String>,
     pub auto_publish_presets: bool,
+    #[serde(default = "default_true")]
+    pub auto_sync: bool,
+}
+
+impl Default for PersonalQolStore {
+    fn default() -> Self {
+        Self {
+            presets: Vec::new(),
+            favorites: BTreeSet::new(),
+            recents: Vec::new(),
+            auto_publish_presets: false,
+            auto_sync: true,
+        }
+    }
 }
 
 impl PersonalQolStore {
@@ -574,6 +588,7 @@ impl PersonalQolStore {
         if self.presets.is_empty()
             && self.favorites.is_empty()
             && self.recents.is_empty()
+            && self.auto_sync
             && !self.auto_publish_presets
         {
             crate::storage::remove(&Self::key(owner));
@@ -753,8 +768,15 @@ pub(crate) struct ShareItem {
 
 /// Extracts the first image/GIF/WebP/APNG attachment URL from a Discord message carrying a decoration share.
 pub(crate) fn resolve_message_banner_attachment(message: &Message) -> Option<String> {
+    resolve_art_attachment(message, false)
+}
+
+pub(crate) fn resolve_art_attachment(message: &Message, avatar: bool) -> Option<String> {
     const MAX_BANNER_ATT_BYTES: u64 = 12 * 1024 * 1024;
     for att in &message.attachments {
+        if (att.description.as_deref() == Some("Gravecord shared avatar")) != avatar {
+            continue;
+        }
         if att.size > MAX_BANNER_ATT_BYTES {
             continue;
         }

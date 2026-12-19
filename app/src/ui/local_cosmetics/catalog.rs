@@ -14,6 +14,38 @@ pub(in crate::ui) struct Card {
     pub palette: Option<String>,
 }
 
+pub(in crate::ui) fn is_allowed_cdn_url(url: &str) -> bool {
+    url.starts_with("https://cdn.discordapp.com/")
+        || url.starts_with("https://media.discordapp.net/")
+}
+
+/// Ordered, deduplicated preview URL fallback chain for an effect grid tile:
+/// lightweight static thumbnails first (`card.picture` / `thumbnail_preview_src`
+/// -> `reduced_motion_src` -> `static_frame_src`), falling back to `layers[0].src`.
+pub(in crate::ui) fn effect_preview_urls(
+    card: &Card,
+    effect: Option<&ProfileEffect>,
+) -> Vec<String> {
+    let mut urls: Vec<String> = Vec::new();
+    let mut push = |url: &str| {
+        if !url.is_empty() && is_allowed_cdn_url(url) && !urls.iter().any(|u| u == url) {
+            urls.push(url.to_owned());
+        }
+    };
+    push(&card.picture);
+    if let Some(fx) = effect {
+        push(&fx.thumbnail_preview_src);
+        push(&fx.reduced_motion_src);
+        if let Some(still) = fx.static_frame_src.as_deref() {
+            push(still);
+        }
+        if let Some(layer) = fx.layers.first() {
+            push(&layer.src);
+        }
+    }
+    urls
+}
+
 #[derive(Default)]
 pub(in crate::ui) struct Catalog {
     pub cards: Vec<Card>,
@@ -226,6 +258,7 @@ impl Catalog {
             "bundled_products",
             "variants",
             "profile_effects",
+            "profile_effect_configs",
             "user_profile_effects",
             "userProfileEffects",
             "profileEffects",
@@ -289,5 +322,37 @@ mod tests {
         assert!(cat.cards[0].picture.ends_with("/1/main/static"));
         assert_eq!(cat.cards[2].picture, "thumb");
         assert_eq!(cat.frames.len(), 2);
+    }
+
+    #[test]
+    fn profile_effect_configs_and_preview_fallback_chain() {
+        let mut cat = Catalog::default();
+        let data = json!({
+            "profile_effect_configs": [{
+                "type": 1,
+                "sku_id": "42",
+                "title": "Test Effect",
+                "thumbnailPreviewSrc": "https://cdn.discordapp.com/media/v1/collectibles-shop/thumb",
+                "reducedMotionSrc": "https://cdn.discordapp.com/media/v1/collectibles-shop/reduced",
+                "staticFrameSrc": "https://cdn.discordapp.com/media/v1/collectibles-shop/static",
+                "effects": [
+                    {"src": "https://cdn.discordapp.com/media/v1/collectibles-shop/layer0"},
+                    {"src": "https://cdn.discordapp.com/media/v1/collectibles-shop/layer1"}
+                ]
+            }]
+        });
+        cat.ingest(&data);
+        let card = cat.get(Kind::Effect, 42).expect("effect card ingested");
+        let fx = cat.effects.get(&42).expect("effect config ingested");
+        let urls = effect_preview_urls(card, Some(fx));
+        assert_eq!(
+            urls,
+            vec![
+                "https://cdn.discordapp.com/media/v1/collectibles-shop/thumb",
+                "https://cdn.discordapp.com/media/v1/collectibles-shop/reduced",
+                "https://cdn.discordapp.com/media/v1/collectibles-shop/static",
+                "https://cdn.discordapp.com/media/v1/collectibles-shop/layer0",
+            ]
+        );
     }
 }

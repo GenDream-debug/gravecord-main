@@ -440,7 +440,9 @@ fn tuna_url(query: &str, category: &str, page: u32) -> String {
     };
     let mut url =
         format!("https://tuna-api.voicemod.net/v1/sounds/search?size=24&page={p}&sort=trending");
-    if q.is_empty() && category.eq_ignore_ascii_case("new") {
+    if !q.is_empty() {
+        url = url.replace("&sort=trending", "");
+    } else if category.eq_ignore_ascii_case("new") {
         url = url.replace("sort=trending", "sort=newest");
     }
     if let Some(term) = search_term {
@@ -1200,6 +1202,99 @@ pub(crate) fn normalize_title_for_dedup(title: &str) -> String {
     tokens.join(" ")
 }
 
+// HTML search pages can append unrelated discovery feeds after the results.
+fn result_section<'a>(html: &'a str, query: &str, kind: OnlineProviderKind) -> &'a str {
+    if query.is_empty() {
+        return html;
+    }
+    use OnlineProviderKind::*;
+    let (marker, stops): (&str, &[&str]) = match kind {
+        MyInstants | MyInstantsItaly => (
+            "instants result-page",
+            &["<aside", "<footer", "<h2", "</main>"],
+        ),
+        Guys => (
+            "id=\"sounds-tab-pane\"",
+            &[
+                "<h3 class=\"sound-section-title",
+                "id=\"profiles-tab-pane\"",
+                "<footer",
+            ],
+        ),
+        Guy => (
+            "SEARCH RESULT FOR:",
+            &["<h2", "</main>", "<aside", "<footer"],
+        ),
+        SoundButtons => ("initialSounds", &["initialMeta", "</script>"]),
+        _ => return "",
+    };
+    let Some((_, section)) = html.split_once(marker) else {
+        return "";
+    };
+    let end = stops
+        .iter()
+        .filter_map(|s| section.find(s))
+        .min()
+        .unwrap_or(section.len());
+    &section[..end]
+}
+
+fn relevance(title: &str, q: &str) -> u8 {
+    if title == q {
+        0
+    } else if title.starts_with(q) {
+        1
+    } else if q
+        .split_whitespace()
+        .all(|word| title.split_whitespace().any(|t| t == word))
+    {
+        2
+    } else if title.contains(q) {
+        3
+    } else {
+        4
+    }
+}
+
+pub(crate) fn rank_search(items: &mut Vec<OnlineSoundItem>, query: &str) {
+    if query.trim().is_empty() {
+        return;
+    }
+    let q = normalize_title_for_dedup(query);
+    let q = if q.is_empty() {
+        query.trim().to_lowercase()
+    } else {
+        q
+    };
+    items.retain(|i| {
+        i.provider == OnlineProviderKind::VoicemodTuna
+            || relevance(&normalize_title_for_dedup(&i.title), &q) < 4
+    });
+    items.sort_by_cached_key(|i| relevance(&normalize_title_for_dedup(&i.title), &q));
+    let mut urls = HashSet::new();
+    items.retain(|i| urls.insert(i.audio_url.clone()));
+}
+
+#[test]
+fn soundboard_search_excludes_browse_and_sidebar() {
+    use OnlineProviderKind::*;
+    assert!(!candidate_providers("dune", "Trending", 1).contains(&OnlineSoundboard));
+    assert_eq!(
+        result_section(
+            "SEARCH RESULT FOR:dune<h2>Categories</h2>noise",
+            "dune",
+            Guy
+        ),
+        "dune"
+    );
+    let fallback = r#"id="sounds-tab-pane">No sounds found<h3 class="sound-section-title">Popular</h3><img class="sound-btn" alt="iPhone Notification sound button" filename="iphone.mp3">"#;
+    assert_eq!(parse_buttons(fallback, Guys, "Trending").len(), 1);
+    assert!(parse_buttons(result_section(fallback, "dune", Guys), Guys, "Trending").is_empty());
+    assert_eq!(relevance("iphone notification", "dune"), 4);
+    assert!(relevance("dune", "dune") < relevance("dune intro", "dune"));
+    assert!(relevance("dune intro", "dune") < relevance("the dune", "dune"));
+}
+
 /// Returns preferred provider interleaving order for the active query/category.
 fn provider_priority_order(query: &str, category: &str) -> &'static [OnlineProviderKind] {
     use OnlineProviderKind::*;
@@ -1387,6 +1482,7 @@ async fn fetch_one_provider(
                     format!("https://soundboardguys.com/{path}")
                 };
                 let html = fetch_html_provider(&client, url, kind).await?;
+                let html = result_section(&html, &query, kind);
                 Ok(ProviderFetchOutput {
                     kind,
                     items: parse_buttons(&html, kind, &category),
@@ -1396,6 +1492,7 @@ async fn fetch_one_provider(
             OnlineProviderKind::MyInstants => {
                 let url = myinstants_url(&query, &category, p);
                 let html = fetch_html_provider(&client, url, kind).await?;
+                let html = result_section(&html, &query, kind);
                 let items = parse_myinstants_items(&html, &category);
                 let next_marker = format!("page={}", p.saturating_add(1));
                 let has_more = items.len() >= MYINSTANTS_PAGE_SIZE || html.contains(&next_marker);
@@ -1412,6 +1509,7 @@ async fn fetch_one_provider(
                     myinstants_it_url(&query, p)
                 };
                 let html = fetch_html_provider(&client, url, kind).await?;
+                let html = result_section(&html, &query, kind);
                 let items = parse_myinstants_items_with_provider(
                     &html,
                     if query.trim().is_empty() && !category.eq_ignore_ascii_case("new") {
@@ -1465,7 +1563,8 @@ async fn fetch_one_provider(
                     });
                 };
                 let html = fetch_html_provider(&client, url, kind).await?;
-                let items = parse_soundbuttons_items(&html, &category);
+                let items =
+                    parse_soundbuttons_items(result_section(&html, &query, kind), &category);
                 Ok(ProviderFetchOutput {
                     kind,
                     items,
@@ -1563,7 +1662,8 @@ pub fn fetch_online_sounds(
 
         while let Some(outcome) = pending.next().await {
             match outcome {
-                Ok(output) => {
+                Ok(mut output) => {
+                    rank_search(&mut output.items, &trimmed_query);
                     any_succeeded = true;
                     if output.has_more {
                         has_more = true;
@@ -1571,7 +1671,9 @@ pub fn fetch_online_sounds(
                     if !output.items.is_empty() {
                         buckets.insert(output.kind, output.items);
                         if !pending.is_empty() && p == 1 {
-                            publish(interleave_and_dedup(buckets.clone(), order));
+                            let mut partial = interleave_and_dedup(buckets.clone(), order);
+                            rank_search(&mut partial, &trimmed_query);
+                            publish(partial);
                         }
                     }
                 }
@@ -1581,7 +1683,8 @@ pub fn fetch_online_sounds(
             }
         }
 
-        let items = interleave_and_dedup(buckets, order);
+        let mut items = interleave_and_dedup(buckets, order);
+        rank_search(&mut items, &trimmed_query);
 
         if items.is_empty() && !any_succeeded {
             return Err(
@@ -1642,13 +1745,27 @@ mod tests {
     #[test]
     #[ignore = "live provider integration"]
     fn live_provider_probe() {
-        for category in ["New", "Trending", "bruh"] {
-            let (query, cat) = if category == "bruh" {
-                ("bruh", "Trending")
+        for category in ["New", "Trending", "bruh", "dune"] {
+            let (query, cat) = if matches!(category, "bruh" | "dune") {
+                (category, "Trending")
             } else {
                 ("", category)
             };
             let result = fetch_online_sounds(query, cat, 1, |_| {}).unwrap();
+            if query == "dune" {
+                println!(
+                    "dune titles: {:?}",
+                    result.items.iter().map(|i| &i.title).collect::<Vec<_>>()
+                );
+                assert!(
+                    result
+                        .items
+                        .iter()
+                        .all(|i| i.provider == OnlineProviderKind::VoicemodTuna
+                            || i.title.to_lowercase().contains(query))
+                );
+                continue;
+            }
             for kind in candidate_providers(query, cat, 1) {
                 let items = result
                     .items

@@ -110,6 +110,105 @@ pub(super) enum MediaHydration {
     },
 }
 
+fn apply_avatar_attachment(item: &mut ShareItem, message: &Message, single: bool) {
+    if single && item.cosmetics.custom_avatar.is_none() {
+        item.cosmetics.custom_avatar =
+            crate::plugins::local_cosmetics::resolve_art_attachment(message, true);
+    }
+}
+
+#[derive(Default)]
+pub(super) struct PublishState {
+    generation: u64,
+    queue: std::collections::BTreeMap<(Id, Id), bool>,
+    active: Option<(String, Id, Id, u64)>,
+    last: HashMap<Id, u64>,
+    pub status: String,
+    pub errors: std::collections::BTreeMap<(Id, Id), String>,
+}
+impl PublishState {
+    fn changed(&mut self) -> u64 {
+        self.queue.retain(|_, force| *force);
+        self.generation = self.generation.wrapping_add(1);
+        self.generation
+    }
+    fn due(&self, generation: u64, sharing: bool, enabled: bool) -> bool {
+        sharing && enabled && generation == self.generation
+    }
+    fn matches(&self, key: &str) -> bool {
+        self.active.as_ref().is_some_and(|a| a.0 == key)
+    }
+    fn duplicate(&self, cid: Id, hash: u64) -> bool {
+        self.last.get(&cid) == Some(&hash)
+    }
+}
+
+#[test]
+fn local_cosmetics_debounce_gate_and_success_dedup() {
+    let mut state = PublishState::default();
+    let first = state.changed();
+    let latest = state.changed();
+    assert!(!state.due(first, true, true));
+    assert!(!state.due(latest, false, true));
+    assert!(!state.due(latest, true, false));
+    assert!(state.due(latest, true, true));
+    state.last.insert(1, 2);
+    assert!(state.duplicate(1, 2));
+    assert!(!state.duplicate(1, 3));
+    assert!(!state.duplicate(2, 2));
+    assert!(
+        serde_json::from_str::<PersonalQolStore>("{}")
+            .unwrap()
+            .auto_sync
+    );
+}
+
+fn prepare_sync(
+    data: UserCosmetics,
+    owner: Id,
+    label: String,
+    editable: bool,
+) -> Result<(String, Vec<Upload>, u64), String> {
+    use std::hash::{Hash, Hasher};
+    let (clean, _) = data.sanitized_for_share();
+    let mut files = Vec::new();
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    let mut banner_from_attachment = false;
+    for (avatar, source) in [(false, data.banner), (true, data.custom_avatar)] {
+        if let Some(raw) = source
+            && let Some(mut file) = prepare_local_banner_upload(&raw).map_err(|e| {
+                if avatar {
+                    e.replace("banner", "avatar")
+                } else {
+                    e
+                }
+            })?
+        {
+            if avatar {
+                file.description = Some("Gravecord shared avatar".into())
+            } else {
+                banner_from_attachment = true
+            }
+            avatar.hash(&mut hash);
+            std::fs::read(&file.path)
+                .map_err(|e| e.to_string())?
+                .hash(&mut hash);
+            files.push(file);
+        }
+    }
+    let mut item = ShareItem {
+        user_id: owner,
+        label: Some(label),
+        editable,
+        updated_at: 0,
+        cosmetics: clean,
+        banner_from_attachment,
+    };
+    encode_share(std::slice::from_ref(&item))?.hash(&mut hash);
+    item.updated_at = now_unix_secs();
+    Ok((encode_share(&[item])?, files, hash.finish()))
+}
+
 #[derive(Default)]
 pub(super) struct State {
     pub owner: Option<Id>,
@@ -142,7 +241,7 @@ pub(super) struct State {
     pub hover_preview: Option<(Kind, Id)>,
     pub filter_favorites: bool,
     pub show_synced_drawer: bool,
-    pub update_in_place: bool,
+    pub publishing: PublishState,
     pub section: StudioSection,
     pub catalog_filter: CatalogFilter,
     pub banner_popover_open: bool,
@@ -160,6 +259,9 @@ pub(super) struct State {
     pub studio_page_scroll: gpui::ScrollHandle,
     plates: HashMap<Id, Nameplate>,
     requested: HashSet<String>,
+    routes: HashMap<String, String>,
+    pub catalog_failures: HashMap<String, u8>,
+    pub preview_epoch: u64,
     next_collection: u32,
     collections_done: bool,
 }
@@ -362,7 +464,7 @@ impl Root {
                 self.local.shared = SharedCosmeticsStore::load(id);
                 self.local.sync = SyncRegistry::load(id);
                 self.local.qol = PersonalQolStore::load(id);
-                self.local.update_in_place = true;
+
                 self.hydrate_all_local(cx);
                 if sharing && auto_import_from_chat() {
                     self.local.last_scanned_channel = self.channel;
@@ -374,6 +476,7 @@ impl Root {
         } else if sharing != self.local.sharing_on {
             self.local.sharing_on = sharing;
             if !sharing {
+                self.local.publishing = PublishState::default();
                 self.local.target = owner;
                 self.local.last_scanned_channel = None;
             }
@@ -418,6 +521,7 @@ impl Root {
                 self.hydrate_equipment();
                 self.observe_cosmetics();
             } else {
+                self.set_studio_hover(None, cx);
                 self.local.pins.clear();
                 self.local.fields.clear();
                 self.local.events.clear();
@@ -491,11 +595,69 @@ impl Root {
     fn fetch_local(&mut self, key: &str, route: &str) {
         let Some(id) = self.local.owner else { return };
         if self.local.requested.insert(key.to_owned()) {
+            self.local.routes.insert(key.to_owned(), route.to_owned());
             let _ = self.requests.send(Request::Fetch {
                 key: format!("local-catalog:{id}:{key}"),
                 route: route.to_owned(),
             });
         }
+    }
+
+    pub(super) fn set_studio_hover(&mut self, next: Option<(Kind, Id)>, cx: &mut Context<Self>) {
+        if self.local.hover_preview == next {
+            return;
+        }
+        let old = self.local.hover_preview;
+        self.local.hover_preview = next;
+        if matches!(old, Some((Kind::Effect, _))) || matches!(next, Some((Kind::Effect, _))) {
+            self.local.preview_epoch = self.local.preview_epoch.wrapping_add(1);
+            self.hydrate_equipment();
+            if let Some((Kind::Effect, id)) = next
+                && self
+                    .profile_effects
+                    .borrow()
+                    .store
+                    .get(id)
+                    .is_none_or(|e| e.layers.is_empty())
+            {
+                self.fetch_local(
+                    &format!("hover-{id}"),
+                    &dc_state::profile_effects::product_route(id),
+                );
+            }
+        }
+        super::regions::invalidate_all(cx);
+        cx.notify();
+    }
+
+    fn retry_catalog_key(&mut self, key: &str) {
+        if let Some(route) = self.local.routes.get(key).cloned() {
+            self.local.requested.remove(key);
+            self.fetch_local(key, &route);
+        }
+    }
+
+    pub(super) fn retry_studio_art(&mut self, cx: &mut Context<Self>) {
+        for key in std::mem::take(&mut self.local.catalog_failures).into_keys() {
+            self.retry_catalog_key(&key);
+        }
+        for key in self
+            .images
+            .retries
+            .forget_resting_with_prefix("local-preview:")
+        {
+            self.requested.remove(&key);
+        }
+        {
+            let mut tiles = self.gif_tiles.borrow_mut();
+            tiles.clear_failed_with_prefix("local-tile:");
+            tiles.clear_failed_with_prefix("pe-stream:studio-hover:");
+        }
+        crate::net::clear_studio_image_errors();
+        self.local.preview_epoch = self.local.preview_epoch.wrapping_add(1);
+        self.profile_effects.borrow_mut().retry_pinned();
+        super::regions::invalidate_all(cx);
+        cx.notify();
     }
 
     pub(super) fn local_catalog_fetched(
@@ -519,13 +681,54 @@ impl Root {
             self.fetch_local("bare", "/collectibles-categories");
             return;
         }
-        if body["fetch_failed"] == true {
-            self.local.status = "Some artwork could not be loaded. Reopen to retry.".to_owned();
-            self.local.requested.remove(key);
-            if key == "bare" {
-                self.local.requested.remove("categories");
+        let mut missing = false;
+        if let Some(id) = key
+            .strip_prefix("hover-")
+            .and_then(|s| s.parse::<Id>().ok())
+        {
+            if let Some(effect) = dc_state::profile_effects::ProfileEffect::from_product(body)
+                .filter(|e| !e.layers.is_empty())
+            {
+                self.local.catalog.effects.insert(id, effect.clone());
+                self.profile_effects
+                    .borrow_mut()
+                    .store
+                    .insert_for(id, effect);
+            } else {
+                missing = self
+                    .profile_effects
+                    .borrow()
+                    .store
+                    .get(id)
+                    .is_none_or(|e| e.layers.is_empty());
+            }
+        }
+        if missing || (body["fetch_failed"] == true && !key.starts_with("hover-")) {
+            let count = self
+                .local
+                .catalog_failures
+                .entry(key.to_owned())
+                .or_default();
+            *count = count.saturating_add(1);
+            if *count <= 2 {
+                let delay = 600u64 * u64::from(*count);
+                let key = key.to_owned();
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(delay))
+                        .await;
+                    let _ = this.update(cx, |this, _| {
+                        if this.local.owner == Some(owner)
+                            && this.local.catalog_failures.contains_key(&key)
+                        {
+                            this.retry_catalog_key(&key);
+                        }
+                    });
+                })
+                .detach();
             }
         } else {
+            self.local.catalog_failures.remove(key);
             self.local.catalog.ingest(body);
             if key.starts_with("collections-") {
                 if let Some(next) = catalog::next_page(self.local.next_collection, body) {
@@ -545,6 +748,9 @@ impl Root {
         let Some(id) = self.local.owner.filter(|id| self.local_self(*id).is_some()) else {
             return;
         };
+        if data != self.local.data {
+            self.schedule_auto_sync(cx);
+        }
         data.save(id);
         self.local.data = data;
         self.local.status.clear();
@@ -567,14 +773,7 @@ impl Root {
         let Some(prev) = self.local.undo_stack.pop() else {
             return;
         };
-        let Some(id) = self.local.owner.filter(|id| self.local_self(*id).is_some()) else {
-            return;
-        };
-        prev.save(id);
-        self.local.data = prev;
-        self.local.status.clear();
-        self.hydrate_all_local(cx);
-        super::regions::invalidate_all(cx);
+        self.save_local(prev, cx);
         self.show_success_toast("Undid last change.".to_owned(), cx);
         cx.notify();
     }
@@ -869,7 +1068,13 @@ impl Root {
         for (_, c) in &pairs {
             if let Some(id) = c.profile_effect_sku {
                 pinned_effects.push(id);
-                if let Some(fx) = self.local.catalog.effects.get(&id) {
+                if let Some(fx) = self
+                    .local
+                    .catalog
+                    .effects
+                    .get(&id)
+                    .filter(|fx| !fx.layers.is_empty())
+                {
                     self.profile_effects
                         .borrow_mut()
                         .store
@@ -887,6 +1092,21 @@ impl Root {
             }
         }
 
+        if let Some((Kind::Effect, id)) = self.local.hover_preview {
+            pinned_effects.push(id);
+            if let Some(fx) = self
+                .local
+                .catalog
+                .effects
+                .get(&id)
+                .filter(|fx| !fx.layers.is_empty())
+            {
+                self.profile_effects
+                    .borrow_mut()
+                    .store
+                    .insert_for(id, fx.clone());
+            }
+        }
         self.profile_effects.borrow_mut().pin_locals(pinned_effects);
         for f in &frame_layers_to_request {
             self.request_local_frame_layers(f);
@@ -1352,6 +1572,7 @@ impl Root {
         }
         if self_changed {
             self.local.data.save(owner);
+            self.schedule_auto_sync(cx);
         }
         if shared_changed {
             self.local.shared.save(owner);
@@ -1484,6 +1705,7 @@ impl Root {
         let single_entry = payload.entries.len() == 1;
         let mut changed = false;
         for mut item in payload.entries {
+            apply_avatar_attachment(&mut item, message, single_entry);
             let has_att_banner = item.banner_from_attachment
                 || (single_entry && item.cosmetics.banner.is_none() && att_banner.is_some());
             if has_att_banner && let Some(ref url) = att_banner {
@@ -1550,6 +1772,7 @@ impl Root {
             return;
         };
         if self.local.sync.clear_deleted_post(channel_id, message_id) {
+            self.local.publishing.last.remove(&channel_id);
             self.local.sync.save(owner);
             cx.notify();
         }
@@ -1712,6 +1935,7 @@ impl Root {
             let att_banner = resolve_message_banner_attachment(&msg);
             let single_entry = payload.entries.len() == 1;
             for mut item in payload.entries {
+                apply_avatar_attachment(&mut item, &msg, single_entry);
                 let has_att_banner = item.banner_from_attachment
                     || (single_entry && item.cosmetics.banner.is_none() && att_banner.is_some());
                 if has_att_banner && let Some(ref url) = att_banner {
@@ -1777,79 +2001,167 @@ impl Root {
         cx.notify();
     }
 
+    fn schedule_auto_sync(&mut self, cx: &mut Context<Self>) {
+        let Some(owner) = self.local.owner else {
+            return;
+        };
+        if !self.local.qol.auto_sync
+            || !sharing_enabled()
+            || !self.local.sync.all_channels().iter().any(|(_, c)| c.pinned)
+        {
+            return;
+        }
+        let generation = self.local.publishing.changed();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(1700))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.local.owner != Some(owner)
+                    || !this.local.publishing.due(
+                        generation,
+                        sharing_enabled(),
+                        this.local.qol.auto_sync,
+                    )
+                {
+                    return;
+                }
+                for (gid, c) in this.local.sync.all_channels() {
+                    if c.pinned {
+                        this.local
+                            .publishing
+                            .queue
+                            .entry((gid, c.channel_id))
+                            .or_insert(false);
+                    }
+                }
+                this.drive_publish(cx);
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn publish_to_sync_channel(
         &mut self,
         guild_id: Id,
         channel_id: Id,
-        update_existing: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(owner) = self.local.owner else {
+        let Some(owner) = self.local.owner.filter(|_| sharing_enabled()) else {
             return;
         };
-        let (mut clean, _) = self.local.data.sanitized_for_share();
-        let mut files: Vec<Upload> = Vec::new();
-        let mut banner_from_attachment = false;
-
-        if let Some(raw_banner) = self.local.data.banner.as_deref() {
-            match prepare_local_banner_upload(raw_banner) {
-                Ok(Some(upload)) => {
-                    files.push(upload);
-                    clean.banner = None;
-                    banner_from_attachment = true;
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    self.local.status = err.clone();
-                    self.put_app_toast(err, false, cx);
-                    cx.notify();
-                    return;
-                }
-            }
-        }
-
-        let item = ShareItem {
-            user_id: owner,
-            label: Some(self.local_user_label(owner)),
-            editable: allow_others_to_edit(),
-            updated_at: now_unix_secs(),
-            cosmetics: clean,
-            banner_from_attachment,
-        };
-        let code = match encode_share(&[item]) {
-            Ok(c) => c,
-            Err(e) => {
-                self.local.status = e.to_owned();
-                cx.notify();
-                return;
-            }
-        };
-
         self.local.sync.register(guild_id, channel_id, true);
         self.local.sync.save(owner);
+        self.local
+            .publishing
+            .queue
+            .insert((guild_id, channel_id), true);
+        self.drive_publish(cx);
+    }
 
-        let prev_post = self
-            .local
-            .sync
-            .channels_for_guild(guild_id)
-            .iter()
-            .find(|c| c.channel_id == channel_id)
-            .and_then(|c| c.my_last_post_id);
-
-        let had_attachment = !files.is_empty();
-        let _ = self.requests.send(Request::PublishLocalCosmetics {
-            key: format!("local-publish:{guild_id}:{channel_id}"),
-            channel: channel_id,
-            content: code,
-            files,
-            replace_message: update_existing.then_some(prev_post).flatten(),
-        });
-        self.local.status = if had_attachment {
-            "Publishing decorations with banner attachment…".to_owned()
-        } else {
-            "Publishing decorations to sync channel…".to_owned()
+    fn drive_publish(&mut self, cx: &mut Context<Self>) {
+        let Some(owner) = self.local.owner.filter(|_| sharing_enabled()) else {
+            return;
         };
-        cx.notify();
+        if self.local.publishing.active.is_some() {
+            return;
+        }
+        while let Some(((gid, cid), force)) = self.local.publishing.queue.pop_first() {
+            if !self.publish_allowed(gid, cid, force) {
+                continue;
+            }
+            let generation = self.local.publishing.generation;
+            let key = format!("local-publish:{owner}:{gid}:{cid}:{}", now_unix_ms());
+            self.local.publishing.active = Some((key.clone(), gid, cid, 0));
+            self.local.publishing.status = if force {
+                "Syncing…"
+            } else {
+                "Auto-syncing…"
+            }
+            .into();
+            let data = self.local.data.clone();
+            let label = self.local_user_label(owner);
+            let editable = allow_others_to_edit();
+            cx.notify();
+            cx.spawn(async move |this, cx| {
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { prepare_sync(data, owner, label, editable) })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if !this.local.publishing.matches(&key) {
+                        return;
+                    }
+                    if !this.publish_allowed(gid, cid, force)
+                        || (!force && generation != this.local.publishing.generation)
+                    {
+                        this.local.publishing.active = None;
+                        this.local.publishing.status.clear();
+                        this.drive_publish(cx);
+                        cx.notify();
+                        return;
+                    }
+                    match result {
+                        Ok((content, files, hash)) => {
+                            let prev = this
+                                .local
+                                .sync
+                                .channels_for_guild(gid)
+                                .iter()
+                                .find(|c| c.channel_id == cid)
+                                .and_then(|c| c.my_last_post_id);
+                            if !force
+                                && prev.is_some()
+                                && this.local.publishing.duplicate(cid, hash)
+                            {
+                                this.local.publishing.active = None;
+                                this.local.publishing.status = "Synced ✓".into();
+                                this.drive_publish(cx);
+                                cx.notify();
+                                return;
+                            }
+                            this.local.publishing.active = Some((key.clone(), gid, cid, hash));
+                            if this
+                                .requests
+                                .send(Request::PublishLocalCosmetics {
+                                    owner,
+                                    key: key.clone(),
+                                    channel: cid,
+                                    content,
+                                    files,
+                                    replace_message: prev,
+                                })
+                                .is_err()
+                            {
+                                this.handle_local_publish_result(
+                                    &key,
+                                    &serde_json::json!({"error":"Disconnected"}),
+                                    cx,
+                                );
+                            }
+                        }
+                        Err(error) => this.handle_local_publish_result(
+                            &key,
+                            &serde_json::json!({"error":error}),
+                            cx,
+                        ),
+                    }
+                });
+            })
+            .detach();
+            break;
+        }
+    }
+
+    fn publish_allowed(&self, gid: Id, cid: Id, force: bool) -> bool {
+        sharing_enabled()
+            && (force || self.local.qol.auto_sync)
+            && self
+                .local
+                .sync
+                .channels_for_guild(gid)
+                .iter()
+                .any(|c| c.channel_id == cid && c.pinned)
     }
 
     pub(super) fn handle_local_publish_result(
@@ -1858,43 +2170,33 @@ impl Root {
         body: &Value,
         cx: &mut Context<Self>,
     ) {
-        let Some(rest) = key.strip_prefix("local-publish:") else {
+        if !self.local.publishing.matches(key) {
             return;
-        };
-        let mut parts = rest.split(':');
-        let (Some(gid), Some(cid)) = (
-            parts.next().and_then(|s| s.parse::<Id>().ok()),
-            parts.next().and_then(|s| s.parse::<Id>().ok()),
-        ) else {
-            return;
-        };
-        if body["ok"] == true {
-            if let Some(owner) = self.local.owner
-                && let Some(msg_id) = body["message"]["id"]
-                    .as_str()
-                    .and_then(|s| s.parse::<Id>().ok())
-            {
-                self.local
-                    .sync
-                    .record_my_post(gid, cid, msg_id, now_unix_ms());
-                self.local.sync.save(owner);
-            }
-            self.local.status.clear();
-            let toast = if body["had_attachment"] == true {
-                "Published decorations with banner attachment!"
-            } else if body["edited"] == true {
-                "Updated your previous decoration post!"
-            } else {
-                "Published decorations to sync channel!"
-            };
-            self.show_success_toast(toast.to_owned(), cx);
-        } else {
-            let err = body["error"]
-                .as_str()
-                .unwrap_or("Failed to publish decorations.");
-            self.local.status = err.to_owned();
-            self.put_app_toast(err.to_owned(), false, cx);
         }
+        let Some((_, gid, cid, hash)) = self.local.publishing.active.take() else {
+            return;
+        };
+        if let Some(owner) = self.local.owner
+            && sharing_enabled()
+            && self.local.sync.is_registered(gid, cid)
+        {
+            if body["ok"] == true
+                && let Some(id) = body["message"]["id"].as_str().and_then(|s| s.parse().ok())
+            {
+                self.local.sync.record_my_post(gid, cid, id, now_unix_ms());
+                self.local.sync.save(owner);
+                self.local.publishing.last.insert(cid, hash);
+                self.local.publishing.errors.remove(&(gid, cid));
+                self.local.publishing.status = "Synced ✓".into();
+            } else {
+                self.local.publishing.status.clear();
+                self.local.publishing.errors.insert(
+                    (gid, cid),
+                    body["error"].as_str().unwrap_or("Sync failed").to_owned(),
+                );
+            }
+        }
+        self.drive_publish(cx);
         cx.notify();
     }
 
@@ -1964,12 +2266,6 @@ impl Root {
         };
         self.push_local_undo(self.local.data.clone());
         self.save_local(cosmetics, cx);
-        if self.local.qol.auto_publish_presets
-            && let Some(gid) = self.guild
-            && let Some(cfg) = self.local.sync.primary_channel_for_guild(gid).cloned()
-        {
-            self.publish_to_sync_channel(gid, cfg.channel_id, true, cx);
-        }
     }
 
     pub(super) fn apply_and_share_preset(&mut self, preset_id: &str, cx: &mut Context<Self>) {
@@ -1988,9 +2284,9 @@ impl Root {
         if let Some(gid) = self.guild
             && let Some(cfg) = self.local.sync.primary_channel_for_guild(gid).cloned()
         {
-            self.publish_to_sync_channel(gid, cfg.channel_id, true, cx);
+            self.publish_to_sync_channel(gid, cfg.channel_id, cx);
         } else if let Some((gid, cfg)) = self.local.sync.all_channels().into_iter().next() {
-            self.publish_to_sync_channel(gid, cfg.channel_id, true, cx);
+            self.publish_to_sync_channel(gid, cfg.channel_id, cx);
         } else {
             self.local.section = StudioSection::FriendsSync;
             self.show_success_toast(
@@ -2093,6 +2389,7 @@ impl Root {
             let att_banner = resolve_message_banner_attachment(&message);
             let single_entry = payload.entries.len() == 1;
             for mut item in payload.entries {
+                apply_avatar_attachment(&mut item, &message, single_entry);
                 let has_att_banner = item.banner_from_attachment
                     || (single_entry && item.cosmetics.banner.is_none() && att_banner.is_some());
                 if has_att_banner && let Some(ref url) = att_banner {
@@ -2156,6 +2453,9 @@ impl Root {
             return None;
         };
         let att_banner = resolve_message_banner_attachment(message);
+        if payload.entries.len() == 1 {
+            apply_avatar_attachment(&mut payload.entries[0], message, true);
+        }
         if payload.entries.len() == 1
             && (payload.entries[0].banner_from_attachment
                 || payload.entries[0].cosmetics.banner.is_none())

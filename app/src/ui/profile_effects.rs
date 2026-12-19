@@ -724,6 +724,7 @@ struct Override {
 pub(super) struct Cache {
     pub(super) store: ProfileEffectStore,
     pub(super) pinned: HashSet<String>,
+    studio_failed: HashSet<String>,
     instances: HashMap<String, Instance>,
     hovered: HashSet<String>,
     encoded: HashMap<String, (Arc<Vec<u8>>, u64)>,
@@ -915,7 +916,25 @@ impl Cache {
         }
     }
 
+    pub(super) fn pinned_failed(&self) -> bool {
+        !self.failed.is_disjoint(&self.pinned) || !self.failed.is_disjoint(&self.studio_failed)
+    }
+
+    pub(super) fn retry_pinned(&mut self) {
+        for url in self.pinned.iter().chain(self.studio_failed.iter()) {
+            if self.failed.remove(url) {
+                self.requested.remove(url);
+                self.art_failures.remove(url);
+                self.encoded.remove(url);
+                self.stream_images.remove(url);
+            }
+        }
+        self.studio_failed.clear();
+    }
+
     pub(super) fn pin_locals(&mut self, skus: impl IntoIterator<Item = Id>) {
+        self.studio_failed
+            .extend(self.failed.intersection(&self.pinned).cloned());
         self.pinned.clear();
         for sku in skus {
             if let Some(effect) = self.store.get(sku) {
@@ -1036,11 +1055,13 @@ impl Root {
             || crate::plugin_on!("LocalCosmetics"))
             && !super::voice_video::is_fake_unfocused()
             && pace.is_some();
-        let focused = super::motion::effective_focus(
-            window.is_window_active() || self.profile_effects.borrow().harness.is_some(),
-            visible,
-            always,
-        );
+        let studio = key.starts_with("studio-hover:");
+        let focused = studio
+            || super::motion::effective_focus(
+                window.is_window_active() || self.profile_effects.borrow().harness.is_some(),
+                visible,
+                always,
+            );
         let reduced = crate::ui::motion::reduced() || self.profile_effects.borrow().force_reduced;
         let now = Instant::now();
         let mut retired = Vec::new();
@@ -1050,13 +1071,21 @@ impl Root {
         let painted = 'paint: {
             let mut guard = self.profile_effects.borrow_mut();
             let cache = &mut *guard;
-            if cache.store.begin_fetch(sku, monotonic_now_ms()) {
+            if !studio && cache.store.begin_fetch(sku, monotonic_now_ms()) {
                 let _ = self.requests.send(Request::Fetch {
                     key: format!("{PRODUCT_PREFIX}{sku}"),
                     route: dc_state::profile_effects::product_route(sku),
                 });
             }
             let mut effect = cache.store.get(sku).cloned()?;
+            if studio {
+                for layer in &effect.layers {
+                    cache.pinned.insert(layer.src.clone());
+                    cache
+                        .pinned
+                        .extend(layer.randomized_sources.iter().cloned());
+                }
+            }
             let pixel_width = ((surface.width * cache.scale.max(1.)).ceil() as u32).max(1);
             let pass = cache.pass;
             let frozen = cache.harness.as_ref().and_then(|over| over.frozen_ms);
@@ -1126,7 +1155,8 @@ impl Root {
                     layer.looping = false;
                 }
             }
-            if !single_pass
+            if !studio
+                && !single_pass
                 && should_preserve_live_while_hidden(
                     always,
                     visible,
@@ -1355,6 +1385,11 @@ impl Root {
                             stream_run_index(&effect.layers[*index], clock_ms)
                         };
                         let tile_key = format!("pe-stream:{key}:{sku}:{index}:{run_index}");
+                        if studio && self.gif_tiles.borrow().decode_failed(&tile_key) {
+                            cache.failed.insert(url.clone());
+                            notify_once = true;
+                            continue;
+                        }
                         let has_frame = self
                             .gif_tiles
                             .borrow()
@@ -1752,6 +1787,9 @@ impl Root {
                         }
                     }
                     drop(cache);
+                    if this.local.hover_preview.is_some() {
+                        super::regions::invalidate_all(cx);
+                    }
                     cx.notify();
                 });
             })
@@ -1810,6 +1848,9 @@ impl Root {
             let keep: HashSet<String> = std::iter::once(url.to_owned()).collect();
             cache.evict_encoded(&keep);
             drop(cache);
+            if self.local.hover_preview.is_some() {
+                super::regions::invalidate_all(cx);
+            }
             cx.notify();
         }
     }
@@ -1918,7 +1959,9 @@ impl Root {
         let gone: Vec<String> = cache
             .instances
             .iter()
-            .filter(|(_, instance)| instance.pass != current)
+            .filter(|(key, instance)| instance.pass != current &&
+                !(matches!(self.local.hover_preview,Some((super::profile_editor::Kind::Effect,id)) if id==instance.sku)
+                && key.as_str()==format!("studio-hover:{}",self.local.preview_epoch)))
             .map(|(key, _)| key.clone())
             .collect();
         let mut images = Vec::new();

@@ -390,10 +390,9 @@ pub enum Request {
         paths: Vec<std::path::PathBuf>,
     },
     /// Publishes a LocalCosmetics decoration share message (with optional banner attachment) to a sync channel,
-    /// using the resilient resumable upload flow, preserving `content` alongside `attachments`, deleting
-    /// `replace_message` only after the new post succeeds, and reporting `{ok, message, error, had_attachment, edited}`
-    /// back under `key`.
+    /// editing the existing post with resumable uploads when present.
     PublishLocalCosmetics {
+        owner: u64,
         key: String,
         channel: u64,
         content: String,
@@ -921,6 +920,99 @@ pub(crate) fn image_fetch_timeout(key: &str) -> std::time::Duration {
 pub(crate) fn image_permits_free() -> usize {
     IMAGE_FETCHES.available_permits()
 }
+/// Bounded release-safe record of recent Studio preview image errors (`local-preview:` and
+/// `profile-effect-art:`) so the Studio UI can display the real cause (HTTP status, timeout, etc.).
+const STUDIO_ERROR_CAP: usize = 64;
+const STUDIO_PREVIEW_MAX_SIDE: u32 = 512;
+
+static STUDIO_IMAGE_ERRORS: std::sync::Mutex<std::collections::BTreeMap<String, String>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn is_studio_diagnostic_key(key: &str) -> bool {
+    key.starts_with("local-preview:") || key.starts_with(crate::ui::profile_effects::ART_PREFIX)
+}
+
+fn short_image_error(error: &str, status: u16) -> String {
+    if status != 0 {
+        format!("HTTP {status}")
+    } else if error.contains("no answer in") {
+        "timeout".to_owned()
+    } else if error.contains("body cut short") {
+        "truncated body".to_owned()
+    } else {
+        let mut s = error.trim().to_owned();
+        s.truncate(64);
+        if s.is_empty() {
+            "network error".to_owned()
+        } else {
+            s
+        }
+    }
+}
+
+fn record_studio_image_error(key: &str, error: &str, status: u16) {
+    if !is_studio_diagnostic_key(key) {
+        return;
+    }
+    if let Ok(mut map) = STUDIO_IMAGE_ERRORS.lock() {
+        if map.len() >= STUDIO_ERROR_CAP
+            && !map.contains_key(key)
+            && let Some(first) = map.keys().next().cloned()
+        {
+            map.remove(&first);
+        }
+        map.insert(key.to_owned(), short_image_error(error, status));
+    }
+}
+
+fn clear_studio_image_error(key: &str) {
+    if !is_studio_diagnostic_key(key) {
+        return;
+    }
+    if let Ok(mut map) = STUDIO_IMAGE_ERRORS.lock() {
+        map.remove(key);
+    }
+}
+
+pub(crate) fn clear_studio_image_errors() {
+    if let Ok(mut map) = STUDIO_IMAGE_ERRORS.lock() {
+        map.clear();
+    }
+}
+
+/// Returns `(count, primary_reason)` summarizing recorded Studio image download failures.
+pub(crate) fn studio_image_error_summary() -> (usize, Option<String>) {
+    let Ok(map) = STUDIO_IMAGE_ERRORS.lock() else {
+        return (0, None);
+    };
+    if map.is_empty() {
+        return (0, None);
+    }
+    let mut counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for reason in map.values() {
+        *counts.entry(reason.as_str()).or_default() += 1;
+    }
+    let top = counts
+        .into_iter()
+        .max_by_key(|(_, count)| *count)
+        .map(|(reason, _)| reason.to_owned());
+    (map.len(), top)
+}
+
+/// Downscales static `local-preview:` artwork off-thread to `STUDIO_PREVIEW_MAX_SIDE` so 900x1760
+/// effect thumbnails stay lightweight in RAM/VRAM while disk cache retains full-resolution bytes.
+async fn fit_studio_preview_if_needed(key: &str, bytes: Vec<u8>) -> Vec<u8> {
+    if !key.starts_with("local-preview:") || crate::ui::gif_tiles::animated(&bytes) {
+        return bytes;
+    }
+    let _slot = IMAGE_DRAWS.acquire().await;
+    tokio::task::spawn_blocking(move || {
+        crate::ui::image_fit::fit(&bytes, STUDIO_PREVIEW_MAX_SIDE).unwrap_or(bytes)
+    })
+    .await
+    .unwrap_or_default()
+}
+
 /// The last transport error of each picture that failed, by image key, for the harness's `badge state` line.
 #[cfg(feature = "capture")]
 pub(crate) static IMAGE_ERRORS: std::sync::Mutex<std::collections::BTreeMap<String, String>> =
@@ -4999,6 +5091,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                 });
             }
             Request::PublishLocalCosmetics {
+                owner,
                 key,
                 channel,
                 content,
@@ -5012,6 +5105,7 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                         &content,
                         &files,
                         replace_message,
+                        Some(owner),
                     )
                     .await;
                     let _ = updates.send(Update::Fetched { key, body });
@@ -5027,7 +5121,8 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                 tokio::spawn(async move {
                     let temp_path = cleanup_temp.then(|| file.path.clone());
                     let body =
-                        publish_local_cosmetics(&client, channel, &content, &[file], None).await;
+                        publish_local_cosmetics(&client, channel, &content, &[file], None, None)
+                            .await;
                     if let Some(path) = temp_path {
                         let _ = std::fs::remove_file(path);
                     }
@@ -5794,10 +5889,18 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                                         );
                                     });
                                 }
+                                let served = if key.starts_with("local-preview:") {
+                                    let fitted =
+                                        fit_studio_preview_if_needed(&key, bytes.clone()).await;
+                                    if fitted.is_empty() { bytes } else { fitted }
+                                } else {
+                                    bytes
+                                };
+                                clear_studio_image_error(&key);
                                 crate::latency::image_bytes(&key, crate::latency::Source::Disk);
                                 let _ = updates.send(Update::Image {
                                     key: key.clone(),
-                                    bytes,
+                                    bytes: served,
                                 });
                                 if disk_copy_is_final(&key, &url, cached.stale) {
                                     return;
@@ -6070,10 +6173,19 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                                     crate::ui::shop::art_cache::write_raw(&at, &written);
                                 });
                             }
+                            let bytes = if key.starts_with("local-preview:") {
+                                let fitted =
+                                    fit_studio_preview_if_needed(&key, bytes.clone()).await;
+                                if fitted.is_empty() { bytes } else { fitted }
+                            } else {
+                                bytes
+                            };
+                            clear_studio_image_error(&key);
                             let _ = updates.send(Update::Image { key, bytes });
                         }
                         Err((error, status)) => {
-                            warn!("image failed: {error}");
+                            warn!("image failed ({key}): {error}");
+                            record_studio_image_error(&key, &error, status);
                             #[cfg(feature = "capture")]
                             if let Ok(mut errors) = IMAGE_ERRORS.lock() {
                                 errors.insert(key.clone(), error.clone());
@@ -7057,15 +7169,48 @@ fn format_publish_error(context: &str, error: dc_http::Error) -> String {
     }
 }
 
+fn latest_local_post(history: &[Value], owner: u64) -> Option<u64> {
+    history
+        .iter()
+        .filter(|m| {
+            m["author"]["id"]
+                .as_str()
+                .and_then(|s| s.parse::<u64>().ok())
+                == Some(owner)
+                && m["content"].as_str().is_some_and(|s| {
+                    s.trim_start()
+                        .starts_with(crate::plugins::local_cosmetics::SHARE_PREFIX)
+                })
+        })
+        .filter_map(|m| m["id"].as_str()?.parse().ok())
+        .max()
+}
+
 async fn publish_local_cosmetics(
     client: &Client,
     channel: u64,
     content: &str,
     files: &[Upload],
-    replace_message: Option<u64>,
+    mut replace_message: Option<u64>,
+    owner: Option<u64>,
 ) -> Value {
     let route = format!("/channels/{channel}/messages");
-    if !files.is_empty() {
+    let disabled = || owner.is_some() && !crate::plugins::local_cosmetics::sharing_enabled();
+    if disabled() {
+        return json!({"ok":false,"error":"Sharing disabled"});
+    }
+    if let Some(owner) = owner
+        && replace_message.is_none()
+    {
+        match client.get(&format!("{route}?limit=100")).await {
+            Ok(Value::Array(rows)) => replace_message = latest_local_post(&rows, owner),
+            _ => return json!({"ok":false,"error":"Unable to check recent decoration posts."}),
+        }
+    }
+    if disabled() {
+        return json!({"ok":false,"error":"Sharing disabled"});
+    }
+    let attachments = if !files.is_empty() {
         let cancel = Arc::new(tokio::sync::Notify::new());
         let report: crate::upload_flow::Report = Arc::new(|_, _, _| {});
         let attachments =
@@ -7086,75 +7231,46 @@ async fn publish_local_cosmetics(
                     });
                 }
             };
-        let mut body = send_body(channel, content, None);
-        body["attachments"] = Value::Array(attachments);
-        match client.post(&route, &body).await {
-            Ok(created) => {
-                if let Some(old_id) = replace_message
-                    && created["id"].as_str() != Some(&old_id.to_string())
-                {
-                    let del_route = format!("/channels/{channel}/messages/{old_id}");
-                    let _ = client
-                        .request(reqwest::Method::DELETE, &del_route, None)
-                        .await;
-                }
-                json!({
-                    "ok": true,
-                    "message": created,
-                    "had_attachment": true,
-                    "edited": false,
-                })
-            }
-            Err(error) => {
-                warn!("publishing local cosmetics message failed: {error}");
-                json!({
-                    "ok": false,
-                    "error": format_publish_error("Failed to publish decorations", error),
-                })
-            }
-        }
+        attachments
     } else {
-        if let Some(old_id) = replace_message {
-            let edit_route = format!("/channels/{channel}/messages/{old_id}");
-            let edit_body = json!({"content": content, "attachments": []});
-            match client
-                .request(reqwest::Method::PATCH, &edit_route, Some(&edit_body))
-                .await
-            {
-                Ok(updated) => {
-                    return json!({
-                        "ok": true,
-                        "message": updated,
-                        "had_attachment": false,
-                        "edited": true,
-                    });
-                }
-                Err(dc_http::Error::Status { status, .. })
-                    if status == reqwest::StatusCode::NOT_FOUND => {}
-                Err(error) => {
-                    warn!("editing local cosmetics message failed: {error}");
-                    return json!({
-                        "ok": false,
-                        "error": format_publish_error("Failed to update decoration post", error),
-                    });
-                }
+        Vec::new()
+    };
+    if disabled() {
+        return json!({"ok":false,"error":"Sharing disabled"});
+    }
+    if let Some(old_id) = replace_message {
+        let edit = json!({"content":content,"attachments":attachments});
+        match client
+            .request(
+                reqwest::Method::PATCH,
+                &format!("{route}/{old_id}"),
+                Some(&edit),
+            )
+            .await
+        {
+            Ok(message) => {
+                return json!({"ok":true,"message":message,"had_attachment":!files.is_empty(),"edited":true});
+            }
+            Err(dc_http::Error::Status { status, .. })
+                if status == reqwest::StatusCode::NOT_FOUND => {}
+            Err(e) => {
+                return json!({"ok":false,"error":format_publish_error("Failed to update decoration post",e)});
             }
         }
-        let body = send_body(channel, content, None);
-        match client.post(&route, &body).await {
-            Ok(created) => json!({
-                "ok": true,
-                "message": created,
-                "had_attachment": false,
-                "edited": false,
-            }),
-            Err(error) => {
-                warn!("publishing local cosmetics message failed: {error}");
-                json!({
-                    "ok": false,
-                    "error": format_publish_error("Failed to publish decorations", error),
-                })
-            }
+    }
+    if disabled() {
+        return json!({"ok":false,"error":"Sharing disabled"});
+    }
+    let mut body = send_body(channel, content, None);
+    if !files.is_empty() {
+        body["attachments"] = Value::Array(attachments);
+    }
+    match client.post(&route, &body).await {
+        Ok(message) => {
+            json!({"ok":true,"message":message,"had_attachment":!files.is_empty(),"edited":false})
+        }
+        Err(e) => {
+            json!({"ok":false,"error":format_publish_error("Failed to publish decorations",e)})
         }
     }
 }
@@ -9602,6 +9718,31 @@ mod publish_local_cosmetics_tests {
     use serde_json::{Value, json};
 
     #[tokio::test]
+    async fn local_cosmetics_patch_before_post() {
+        let rows = json!([{"id":"4","author":{"id":"1"},"content":"gravecord-decor:v1:x"},
+        {"id":"5","author":{"id":"2"},"content":"gravecord-decor:v1:y"},
+        {"id":"6","author":{"id":"1"},"content":"other"}]);
+        assert_eq!(
+            super::latest_local_post(rows.as_array().unwrap(), 1),
+            Some(4)
+        );
+        for id in [4, 404] {
+            let (origin, seen, server) =
+                serve_with_messages(200, Put::Ok, (200, json!({"id":"7"}))).await;
+            let result =
+                publish_local_cosmetics(&client(&origin), 77, "look", &[], Some(id), None).await;
+            server.abort();
+            assert_eq!(result["ok"], true);
+            let log = seen.lock().unwrap();
+            assert_eq!(log[0].method, "PATCH");
+            assert_eq!(
+                log.iter().filter(|r| r.method == "POST").count(),
+                usize::from(id == 404)
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn publishes_single_message_with_both_content_and_banner_attachment() {
         let path = fixture("cat-banner.gif", b"GIF89a\x01\x00\x01\x00\x00\x00\x00;");
         let (origin, seen, server) =
@@ -9614,7 +9755,7 @@ mod publish_local_cosmetics_tests {
             clip: None,
         };
         let code = "gravecord-decor:v1:eJzT0wEA";
-        let res = publish_local_cosmetics(&client(&origin), 77, code, &[file], None).await;
+        let res = publish_local_cosmetics(&client(&origin), 77, code, &[file], None, None).await;
         server.abort();
         let _ = std::fs::remove_file(path);
 
@@ -9662,6 +9803,7 @@ mod publish_local_cosmetics_tests {
             "gravecord-decor:v1:eJzT0wEA",
             &[file],
             Some(999),
+            None,
         )
         .await;
         server.abort();

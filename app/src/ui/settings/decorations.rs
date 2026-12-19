@@ -141,6 +141,34 @@ fn snowflake_member_since(id: Id) -> String {
         .unwrap_or_else(|| "Discord Member".to_owned())
 }
 
+fn studio_hover(current: Option<(Kind, Id)>, tile: (Kind, Id), inside: bool) -> Option<(Kind, Id)> {
+    if inside {
+        Some(tile)
+    } else {
+        current.filter(|v| *v != tile)
+    }
+}
+
+fn preview_effect(hover: Option<(Kind, Id)>, equipped: Option<Id>) -> Option<Id> {
+    match hover {
+        Some((Kind::Effect, id)) => Some(id),
+        _ => equipped,
+    }
+}
+
+#[test]
+fn decorations_hover_precedence_and_stale_leave() {
+    let a = (Kind::Effect, 1);
+    let b = (Kind::Effect, 2);
+    let current = studio_hover(Some(a), b, true);
+    let kept = studio_hover(current, a, false);
+    assert_eq!(preview_effect(kept, Some(3)), Some(2));
+    assert_eq!(
+        preview_effect(studio_hover(kept, b, false), Some(3)),
+        Some(3)
+    );
+}
+
 fn status_dot_color(status: &str) -> u32 {
     match status {
         "idle" => 0xf0b232ff,
@@ -653,6 +681,24 @@ impl Root {
         }
     }
 
+    fn publish_feedback(&self, cx: &mut Context<Self>) -> AnyElement {
+        let state = &self.local.publishing;
+        let mut feedback = div().flex().flex_col().text_size(px(12.));
+        if !state.status.is_empty() {
+            feedback = feedback.child(state.status.clone());
+        }
+        if let Some((&(gid, cid), error)) = state.errors.first_key_value() {
+            feedback = feedback.child(error.clone()).child(button(
+                "sync-retry",
+                "Retry",
+                false,
+                move |this, cx| this.publish_to_sync_channel(gid, cid, cx),
+                cx,
+            ));
+        }
+        feedback.into_any_element()
+    }
+
     fn effective_preview_cosmetics(
         &self,
         target_id: Id,
@@ -676,7 +722,10 @@ impl Root {
                     c.nameplate_picture = Some(h_id.to_string());
                     c.nameplate_palette = h_card.and_then(|x| x.palette.clone());
                 }
-                Kind::Effect => c.profile_effect_sku = Some(h_id),
+                Kind::Effect => {
+                    c.profile_effect_sku =
+                        preview_effect(self.local.hover_preview, c.profile_effect_sku)
+                }
                 Kind::Frame => c.profile_frame_sku = Some(h_id),
             }
         }
@@ -707,7 +756,12 @@ impl Root {
 
         // Seed hovered profile effect directly from the catalog so live hover preview is instant.
         if let Some(sku) = c.profile_effect_sku
-            && let Some(fx) = self.local.catalog.effects.get(&sku)
+            && let Some(fx) = self
+                .local
+                .catalog
+                .effects
+                .get(&sku)
+                .filter(|fx| !fx.layers.is_empty())
         {
             let mut pe = self.profile_effects.borrow_mut();
             if pe.store.get(sku).is_none() {
@@ -786,7 +840,13 @@ impl Root {
             .or_else(|| self.profile_effect_sku_in(user.id, None));
         let fx = fx_sku.and_then(|sku| {
             self.profile_effect_layer(
-                "local-preview",
+                &if Some(target_id) == self.local.owner
+                    && self.local.hover_preview == Some((Kind::Effect, sku))
+                {
+                    format!("studio-hover:{}", self.local.preview_epoch)
+                } else {
+                    "local-preview".to_owned()
+                },
                 sku,
                 crate::ui::profile_effects::Surface::profile(card_w, false).without_intro_delay(),
                 window,
@@ -1639,11 +1699,12 @@ impl Root {
                         .child(div().truncate().child(share_btn_label))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if !sharing_enabled() {
-                                set_setting("shareDecorations", true);
-                                this.sync_local_cosmetics(cx);
+                                this.local.section = StudioSection::FriendsSync;
+                                cx.notify();
+                                return;
                             }
-                            if let Some((gid, cid, has_post)) = active_guild_id_ch {
-                                this.publish_to_sync_channel(gid, cid, has_post, cx);
+                            if let Some((gid, cid, _)) = active_guild_id_ch {
+                                this.publish_to_sync_channel(gid, cid, cx);
                             } else {
                                 this.local.section = StudioSection::FriendsSync;
                                 this.local.channel_picker_open = true;
@@ -1749,6 +1810,55 @@ impl Root {
             );
         }
 
+        if is_self && sharing_enabled() {
+            col = col.child(self.publish_feedback(cx));
+        }
+        let catalog_failed = self.local.catalog_failures.values().any(|&v| v > 2);
+        let pinned_failed = self.profile_effects.borrow().pinned_failed();
+        let preview_failed = self
+            .images
+            .retries
+            .resting_count_with_prefix("local-preview:");
+        let tile_failed = {
+            let tiles = self.gif_tiles.borrow();
+            tiles.failed_count_with_prefix("local-tile:")
+                + tiles.failed_count_with_prefix("pe-stream:studio-hover:")
+        };
+        if catalog_failed || pinned_failed || preview_failed > 0 || tile_failed > 0 {
+            let (err_count, primary_reason) = crate::net::studio_image_error_summary();
+            let total_failed =
+                preview_failed + tile_failed + usize::from(pinned_failed && preview_failed == 0);
+            let detail = if let Some(reason) = primary_reason {
+                let shown = total_failed.max(err_count).max(1);
+                format!("Failed to load {shown} preview image(s): {reason}")
+            } else if tile_failed > 0 {
+                format!("Failed to decode {tile_failed} preview image(s): decode error")
+            } else if catalog_failed {
+                "Some catalog metadata failed to load".to_owned()
+            } else {
+                format!("Failed to load {} preview image(s)", total_failed.max(1))
+            };
+            col = col.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(color("--text-muted"))
+                            .child(detail),
+                    )
+                    .child(button(
+                        "studio-art-retry",
+                        "Retry missing artwork",
+                        false,
+                        |this, cx| this.retry_studio_art(cx),
+                        cx,
+                    )),
+            );
+        }
         if !self.local.status.is_empty() {
             col = col.child(
                 div()
@@ -1857,6 +1967,7 @@ impl Root {
                         )
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_studio_hover(None, cx);
                         this.local.tab = Some(tab);
                         this.local.page = 0;
                         cx.notify();
@@ -2176,11 +2287,8 @@ impl Root {
                         })
                 })
                 .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                    let next = hovered.then_some((kind, id));
-                    if this.local.hover_preview != next {
-                        this.local.hover_preview = next;
-                        cx.notify();
-                    }
+                    let next = studio_hover(this.local.hover_preview, (kind, id), *hovered);
+                    this.set_studio_hover(next, cx);
                 }))
                 .on_click(cx.listener(move |this, _, _, cx| this.local_equip(kind, id, cx)));
 
@@ -2435,81 +2543,55 @@ impl Root {
                                 .bg(rgba(0xffffff10)),
                         );
 
-                    // Collect & pin all layer URLs (up to 3) so multi-layer effects stay lively and complete.
-                    let mut layer_urls: Vec<String> = Vec::new();
-                    if let Some(fx) = self.local.catalog.effects.get(&id) {
-                        for layer in fx.layers.iter().take(3) {
-                            if !layer.src.is_empty() && !layer_urls.contains(&layer.src) {
-                                layer_urls.push(layer.src.clone());
-                            }
-                        }
-                    }
-                    let fallback_url = card.picture.clone();
-                    if !fallback_url.is_empty()
-                        && (fallback_url.starts_with("https://cdn.discordapp.com/")
-                            || fallback_url.starts_with("https://media.discordapp.net/"))
-                    {
-                        let fb_key = format!("local-preview:{fallback_url}");
-                        self.local.pins.insert(fb_key.clone());
-                        if !self.images.contains_key(&fb_key) {
-                            self.request_image(fb_key.clone(), fallback_url.clone());
-                        }
-                    }
-
-                    let mut rendered_anim = false;
-                    let fx_px_w = (visual_w * scale).round() as u32;
-                    let fx_px_h = (visual_h * scale).round() as u32;
-                    if animate {
-                        for (layer_idx, url) in layer_urls.iter().enumerate() {
-                            if !url.starts_with("https://cdn.discordapp.com/")
-                                && !url.starts_with("https://media.discordapp.net/")
-                            {
-                                continue;
-                            }
-                            let key = format!("local-preview:{url}");
-                            self.local.pins.insert(key.clone());
-                            if let Some(image) = self.images.get(&key).cloned() {
-                                if assets::animated(image.bytes()) {
-                                    rendered_anim = true;
-                                    let tile_key = format!("local-tile:fx:{id}:{layer_idx}:{key}");
-                                    box_el = box_el.child(self.media_tile(
-                                        &tile_key,
-                                        image,
-                                        crate::ui::gif_tiles::TileLook {
-                                            pixels: (fx_px_w, fx_px_h),
-                                            radius: 8.,
-                                            cover: false,
-                                            post: None,
-                                            wanted: true,
-                                        },
-                                        cx,
-                                    ));
-                                } else if !rendered_anim {
-                                    box_el = box_el.child(
-                                        img(image)
-                                            .absolute()
-                                            .inset_0()
-                                            .size_full()
-                                            .object_fit(gpui::ObjectFit::Fill),
-                                    );
+                    // Load one lightweight static preview per grid tile using the safe fallback chain:
+                    // `thumbnailPreviewSrc` -> `reducedMotionSrc` -> `staticFrameSrc` -> `layers[0].src`.
+                    // Full multi-layer animation runs smoothly on the vertical live preview card on hover.
+                    let candidates =
+                        catalog::effect_preview_urls(&card, self.local.catalog.effects.get(&id));
+                    let fx_px_w = (visual_w * scale).round().max(1.) as u32;
+                    let fx_px_h = (visual_h * scale).round().max(1.) as u32;
+                    let mut preview_el: Option<AnyElement> = None;
+                    for url in candidates {
+                        let key = format!("local-preview:{url}");
+                        self.local.pins.insert(key.clone());
+                        if let Some(image) = self.images.get(&key).cloned() {
+                            if assets::animated(image.bytes()) {
+                                let tile_key = format!("local-tile:fx:{id}:{key}");
+                                if self.gif_tiles.borrow().decode_failed(&tile_key) {
+                                    continue;
                                 }
+                                preview_el = Some(self.media_tile(
+                                    &tile_key,
+                                    image,
+                                    crate::ui::gif_tiles::TileLook {
+                                        pixels: (fx_px_w, fx_px_h),
+                                        radius: 8.,
+                                        cover: false,
+                                        post: None,
+                                        wanted: false,
+                                    },
+                                    cx,
+                                ));
                             } else {
-                                self.request_image(key, url.clone());
+                                preview_el = Some(
+                                    img(image)
+                                        .absolute()
+                                        .inset_0()
+                                        .size_full()
+                                        .object_fit(gpui::ObjectFit::Fill)
+                                        .into_any_element(),
+                                );
                             }
+                            break;
                         }
+                        if self.image_has_failed(&key) {
+                            continue;
+                        }
+                        self.request_image(key, url);
+                        break;
                     }
-
-                    if !rendered_anim && !fallback_url.is_empty() {
-                        let fb_key = format!("local-preview:{fallback_url}");
-                        if let Some(image) = self.images.get(&fb_key).cloned() {
-                            box_el = box_el.child(
-                                img(image)
-                                    .absolute()
-                                    .inset_0()
-                                    .size_full()
-                                    .object_fit(gpui::ObjectFit::Fill),
-                            );
-                        }
+                    if let Some(el) = preview_el {
+                        box_el = box_el.child(el);
                     }
                     div()
                         .w_full()
@@ -3148,27 +3230,10 @@ impl Root {
             .take(PAGE)
             .cloned()
             .collect::<Vec<_>>();
-        let auto_pub = self.local.qol.auto_publish_presets;
+
         let editing_id = self.local.editing_preset_id.clone();
 
         let mut col = div().flex().flex_col().gap(px(12.));
-
-        col = col.child(
-            card_box().child(toggle_switch_row(
-                "outfit-auto-share",
-                "Auto-share when switching outfits",
-                "Automatically update your shared look on the active server whenever you equip a saved outfit.",
-                auto_pub,
-                |this, cx| {
-                    if let Some(owner) = this.local.owner {
-                        this.local.qol.auto_publish_presets = !this.local.qol.auto_publish_presets;
-                        this.local.qol.save(owner);
-                        cx.notify();
-                    }
-                },
-                cx,
-            )),
-        );
 
         // "+ Save Current Look" card.
         let save_editor = fields[FIELD_PRESET].clone();
@@ -3363,7 +3428,7 @@ impl Root {
         let sharing = sharing_enabled();
         let allow_edit = allow_others_to_edit();
         let auto_import = auto_import_from_chat();
-        let update_in_place = self.local.update_in_place;
+        let auto_sync = self.local.qol.auto_sync;
         let picker_open = self.local.channel_picker_open;
         let advanced_open = self.local.advanced_share_open;
 
@@ -3384,6 +3449,19 @@ impl Root {
         ));
         if sharing {
             switch_card = switch_card
+                .child(toggle_switch_row(
+                    "friends-auto-sync",
+                    "Auto-sync my changes",
+                    "Update your post in each configured channel, including local banner and avatar files.",
+                    auto_sync,
+                    move |this,cx|{
+                        if let Some(owner)=this.local.owner{
+                            this.local.qol.auto_sync=!auto_sync;
+                            this.local.qol.save(owner);
+                            cx.notify();
+                        }
+                    },cx,
+                ))
                 .child(toggle_switch_row(
                     "friends-toggle-allow-edit",
                     "Let friends customize my look",
@@ -3416,6 +3494,7 @@ impl Root {
             return col.into_any_element();
         }
 
+        col = col.child(self.publish_feedback(cx));
         // Guided Server Sync Card.
         let friend_count = self.local.shared.visible_count();
         let mut sync_card = card_box().child(
@@ -3471,12 +3550,7 @@ impl Root {
                                 },
                                 true,
                                 move |this, cx| {
-                                    this.publish_to_sync_channel(
-                                        gid,
-                                        cid,
-                                        this.local.update_in_place,
-                                        cx,
-                                    );
+                                    this.publish_to_sync_channel(gid, cid, cx);
                                 },
                                 cx,
                             ))
@@ -3504,20 +3578,6 @@ impl Root {
                                 |this, cx| {
                                     this.local.channel_picker_open =
                                         !this.local.channel_picker_open;
-                                    cx.notify();
-                                },
-                                cx,
-                            ))
-                            .child(button(
-                                "sync-replace-post",
-                                if update_in_place {
-                                    "Replace Old Post: ON"
-                                } else {
-                                    "Replace Old Post: OFF"
-                                },
-                                update_in_place,
-                                |this, cx| {
-                                    this.local.update_in_place = !this.local.update_in_place;
                                     cx.notify();
                                 },
                                 cx,
@@ -3565,7 +3625,7 @@ impl Root {
                                         this.publish_to_sync_channel(
                                             gid,
                                             cid,
-                                            this.local.update_in_place,
+
                                             cx,
                                         );
                                     },
@@ -4075,6 +4135,7 @@ impl Root {
                     })
                     .child(div().truncate().child(label))
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_studio_hover(None, cx);
                         this.local.section = sec;
                         this.retry_outfit_images();
                         this.local.reset_menu_open = false;

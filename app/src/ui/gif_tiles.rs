@@ -764,7 +764,8 @@ impl Cache {
         self.last_active = None;
         let mut retired = Vec::new();
         for (key, tile) in &mut self.entries {
-            if tile.single_pass.is_some()
+            if key.starts_with("pe-stream:studio-hover:")
+                || tile.single_pass.is_some()
                 || !tile.is_playing()
                 || (tile.cached_loop.is_none()
                     && playback_rounds(key, tile.image.bytes()).is_some())
@@ -1558,6 +1559,30 @@ impl Cache {
     /// Whether the tile has a picture to draw (its poster or a frame).
     pub(super) fn has_frame(&self, key: &str) -> bool {
         self.frame(key).is_some()
+    }
+
+    pub(super) fn decode_failed(&self, key: &str) -> bool {
+        self.entries.get(key).is_some_and(|tile| tile.failed)
+    }
+
+    pub(super) fn failed_count_with_prefix(&self, prefix: &str) -> usize {
+        self.entries
+            .iter()
+            .filter(|(k, tile)| k.starts_with(prefix) && tile.failed)
+            .count()
+    }
+
+    /// Resets `failed` on any cached tile whose key starts with `prefix` so an explicit retry
+    /// attempts decoding again instead of staying stuck on a previous error.
+    pub(super) fn clear_failed_with_prefix(&mut self, prefix: &str) -> usize {
+        let mut cleared = 0usize;
+        for (key, tile) in &mut self.entries {
+            if key.starts_with(prefix) && tile.failed {
+                tile.failed = false;
+                cleared += 1;
+            }
+        }
+        cleared
     }
 
     /// Whether the tile already has a decoded picture matching `image`, `size`, and `cover`.
@@ -4178,5 +4203,21 @@ mod tests {
         assert_eq!(cropped.dimensions(), (20, 10));
         assert_eq!(cropped.get_pixel(0, 5).0[0], 0);
         assert_eq!(cropped.get_pixel(19, 5).0[0], 255);
+    }
+
+    #[test]
+    fn clear_failed_with_prefix_resets_only_matching_failed_tiles() {
+        let mut cache = Cache::default();
+        let img = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, Vec::new()));
+        cache.register("local-tile:fx:1", &img, (10, 10), false, None, false);
+        cache.register("avatar:2", &img, (10, 10), false, None, false);
+        cache.entries.get_mut("local-tile:fx:1").unwrap().failed = true;
+        cache.entries.get_mut("avatar:2").unwrap().failed = true;
+
+        assert_eq!(cache.failed_count_with_prefix("local-tile:"), 1);
+        assert_eq!(cache.clear_failed_with_prefix("local-tile:"), 1);
+        assert_eq!(cache.failed_count_with_prefix("local-tile:"), 0);
+        assert!(!cache.decode_failed("local-tile:fx:1"));
+        assert!(cache.decode_failed("avatar:2"));
     }
 }

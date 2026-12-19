@@ -90,6 +90,37 @@ pub(in crate::ui) struct OnlineTabState {
     pub loading_ids: HashSet<String>,
 }
 
+impl OnlineTabState {
+    fn invalidate_results(&mut self) {
+        self.search_gen = self.search_gen.wrapping_add(1);
+        self.items.clear();
+        self.has_more = false;
+        self.page = 1;
+        self.error = None;
+        self.loading = true;
+        self.loading_more = false;
+    }
+
+    fn accepts(&self, generation: u64, request: u64, query: &str, category: &str) -> bool {
+        self.search_gen == generation
+            && self.request_gen == request
+            && self.query.trim().to_lowercase() == query
+            && self.category == category
+    }
+}
+
+#[test]
+fn soundboard_rejects_stale_progress_during_debounce() {
+    let mut tab = OnlineTabState::default();
+    tab.query = " Dune ".into();
+    tab.invalidate_results();
+    assert!(!tab.accepts(0, 0, "", "Trending"));
+    assert!(!tab.accepts(1, 0, "dune", "New"));
+    assert!(tab.accepts(1, 0, "dune", "Trending"));
+    tab.invalidate_results();
+    assert!(!tab.accepts(1, 0, "dune", "Trending"));
+}
+
 impl Default for OnlineTabState {
     fn default() -> Self {
         Self {
@@ -934,8 +965,7 @@ impl Root {
                     let query = ed.read(cx).text().to_owned();
                     this.soundboard.private.online.query = query;
                     this.reset_online_scroll();
-                    this.soundboard.private.online.search_gen =
-                        this.soundboard.private.online.search_gen.wrapping_add(1);
+                    this.soundboard.private.online.invalidate_results();
                     let search_gen = this.soundboard.private.online.search_gen;
                     cx.spawn(async move |this, cx| {
                         cx.background_executor()
@@ -951,8 +981,7 @@ impl Root {
                 }
                 EditorEvent::Submit(_) => {
                     this.soundboard.private.online.query = ed.read(cx).text().to_owned();
-                    this.soundboard.private.online.search_gen =
-                        this.soundboard.private.online.search_gen.wrapping_add(1);
+                    this.soundboard.private.online.invalidate_results();
                     this.reset_online_scroll();
                     this.fetch_online_page(1, false, cx);
                 }
@@ -984,20 +1013,23 @@ impl Root {
             self.soundboard.private.online.request_gen.wrapping_add(1);
         let req_gen = self.soundboard.private.online.request_gen;
         if !append {
+            self.soundboard.private.online.invalidate_results();
             self.soundboard.private.online.fresh_until =
                 Some(std::time::Instant::now() + std::time::Duration::from_secs(150));
         }
         self.soundboard.private.online.loading = !append;
         self.soundboard.private.online.loading_more = append;
         self.soundboard.private.online.error = None;
-        let query = self.soundboard.private.online.query.clone();
+        let generation = self.soundboard.private.online.search_gen;
+        let query = self.soundboard.private.online.query.trim().to_lowercase();
         let category = self.soundboard.private.online.category.clone();
         cx.notify();
 
         cx.spawn(async move |this, cx| {
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let params = (query.clone(), category.clone());
             let task = cx.background_executor().spawn(async move {
-                online::fetch_online_sounds(&query, &category, page, |items| {
+                online::fetch_online_sounds(&params.0, &params.1, page, |items| {
                     let _ = tx.send(items);
                 })
             });
@@ -1005,7 +1037,7 @@ impl Root {
                 if !this
                     .update(cx, |root, cx| {
                         let state = &mut root.soundboard.private.online;
-                        if state.request_gen != req_gen {
+                        if !state.accepts(generation, req_gen, &query, &category) {
                             return false;
                         }
                         state.items = items;
@@ -1019,7 +1051,12 @@ impl Root {
             }
             let res = task.await;
             let _ = this.update(cx, |root, cx| {
-                if root.soundboard.private.online.request_gen != req_gen {
+                if !root
+                    .soundboard
+                    .private
+                    .online
+                    .accepts(generation, req_gen, &query, &category)
+                {
                     return;
                 }
                 root.soundboard.private.online.loading = false;
@@ -1042,6 +1079,7 @@ impl Root {
                             root.soundboard.private.online.items = result.items;
                             root.reset_online_scroll();
                         }
+                        online::rank_search(&mut root.soundboard.private.online.items, &query);
                         for item in &root.soundboard.private.online.items {
                             let fp = item.fingerprint();
                             if root
@@ -2254,7 +2292,7 @@ impl Root {
             SoundboardUiAction::StopSound(id) => self.stop_single_sound(&id, cx),
             SoundboardUiAction::StopAll => self.stop_external_soundboard(cx),
             SoundboardUiAction::OnlineSetCategory(category) => {
-                if category == "New" && !self.soundboard.private.online.query.is_empty() {
+                if !self.soundboard.private.online.query.is_empty() {
                     let state = &mut self.soundboard.private.online;
                     state.query.clear();
                     state.search_gen = state.search_gen.wrapping_add(1);

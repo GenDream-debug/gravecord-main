@@ -407,7 +407,16 @@ pub(crate) mod test_server {
                         body: bytes[head_end..].to_vec(),
                     });
                     let mut extra = String::new();
-                    let (status, body) = if method == "POST" && path.ends_with("/messages") {
+                    let (status, body) = if method == "PATCH" && path.contains("/messages/") {
+                        if path.ends_with("/404") {
+                            (
+                                404,
+                                json!({"message":"Unknown Message","code":10008}).to_string(),
+                            )
+                        } else {
+                            (messages.0, messages.1.to_string())
+                        }
+                    } else if method == "POST" && path.ends_with("/messages") {
                         (messages.0, messages.1.to_string())
                     } else if method == "POST" {
                         let refuse = match grant_status {
