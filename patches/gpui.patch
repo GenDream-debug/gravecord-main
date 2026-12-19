@@ -7287,17 +7287,17 @@ index 86dc7da..37bf060 100644
 @@ -10,13 +10,14 @@
  use wayland_client::{Connection, protocol::wl_data_offer::WlDataOffer};
  use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1;
-
+ 
 +use crate::linux::clipboard_files;
  use crate::linux::platform::{PIPE_READ_TIMEOUT, read_fd_with_timeout};
  use gpui::{ClipboardEntry, ClipboardItem, Image, ImageFormat, hash};
-
+ 
  /// Text mime types that we'll offer to other programs.
  pub(crate) const TEXT_MIME_TYPES: [&str; 3] =
      ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
 -pub(crate) const FILE_LIST_MIME_TYPE: &str = "text/uri-list";
 +pub(crate) const FILE_LIST_MIME_TYPE: &str = clipboard_files::URI_LIST;
-
+ 
  /// Text mime types that we'll accept from other programs.
  pub(crate) const ALLOWED_TEXT_MIME_TYPES: [&str; 2] = ["text/plain;charset=utf-8", "UTF8_STRING"];
 @@ -93,6 +94,13 @@
@@ -7312,17 +7312,17 @@ index 86dc7da..37bf060 100644
 +            .filter(|mime| self.has_mime_type(mime))
 +            .find_map(|mime| clipboard_files::read(mime, &self.read_bytes(connection, mime)?))
      }
-
+ 
      fn read_text(&self, connection: &Connection) -> Option<ClipboardItem> {
 @@ -201,7 +209,8 @@
          }
-
+ 
          let item = offer
 -            .read_text(&self.connection)
 +            .read_files(&self.connection)
 +            .or_else(|| offer.read_text(&self.connection))
              .or_else(|| offer.read_image(&self.connection))?;
-
+ 
          self.cached_read = Some(item.clone());
 diff --git a/crates/gpui_linux/src/linux/x11/clipboard.rs b/crates/gpui_linux/src/linux/x11/clipboard.rs
 index 9835786..530144d 100644
@@ -7331,25 +7331,25 @@ index 9835786..530144d 100644
 @@ -47,6 +47,7 @@
      wrapper::ConnectionExt as _,
  };
-
+ 
 +use crate::linux::clipboard_files;
  use gpui::{ClipboardItem, Image, ImageFormat, hash};
  use strum::IntoEnumIterator;
-
+ 
 @@ -78,7 +79,8 @@
          TEXT_MIME_UNKNOWN: b"text/plain",
-
+ 
          // HTML: b"text/html",
 -        // URI_LIST: b"text/uri-list",
 +        GNOME_FILES: clipboard_files::GNOME_FILES.as_bytes(),
 +        URI_LIST: clipboard_files::URI_LIST.as_bytes(),
-
+ 
          PNG__MIME: ImageFormat::mime_type(ImageFormat::Png ).as_bytes(),
          JPEG_MIME: ImageFormat::mime_type(ImageFormat::Jpeg).as_bytes(),
 @@ -1037,13 +1039,29 @@
              self.inner.atoms.TEXT_MIME_UNKNOWN,
          ];
-
+ 
 -        // image formats first, as they are more specific, and read will return the first
 -        // format that the contents can be converted to
 -        let mut format_atoms = Vec::with_capacity(image_entries.len() + text_format_atoms.len());
@@ -7362,7 +7362,7 @@ index 9835786..530144d 100644
 +        let files_end = format_atoms.len();
          format_atoms.extend(image_entries.iter().map(|(atom, _)| *atom));
          format_atoms.extend_from_slice(text_format_atoms);
-
+ 
 -        let result = self.inner.read(&format_atoms, selection)?;
 +        let mut result = self.inner.read(&format_atoms, selection)?;
 +        if format_atoms[..files_end].contains(&result.format) {
@@ -7377,7 +7377,7 @@ index 9835786..530144d 100644
 +            // A browser can advertise ordinary web links as text/uri-list.
 +            result = self.inner.read(&format_atoms[files_end..], selection)?;
 +        }
-
+ 
          log::trace!(
              "read clipboard as format {:?}",
 diff --git a/crates/gpui_linux/src/linux/platform.rs b/crates/gpui_linux/src/linux/platform.rs
