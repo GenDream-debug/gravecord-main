@@ -70,6 +70,30 @@ fn blend(base: Rgba, overlay: Rgba) -> Rgba {
     profile_theme::blend_over(base, overlay)
 }
 
+// A cleared local override exposes the underlying Discord theme, if available.
+fn local_theme_draft(
+    pending: Option<Option<[u32; 2]>>,
+    local: Option<[u32; 2]>,
+    discord: Option<[u32; 2]>,
+) -> Option<[u32; 2]> {
+    pending.unwrap_or(local).or(discord)
+}
+
+#[test]
+fn local_theme_draft_prioritizes_edits_and_clear() {
+    let saved = Some([1, 2]);
+    assert_eq!(local_theme_draft(None, saved, None), saved);
+    assert_eq!(
+        local_theme_draft(Some(Some([3, 4])), saved, None),
+        Some([3, 4])
+    );
+    assert_eq!(local_theme_draft(Some(None), saved, None), None);
+    assert_eq!(
+        local_theme_draft(Some(None), saved, Some([5, 6])),
+        Some([5, 6])
+    );
+}
+
 impl Root {
     pub(super) fn profile_editor_palette(&self) -> dm_profile::Palette {
         match self.profile_editor_theme() {
@@ -270,14 +294,18 @@ impl Root {
         if !self.profile_editor_premium() && !self.local_main() {
             return None;
         }
-        match open.pending.theme_colors {
-            Some(pending) => pending,
-            None => self
-                .local_main()
-                .then_some(self.local.data.theme_colors)
-                .flatten()
-                .or_else(|| open.preview_theme_colors()),
+        if self.local_main() {
+            return local_theme_draft(
+                open.pending.theme_colors,
+                self.local.data.theme_colors,
+                self.profile_editor_premium()
+                    .then_some(open.saved.theme_colors)
+                    .flatten(),
+            );
         }
+        open.pending
+            .theme_colors
+            .unwrap_or_else(|| open.preview_theme_colors())
     }
 
     fn profile_editor_card(

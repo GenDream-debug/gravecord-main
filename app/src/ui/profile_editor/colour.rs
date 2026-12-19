@@ -524,6 +524,7 @@ impl Root {
             cx.notify();
             return;
         }
+        let local = self.local_main();
         let preview_theme = self
             .profile_editor
             .as_ref()
@@ -551,7 +552,11 @@ impl Root {
                     } else {
                         open.pending.theme_colors = apply_theme_color_pick(
                             open.pending.theme_colors,
-                            open.saved.theme_colors,
+                            if local {
+                                self.local.data.theme_colors
+                            } else {
+                                open.saved.theme_colors
+                            },
                             preview_theme,
                             slot,
                             rgb,

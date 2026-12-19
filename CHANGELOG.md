@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.5 - 2026-12-19
+
+### Highlights
+- **Outfits tab portraiture**: saved outfits now render a full live profile portrait (banner, avatar and avatar decoration, nameplate, display name style, theme colours, profile effect and profile frame with overflow layers) instead of a compact thumbnail, with responsive card widths, paginated grids (9 outfits per page) and bounded loading/pinning of preview media. Preview images are cached per outfit without replacing the equipped avatar or banner, failures are remembered per image and retried when returning to the Outfits section.
+- **Local theme colours**: with the local `LocalCosmetics` plugin active, theme colours can be edited and cleared directly in the profile editor without Nitro. Clearing a local override exposes the underlying Discord theme in the preview, and pending theme colour changes are split into local storage so they are never written to Discord.
+
+### Tests
+- Added coverage for outfit grid width/pagination constraints, outfit preset serialization and legacy defaults, local theme draft/clear precedence, and local-only theme colour saving.
+
 ## 0.6.4 - 2026-12-19
 
 ### Highlights

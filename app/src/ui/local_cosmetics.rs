@@ -131,6 +131,9 @@ pub(super) struct State {
     pub pins: HashSet<String>,
     pub returning: Option<super::profile_editor::Open>,
     pub media: HashMap<(Id, &'static str), String>,
+    pub outfit_page: usize,
+    outfit_loading: HashSet<String>,
+    outfit_failed: HashSet<String>,
     pub media_by_source: HashMap<String, String>,
     pub media_sources: HashMap<(Id, &'static str), String>,
     pub media_status: HashMap<(Id, &'static str), MediaHydration>,
@@ -208,6 +211,66 @@ impl Root {
         self.local_cosmetics_for(id)?;
         let key = self.local.media.get(&(id, slot))?;
         Some((key.clone(), self.images.get(key)?.clone()))
+    }
+
+    // Inactive presets are not active media slots. Reuse their image keys without
+    // changing the owner's equipped avatar/banner or blocking the render thread.
+    pub(super) fn outfit_media(
+        &mut self,
+        slot: &'static str,
+        source: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<(String, Arc<gpui::Image>)> {
+        let owner = self.local.owner?;
+        self.local_self(owner)?;
+        if let Some(media) = self.local_media_by_source(source) {
+            return Some(media);
+        }
+        if !assets::valid(source) {
+            return None;
+        }
+        let key = local_media_key(owner, slot, source);
+        if let Some(image) = self.images.get(&key).cloned() {
+            return Some((key, image));
+        }
+        if self.local.outfit_loading.len() >= 4
+            || self.local.outfit_failed.contains(&key)
+            || !self.local.outfit_loading.insert(key.clone())
+        {
+            return None;
+        }
+        let source = source.to_owned();
+        let task = cx.background_executor().spawn(async move {
+            let bytes =
+                assets::disk_cache_read(&source).or_else(|| assets::read_detailed(&source).ok())?;
+            Some(if assets::animated(&bytes) {
+                bytes
+            } else {
+                downscale_static_if_needed(bytes, slot)
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let bytes = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.local.outfit_loading.remove(&key);
+                if this.local_self(owner).is_none() {
+                    return;
+                }
+                if let Some(bytes) = bytes {
+                    this.images
+                        .insert(key.clone(), image_from_hydrated_bytes(&key, bytes));
+                } else {
+                    this.local.outfit_failed.insert(key);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        None
+    }
+
+    pub(super) fn retry_outfit_images(&mut self) {
+        self.local.outfit_failed.clear();
     }
 
     pub(super) fn local_media_by_source(&self, source: &str) -> Option<(String, Arc<gpui::Image>)> {

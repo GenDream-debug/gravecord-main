@@ -952,6 +952,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn outfit_roundtrip_and_legacy_defaults() {
+        let legacy: CosmeticPreset =
+            serde_json::from_str(r#"{"cosmetics":{"profile_frame_sku":12}}"#).unwrap();
+        assert_eq!(legacy.cosmetics.profile_frame_sku, Some(12));
+        assert_eq!(legacy.cosmetics.theme_colors, None);
+        assert_eq!(legacy.cosmetics.name_style, None);
+        let mut store = PersonalQolStore::default();
+        let mut look = UserCosmetics {
+            avatar_decoration: Some(AvatarDecoration {
+                sku_id: 42,
+                asset: Some("asset".into()),
+                expires_at: None,
+            }),
+            nameplate_picture: Some("777".into()),
+            nameplate_palette: Some("sky".into()),
+            profile_effect_sku: Some(3),
+            profile_frame_sku: Some(4),
+            banner: Some("banner.gif".into()),
+            custom_avatar: Some("avatar.webp".into()),
+            theme_colors: Some([1, 2]),
+            name_style: Some(DisplayNameStyles {
+                font_id: 8,
+                effect_id: 3,
+                colors: vec![123],
+            }),
+        };
+        assert_eq!(
+            store
+                .save_preset("p".into(), "Cozy", look.clone(), 1)
+                .unwrap()
+                .cosmetics,
+            look
+        );
+        look.theme_colors = Some([3, 4]);
+        look.name_style.as_mut().unwrap().colors = vec![456];
+        assert!(store.update_preset("p", look.clone(), 2));
+        let loaded: PersonalQolStore =
+            serde_json::from_slice(&serde_json::to_vec(&store).unwrap()).unwrap();
+        assert_eq!(loaded.presets[0].cosmetics, look);
+    }
+
+    #[test]
     fn local_cosmetics_legacy_defaults_and_account_isolation() {
         let c: UserCosmetics =
             serde_json::from_str(r#"{"theme_colors":[1,2],"profile_frame_sku":30}"#).unwrap();

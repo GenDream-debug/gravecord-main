@@ -808,6 +808,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn local_cosmetics_theme_only_is_dirty_but_never_writes_to_discord() {
+        let mut local = crate::plugins::local_cosmetics::UserCosmetics::default();
+        for colors in [Some([1, 2]), Some([1, 3]), None] {
+            let mut pending = Pending::new(None);
+            pending.theme_colors = Some(colors);
+            assert!(!pending.is_empty());
+            pending.split_local(&mut local);
+            assert_eq!(local.theme_colors, colors);
+            assert!(pending.is_empty());
+            assert!(pending.writes(&Equipped::default()).is_empty());
+        }
+    }
+
+    #[test]
     fn local_cosmetics_split_never_sends_premium_fields() {
         let mut p = Pending::new(None);
         p.theme_colors = Some(Some([1, 2]));

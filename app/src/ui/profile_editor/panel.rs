@@ -154,6 +154,16 @@ impl Root {
     /// its own saved or pending theme colours.
     pub(super) fn profile_editor_theme_affordance(&self) -> Option<bool> {
         let open = self.profile_editor.as_ref()?;
+        if self.local_main() {
+            return (open.mode == Mode::Main
+                && open.saving.is_none()
+                && open
+                    .pending
+                    .theme_colors
+                    .unwrap_or(self.local.data.theme_colors)
+                    .is_some())
+            .then_some(true);
+        }
         if open.mode != Mode::Main
             || open.saving.is_some()
             || !self.profile_editor_premium()
@@ -169,8 +179,14 @@ impl Root {
         if self.profile_editor_theme_affordance().is_none() {
             return;
         }
+        let local = self.local_main();
         if let Some(open) = self.profile_editor.as_mut() {
-            open.pending.theme_colors = open.saved.theme_colors.map(|_| None);
+            let saved = if local {
+                self.local.data.theme_colors
+            } else {
+                open.saved.theme_colors
+            };
+            open.pending.theme_colors = saved.map(|_| None);
             if open
                 .color_picker
                 .as_ref()
@@ -1303,7 +1319,7 @@ impl Root {
         if slot >= 2 {
             return;
         }
-        let premium = self.profile_editor_premium();
+        let premium = self.profile_editor_premium() || self.local_main();
         let Some(open) = self.profile_editor.as_ref() else {
             return;
         };
@@ -1345,15 +1361,12 @@ impl Root {
         if open.mode == Mode::Nitro {
             return open.trying.theme_colors();
         }
-        open.pending
-            .theme_colors
-            .flatten()
-            .or_else(|| {
-                self.local_main()
-                    .then_some(self.local.data.theme_colors)
-                    .flatten()
-            })
-            .or_else(|| open.preview_theme_colors())
+        let colors = if self.local_main() {
+            self.profile_editor_theme()
+        } else {
+            open.preview_theme_colors()
+        };
+        colors
             .or_else(|| self.avatar_palette_pair(user))
             .unwrap_or_else(|| {
                 let banner = self.profile_editor_banner_color(open, user);

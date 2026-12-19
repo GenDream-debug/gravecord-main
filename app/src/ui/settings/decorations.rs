@@ -24,6 +24,11 @@ use gpui::{
     linear_color_stop, linear_gradient, prelude::*, px, rgba,
 };
 
+fn outfit_width(width: f32) -> f32 {
+    let columns = ((width + 10.) / 230.).floor().max(1.);
+    ((width + 10.) / columns - 10.).floor().clamp(1., 260.)
+}
+
 fn effect_rect(w: f32, h: f32) -> (f32, f32) {
     let width = w.min(h * 300. / 468.);
     (width, width * 468. / 300.)
@@ -2869,13 +2874,280 @@ impl Root {
         }
     }
 
+    fn outfit_art(
+        &mut self,
+        slot: &'static str,
+        source: Option<&str>,
+        size: (f32, f32),
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let src = source?;
+        let (key, image) = if matches!(slot, "plate" | "decoration") && !assets::valid(src) {
+            let url = if let Ok(id) = src.parse::<Id>() {
+                catalog::art(id, false)
+            } else if slot == "decoration"
+                && !src.is_empty()
+                && src
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            {
+                format!(
+                    "https://cdn.discordapp.com/avatar-decoration-presets/{src}.png?size=160&passthrough=false"
+                )
+            } else {
+                return None;
+            };
+            let key = format!("local-preview:{url}");
+            self.request_image(key.clone(), url);
+            (key.clone(), self.images.get(&key)?.clone())
+        } else {
+            self.outfit_media(slot, src, cx)?
+        };
+        self.local.pins.insert(key.clone());
+        let scale = window.scale_factor().max(1.);
+        if assets::animated(image.bytes()) && !crate::ui::motion::reduced() {
+            let pixels = (
+                (size.0 * scale).round() as u32,
+                (size.1 * scale).round() as u32,
+            );
+            Some(self.media_tile(
+                &format!("local-tile:outfit:{key}:{}x{}", pixels.0, pixels.1),
+                image,
+                crate::ui::gif_tiles::TileLook {
+                    pixels,
+                    radius: if slot == "avatar" { size.0 / 2. } else { 0. },
+                    cover: true,
+                    post: None,
+                    wanted: true,
+                },
+                cx,
+            ))
+        } else {
+            Some(
+                img(image)
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Cover)
+                    .into_any_element(),
+            )
+        }
+    }
+
+    fn outfit_portrait(
+        &mut self,
+        preset: &crate::plugins::local_cosmetics::CosmeticPreset,
+        available: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let c = &preset.cosmetics;
+        let user = self.stores.current_user.clone().unwrap_or_default();
+        let frame = c
+            .profile_frame_sku
+            .and_then(|id| self.hydrate_studio_frame(id));
+        let w = frame.as_ref().map_or(available, |f| {
+            available * available / f.frame_box(available).1.max(1.)
+        });
+        let h = 248.;
+        let (top, bottom) = frame.as_ref().map_or((0., 0.), |f| {
+            (f.overflow_top * f.scale(w), f.overflow_bottom * f.scale(w))
+        });
+        let (back, front) = frame
+            .as_ref()
+            .map(|f| self.frame_layers(f, w, Some(h), FrameSurface::Preview, 1000.))
+            .unwrap_or_default();
+        let [a, b] = c.theme_colors.unwrap_or([0x343753, 0x191b25]);
+        let theme = ProfileTheme::new((a, b), None, crate::ui::theme(), false);
+        let (start, end) = theme.card_gradient_stops();
+        let banner = self.outfit_art("banner", c.banner.as_deref(), (w, 96.), window, cx);
+        let avatar = if c.custom_avatar.is_some() {
+            self.outfit_art("avatar", c.custom_avatar.as_deref(), (72., 72.), window, cx)
+        } else {
+            let (key, url) = crate::ui::avatar_source(&user);
+            self.request_image(key.clone(), url);
+            self.images.get(&key).cloned().map(|i| {
+                img(i)
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Cover)
+                    .into_any_element()
+            })
+        };
+        let deco = c.avatar_decoration.as_ref().and_then(|d| {
+            let sku = d.sku_id.to_string();
+            self.outfit_art(
+                "decoration",
+                Some(d.asset.as_deref().filter(|v| !v.is_empty()).unwrap_or(&sku)),
+                (88., 88.),
+                window,
+                cx,
+            )
+        });
+        let plate = self.outfit_art(
+            "plate",
+            c.nameplate_picture.as_deref(),
+            (w - 20., 56.),
+            window,
+            cx,
+        );
+        let base = Nameplate {
+            sku_id: 0,
+            label: String::new(),
+            palette: c.nameplate_palette.clone().unwrap_or_default(),
+        }
+        .background(false)
+        .unwrap_or(0x191b25);
+        let effect = c.profile_effect_sku.and_then(|sku| {
+            if let Some(fx) = self.local.catalog.effects.get(&sku) {
+                let mut pe = self.profile_effects.borrow_mut();
+                if pe.store.get(sku).is_none() {
+                    pe.store.insert_for(sku, fx.clone());
+                }
+            }
+            self.profile_effect_layer(
+                &format!("outfit:{}", preset.id),
+                sku,
+                crate::ui::profile_effects::Surface::profile(w, false).without_intro_delay(),
+                window,
+                cx,
+            )
+        });
+        let portrait = div()
+            .relative()
+            .size_full()
+            .rounded(px(9.))
+            .overflow_hidden()
+            .bg(linear_gradient(
+                180.,
+                linear_color_stop(start, 0.),
+                linear_color_stop(end, 1.),
+            ))
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .h(px(96.))
+                    .overflow_hidden()
+                    .bg(linear_gradient(
+                        135.,
+                        linear_color_stop(rgba((a << 8) | 255), 0.),
+                        linear_color_stop(rgba((b << 8) | 255), 1.),
+                    ))
+                    .children(banner),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(14.))
+                    .top(px(56.))
+                    .size(px(80.))
+                    .rounded_full()
+                    .bg(start)
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(4.))
+                            .top(px(4.))
+                            .size(px(72.))
+                            .rounded_full()
+                            .overflow_hidden()
+                            .bg(rgba(0x5865f2ff))
+                            .children(avatar),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(-4.))
+                            .top(px(-4.))
+                            .size(px(88.))
+                            .children(deco),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(10.))
+                    .right(px(10.))
+                    .top(px(158.))
+                    .h(px(56.))
+                    .rounded(px(8.))
+                    .overflow_hidden()
+                    .bg(rgba((base << 8) | 220))
+                    .children(plate)
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .bg(linear_gradient(
+                                90.,
+                                linear_color_stop(rgba(0x00000088), 0.),
+                                linear_color_stop(rgba(0x00000018), 1.),
+                            ))
+                            .px(px(10.))
+                            .flex()
+                            .flex_col()
+                            .justify_center()
+                            .text_color(rgba(0xffffffff))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(15.))
+                                    .font_weight(FontWeight(700.))
+                                    .child(name_styles::name(
+                                        format!("outfit-name-{}", preset.id),
+                                        user.display_name().to_owned(),
+                                        c.name_style
+                                            .as_ref()
+                                            .or(user.display_name_styles.as_deref()),
+                                        name_styles::Display::Animated,
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(11.))
+                                    .child(format!("@{}", user.username)),
+                            ),
+                    ),
+            )
+            .children(effect);
+        div()
+            .flex_none()
+            .flex()
+            .justify_center()
+            .pt(px(top + 6.))
+            .pb(px(bottom + 6.))
+            .child(
+                div()
+                    .relative()
+                    .w(px(w))
+                    .h(px(h))
+                    .children(back)
+                    .child(portrait)
+                    .children(front),
+            )
+            .into_any_element()
+    }
+
     fn render_outfits_tab(
-        &self,
+        &mut self,
+        window: &Window,
         width: f32,
         fields: &[Entity<Editor>],
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let presets = self.local.qol.presets.clone();
+        // Bound simultaneous effect instances and pinned media, even for large libraries.
+        const PAGE: usize = 9;
+        self.local.pins.clear();
+        let pages = self.local.qol.presets.len().div_ceil(PAGE);
+        let page = self.local.outfit_page.min(pages.saturating_sub(1));
+        self.local.outfit_page = page;
+        let presets = self.local.qol.presets[page * PAGE..]
+            .iter()
+            .take(PAGE)
+            .cloned()
+            .collect::<Vec<_>>();
         let auto_pub = self.local.qol.auto_publish_presets;
         let editing_id = self.local.editing_preset_id.clone();
 
@@ -2940,35 +3212,28 @@ impl Root {
             return col.into_any_element();
         }
 
-        let card_w = if width >= 540. {
-            ((width - 10.) / 2.).floor()
-        } else {
-            width
-        };
+        if pages > 1 {
+            let mut nav = row();
+            for index in 0..pages {
+                nav = nav.child(button(
+                    SharedString::from(format!("outfit-page-{index}")),
+                    SharedString::from((index + 1).to_string()),
+                    index == page,
+                    move |this, cx| {
+                        this.local.outfit_page = index;
+                        cx.notify();
+                    },
+                    cx,
+                ));
+            }
+            col = col.child(nav);
+        }
+        let card_w = outfit_width(width);
         let mut grid = div().flex().flex_wrap().gap(px(10.));
 
         for preset in presets {
             let is_active = self.local.data == preset.cosmetics;
             let is_renaming = editing_id.as_deref() == Some(preset.id.as_str());
-            let [a, b] = preset
-                .cosmetics
-                .theme_colors
-                .unwrap_or([0x343753, 0x191b25]);
-            let banner_img = preset
-                .cosmetics
-                .banner
-                .as_deref()
-                .and_then(|src| self.local_media_by_source(src).map(|(_, img)| img));
-            let banner_animated = banner_img
-                .as_ref()
-                .is_some_and(|i| assets::animated(i.bytes()))
-                || preset
-                    .cosmetics
-                    .banner
-                    .as_deref()
-                    .is_some_and(|u| u.to_ascii_lowercase().contains(".gif"));
-            let badges = preset.cosmetics.badge_chips(banner_animated);
-
             let pid_equip = preset.id.clone();
             let pid_share = preset.id.clone();
             let pid_update = preset.id.clone();
@@ -2993,62 +3258,16 @@ impl Root {
                 .flex()
                 .flex_col();
 
-            // Mini preview thumbnail.
-            card = card.child(
-                div()
-                    .relative()
-                    .w_full()
-                    .h(px(68.))
-                    .overflow_hidden()
-                    .bg(linear_gradient(
-                        135.,
-                        linear_color_stop(rgba((a << 8) | 255), 0.),
-                        linear_color_stop(rgba((b << 8) | 255), 1.),
-                    ))
-                    .when_some(banner_img, |d, image| {
-                        d.child(
-                            img(image)
-                                .absolute()
-                                .inset_0()
-                                .size_full()
-                                .object_fit(gpui::ObjectFit::Cover),
-                        )
-                    })
-                    .child(div().absolute().inset_0().bg(linear_gradient(
-                        180.,
-                        linear_color_stop(rgba(0x00000010), 0.),
-                        linear_color_stop(rgba(0x050610cc), 1.),
-                    )))
-                    .when(is_active, |d| {
-                        d.child(div().absolute().top(px(6.)).right(px(6.)).child(chip(
-                            "Equipped ✓",
-                            0x23a559ee,
-                            0xffffffff,
-                        )))
-                    })
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom(px(6.))
-                            .left(px(8.))
-                            .right(px(8.))
-                            .flex()
-                            .flex_wrap()
-                            .gap(px(4.))
-                            .children(if badges.is_empty() {
-                                vec![chip("Default", 0xffffff22, 0xffffffff)]
-                            } else {
-                                badges
-                                    .into_iter()
-                                    .take(4)
-                                    .map(|lbl| chip(lbl, 0x0b0d14bb, 0xffffffff))
-                                    .collect()
-                            }),
-                    ),
-            );
-
-            // Body: name (or inline rename) + clean 1-click buttons.
-            let mut body = div().p(px(10.)).flex().flex_col().gap(px(8.));
+            card = card.child(self.outfit_portrait(&preset, (card_w - 16.).max(40.), window, cx));
+            let mut body = div()
+                .mt_auto()
+                .p(px(10.))
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .when(is_active, |d| {
+                    d.child(row().child(chip("Equipped ✓", 0x23a559ee, 0xffffffff)))
+                });
             if is_renaming {
                 body = body.child(
                     row()
@@ -3857,6 +4076,7 @@ impl Root {
                     .child(div().truncate().child(label))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.local.section = sec;
+                        this.retry_outfit_images();
                         this.local.reset_menu_open = false;
                         cx.notify();
                     })),
@@ -3871,7 +4091,9 @@ impl Root {
                 let inner_w = width.min(860.);
                 let scroll = self.local.studio_page_scroll.clone();
                 let content = match active_section {
-                    StudioSection::Outfits => self.render_outfits_tab(inner_w, &fields, cx),
+                    StudioSection::Outfits => {
+                        self.render_outfits_tab(window, (width - 14.).min(inner_w), &fields, cx)
+                    }
                     StudioSection::FriendsSync => self.render_friends_sync_tab(&fields, cx),
                     StudioSection::Studio => unreachable!(),
                 };
@@ -3913,6 +4135,22 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outfit_grid_reserves_gaps_and_caps_portrait_width() {
+        for (width, columns) in [
+            (180., 1.),
+            (449., 1.),
+            (450., 2.),
+            (680., 3.),
+            (860., 3.),
+            (910., 4.),
+        ] {
+            let card = outfit_width(width);
+            assert!((220f32.min(width)..=260.).contains(&card));
+            assert!(card * columns + 10. * (columns - 1.) <= width);
+        }
+    }
 
     #[test]
     fn nameplate_catalog_layout_uses_wide_non_squished_strips() {
