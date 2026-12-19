@@ -144,6 +144,8 @@ fn import_ours(state: &mut State, file: &Value) -> Report {
     let theirs = State::from_value(file);
     let mut report = Report::default();
     state.master = theirs.master;
+    state.default_core_plugins_v1_migrated =
+        state.default_core_plugins_v1_migrated || theirs.default_core_plugins_v1_migrated;
     for (id, entry) in theirs.plugins {
         apply(
             state,

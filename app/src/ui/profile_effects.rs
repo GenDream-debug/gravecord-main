@@ -53,9 +53,11 @@ const HOVER_OPACITY: f32 = 0.35;
 /// Most decoded bytes of one clip. A clip that would be larger is drawn from smaller frames.
 const CLIP_BUDGET: usize = 8 * 1024 * 1024;
 /// Most decoded bytes of all clips together.
-const DECODED_BUDGET: usize = 12 * 1024 * 1024;
+const DECODED_BUDGET: usize = 20 * 1024 * 1024;
 /// Most downloaded bytes kept for reuse across an active multi-layer effect (dropped after [`IDLE_RELEASE`]).
-const ENCODED_BUDGET: usize = 16 * 1024 * 1024;
+const ENCODED_BUDGET: usize = 24 * 1024 * 1024;
+/// Pause between restarts of purely one-shot (`loop: false`) profile effects when no `loopDelay` is provided.
+const ONE_SHOT_LOOP_PAUSE_MS: f64 = 700.;
 /// With no effect on screen for this long, the downloaded layers are let go as well; they are fetched again when an
 /// effect is shown.
 const IDLE_RELEASE: Duration = Duration::from_secs(10);
@@ -82,6 +84,8 @@ pub(super) struct Surface {
     pub use_thumbnail: bool,
     /// `delayIntro`.
     pub delay_intro: bool,
+    /// Ignore finite APNG/WebP loop counts and restart purely one-shot (`loop: false`) effect sequences infinitely.
+    pub infinite_loop: bool,
     dm_user: Option<Id>,
 }
 
@@ -97,6 +101,7 @@ impl Surface {
             shop_preview: false,
             use_thumbnail: false,
             delay_intro: true,
+            infinite_loop: true,
             dm_user: None,
         }
     }
@@ -121,6 +126,7 @@ impl Surface {
             shop_preview: true,
             use_thumbnail: true,
             delay_intro: true,
+            infinite_loop: true,
             dm_user: None,
         }
     }
@@ -262,6 +268,27 @@ impl Clip {
         }
         let within = local_ms.rem_euclid(self.total_ms);
         let index = self.frame_at(local_ms);
+        Some((self.ends_ms[index] - within).max(1.))
+    }
+
+    /// Infinite-looping variant of [`Self::frame_at`] that ignores finite APNG/WebP `num_plays`.
+    fn frame_at_infinite(&self, local_ms: f64) -> usize {
+        if self.frames.len() <= 1 || self.total_ms <= 0. {
+            return 0;
+        }
+        let within = local_ms.rem_euclid(self.total_ms);
+        self.ends_ms
+            .partition_point(|end| *end <= within)
+            .min(self.frames.len() - 1)
+    }
+
+    /// Infinite-looping variant of [`Self::next_change`] that always schedules the next frame wrap.
+    fn next_change_infinite(&self, local_ms: f64) -> Option<f64> {
+        if self.frames.len() <= 1 || self.total_ms <= 0. {
+            return None;
+        }
+        let within = local_ms.rem_euclid(self.total_ms);
+        let index = self.frame_at_infinite(local_ms);
         Some((self.ends_ms[index] - within).max(1.))
     }
 }
@@ -504,6 +531,107 @@ fn layer_toggle(layer: &EffectLayer, time_ms: f64) -> Option<f64> {
     } else {
         cycle - within
     })
+}
+
+fn effect_is_one_shot(effect: &ProfileEffect) -> bool {
+    !effect.layers.is_empty() && !effect.layers.iter().any(|l| l.looping)
+}
+
+fn one_shot_sequence_and_cycle_ms(effect: &ProfileEffect) -> Option<(f64, f64)> {
+    if !effect_is_one_shot(effect) {
+        return None;
+    }
+    let sequence_end = effect
+        .layers
+        .iter()
+        .map(|l| l.start_ms + l.duration_ms.max(0.))
+        .fold(0., f64::max);
+    if sequence_end <= 0. {
+        return None;
+    }
+    let pause_ms = effect
+        .layers
+        .iter()
+        .filter_map(|l| l.loop_delay_ms.filter(|d| *d > 0.))
+        .reduce(f64::max)
+        .map_or(ONE_SHOT_LOOP_PAUSE_MS, |d| d.clamp(300., 1500.));
+    Some((sequence_end, sequence_end + pause_ms))
+}
+
+fn effective_clock_for_effect(effect: &ProfileEffect, raw_time_ms: f64) -> (f64, u64) {
+    if let Some((_seq_end, cycle_ms)) = one_shot_sequence_and_cycle_ms(effect)
+        && raw_time_ms >= 0.
+    {
+        let cycle_idx = (raw_time_ms / cycle_ms).floor() as u64;
+        let wrapped = raw_time_ms - (cycle_idx as f64) * cycle_ms;
+        return (wrapped, cycle_idx);
+    }
+    (raw_time_ms, 0)
+}
+
+fn infinite_layer_local_time(
+    effect: &ProfileEffect,
+    layer: &EffectLayer,
+    raw_time_ms: f64,
+) -> Option<f64> {
+    if effect_is_one_shot(effect) {
+        if one_shot_sequence_and_cycle_ms(effect).is_none() {
+            return (raw_time_ms >= layer.start_ms)
+                .then_some((raw_time_ms - layer.start_ms).max(0.));
+        }
+        let (wrapped, _) = effective_clock_for_effect(effect, raw_time_ms);
+        layer.local_time(wrapped)
+    } else {
+        layer.local_time(raw_time_ms)
+    }
+}
+
+fn infinite_layer_toggle(
+    effect: &ProfileEffect,
+    layer: &EffectLayer,
+    raw_time_ms: f64,
+) -> Option<f64> {
+    if let Some((_seq_end, cycle_ms)) = one_shot_sequence_and_cycle_ms(effect) {
+        if raw_time_ms < 0. {
+            return Some(-raw_time_ms + layer.start_ms);
+        }
+        let (wrapped, _) = effective_clock_for_effect(effect, raw_time_ms);
+        if wrapped < layer.start_ms {
+            Some(layer.start_ms - wrapped)
+        } else if wrapped <= layer.start_ms + layer.duration_ms {
+            Some((layer.start_ms + layer.duration_ms - wrapped) + 1.)
+        } else {
+            Some((cycle_ms - wrapped).max(1.) + layer.start_ms)
+        }
+    } else if effect_is_one_shot(effect) {
+        None
+    } else {
+        layer_toggle(layer, raw_time_ms)
+    }
+}
+
+fn infinite_layer_needed(effect: &ProfileEffect, layer: &EffectLayer, raw_time_ms: f64) -> bool {
+    if effect_is_one_shot(effect) {
+        raw_time_ms >= layer.start_ms - LOOKAHEAD_MS
+    } else {
+        layer_needed(layer, raw_time_ms)
+    }
+}
+
+fn infinite_stream_run_index(effect: &ProfileEffect, layer: &EffectLayer, raw_time_ms: f64) -> u64 {
+    if let Some((seq_end, _cycle_ms)) = one_shot_sequence_and_cycle_ms(effect) {
+        if raw_time_ms < 0. {
+            return 0;
+        }
+        let (wrapped, cycle_idx) = effective_clock_for_effect(effect, raw_time_ms);
+        if wrapped > seq_end {
+            cycle_idx + 1
+        } else {
+            cycle_idx
+        }
+    } else {
+        stream_run_index(layer, raw_time_ms)
+    }
 }
 
 /// Whether a layer's frames are needed at `time_ms`: from `LOOKAHEAD_MS` before it starts until it has run to its end,
@@ -903,8 +1031,11 @@ impl Root {
             return None;
         }
         let visible = super::memory_release::window_effectively_visible(window);
-        let always = super::plugin_hooks::always_animate_enabled()
-            && !super::voice_video::is_fake_unfocused();
+        let pace = super::perf::min_frame_interval(window.is_window_active(), visible);
+        let always = (super::plugin_hooks::always_animate_enabled()
+            || crate::plugin_on!("LocalCosmetics"))
+            && !super::voice_video::is_fake_unfocused()
+            && pace.is_some();
         let focused = super::motion::effective_focus(
             window.is_window_active() || self.profile_effects.borrow().harness.is_some(),
             visible,
@@ -963,7 +1094,7 @@ impl Root {
             let visible_mode = mode(&effect, &surface, true, reduced);
             let mut suspended = false;
             let mut play_now = now;
-            let single_pass = instance.dm.is_some() && frozen.is_none();
+            let single_pass = instance.dm.is_some() && !surface.infinite_loop && frozen.is_none();
             if single_pass && let Some(dm) = &mut instance.dm {
                 // Turning motion off ends the current presentation. It must
                 // not start over if the setting is toggled on the same card.
@@ -1103,7 +1234,11 @@ impl Root {
                         if single_pass && let Some(dm) = &instance.dm {
                             return dm.needs(*index, layer, clock_ms);
                         }
-                        layer_needed(layer, clock_ms)
+                        if surface.infinite_loop {
+                            infinite_layer_needed(&effect, layer, clock_ms)
+                        } else {
+                            layer_needed(layer, clock_ms)
+                        }
                     })
                     .map(|(index, layer)| {
                         (index, layer.source(instance.pick).to_owned(), pixel_width)
@@ -1214,13 +1349,22 @@ impl Root {
                             }
                             continue;
                         }
-                        let run_index = stream_run_index(&effect.layers[*index], clock_ms);
+                        let run_index = if surface.infinite_loop {
+                            infinite_stream_run_index(&effect, &effect.layers[*index], clock_ms)
+                        } else {
+                            stream_run_index(&effect.layers[*index], clock_ms)
+                        };
                         let tile_key = format!("pe-stream:{key}:{sku}:{index}:{run_index}");
                         let has_frame = self
                             .gif_tiles
                             .borrow()
                             .has_frame_for(&tile_key, &image, pixels, false);
-                        if !has_frame || effect.layers[*index].local_time(clock_ms).is_none() {
+                        let active_now = if surface.infinite_loop {
+                            infinite_layer_local_time(&effect, &effect.layers[*index], clock_ms)
+                        } else {
+                            effect.layers[*index].local_time(clock_ms)
+                        };
+                        if !has_frame || active_now.is_none() {
                             warm_streams.push((tile_key, image.clone(), pixels));
                         }
                         instance.stream_urls.push(url.clone());
@@ -1312,7 +1456,12 @@ impl Root {
                                     continue;
                                 }
                             }
-                            if let Some(ms) = layer_toggle(layer, time_ms) {
+                            let toggle_ms = if surface.infinite_loop && !single_pass {
+                                infinite_layer_toggle(&effect, layer, time_ms)
+                            } else {
+                                layer_toggle(layer, time_ms)
+                            };
+                            if let Some(ms) = toggle_ms {
                                 soonest(ms);
                             }
                             if time_ms < layer.start_ms - LOOKAHEAD_MS {
@@ -1339,13 +1488,21 @@ impl Root {
                             {
                                 // A static layer can stay on screen until its replacement arrives.
                                 0.
-                            } else if let Some(time) = layer.local_time(time_ms) {
+                            } else if let Some(time) = if surface.infinite_loop && !single_pass {
+                                infinite_layer_local_time(&effect, layer, time_ms)
+                            } else {
+                                layer.local_time(time_ms)
+                            } {
                                 time
                             } else {
                                 continue;
                             };
                             if let Some((info, image)) = streamed.get(&index) {
-                                let run_index = stream_run_index(layer, time_ms);
+                                let run_index = if surface.infinite_loop && !single_pass {
+                                    infinite_stream_run_index(&effect, layer, time_ms)
+                                } else {
+                                    stream_run_index(layer, time_ms)
+                                };
                                 let width = surface.width;
                                 let height = width * info.height as f32 / info.width as f32;
                                 layers.push((
@@ -1366,8 +1523,15 @@ impl Root {
                             let Some(clip) = clips.get(&index) else {
                                 continue;
                             };
-                            let frame_index = clip.frame_at(local);
-                            if let Some(ms) = clip.next_change(local) {
+                            let (frame_index, next_ms) = if surface.infinite_loop && !single_pass {
+                                (
+                                    clip.frame_at_infinite(local),
+                                    clip.next_change_infinite(local),
+                                )
+                            } else {
+                                (clip.frame_at(local), clip.next_change(local))
+                            };
+                            if let Some(ms) = next_ms {
                                 soonest(ms);
                             }
                             alive.insert(index);
@@ -2351,5 +2515,74 @@ mod tests {
             Some(Mode::Live),
             Mode::Still { thumbnail: false }
         ));
+    }
+
+    #[test]
+    fn clip_infinite_playback_ignores_finite_num_plays() {
+        let once = clip(&[100., 300., 600.], 1);
+        // Total duration is 600ms; infinite playback must keep cycling at 1x, 2x, and 5x.
+        assert_eq!(once.frame_at_infinite(600.), 0);
+        assert_eq!(once.frame_at_infinite(700.), 1);
+        assert_eq!(once.frame_at_infinite(1200. + 350.), 2);
+        assert_eq!(once.frame_at_infinite(3000. + 50.), 0);
+        assert_eq!(once.next_change_infinite(600.), Some(100.));
+        assert_eq!(once.next_change_infinite(1200. + 150.), Some(150.));
+        assert_eq!(once.next_change_infinite(3000. + 500.), Some(100.));
+    }
+
+    #[test]
+    fn one_shot_multi_layer_effects_restart_infinitely_and_never_dead_end() {
+        let doom = ProfileEffect {
+            sku_id: 999,
+            title: "Doctor Doom (Energy)".to_owned(),
+            layers: vec![
+                EffectLayer {
+                    looping: false,
+                    start_ms: 0.,
+                    duration_ms: 2000.,
+                    ..EffectLayer::default()
+                },
+                EffectLayer {
+                    looping: false,
+                    start_ms: 500.,
+                    duration_ms: 2500.,
+                    ..EffectLayer::default()
+                },
+            ],
+            ..ProfileEffect::default()
+        };
+        assert!(effect_is_one_shot(&doom));
+        // Sequence ends at 3000ms, default pause 700ms -> cycle = 3700ms.
+        assert_eq!(one_shot_sequence_and_cycle_ms(&doom), Some((3000., 3700.)));
+
+        for cycle in [0., 1., 2., 5.] {
+            let base = cycle * 3700.;
+            // Active during sequence.
+            assert_eq!(
+                infinite_layer_local_time(&doom, &doom.layers[0], base + 100.),
+                Some(100.)
+            );
+            assert_eq!(
+                infinite_layer_local_time(&doom, &doom.layers[1], base + 600.),
+                Some(100.)
+            );
+            // Pause window keeps layer needed and schedules a wake deadline for next restart.
+            assert_eq!(
+                infinite_layer_local_time(&doom, &doom.layers[0], base + 3200.),
+                None
+            );
+            assert!(infinite_layer_needed(&doom, &doom.layers[0], base + 3200.));
+            assert!(infinite_layer_toggle(&doom, &doom.layers[0], base + 3200.).is_some());
+            assert!(infinite_layer_toggle(&doom, &doom.layers[1], base + 3200.).is_some());
+            // Stream pre-warms next cycle during pause window.
+            assert_eq!(
+                infinite_stream_run_index(&doom, &doom.layers[0], base + 100.),
+                cycle as u64
+            );
+            assert_eq!(
+                infinite_stream_run_index(&doom, &doom.layers[0], base + 3200.),
+                cycle as u64 + 1
+            );
+        }
     }
 }

@@ -1033,7 +1033,7 @@ pub(crate) async fn run(
     events: mpsc::UnboundedSender<Event>,
     shared: Arc<Shared>,
     guard: SessionGuard,
-    mut board: watch::Receiver<Option<crate::soundboard_tx::Clip>>,
+    board: Arc<crate::soundboard_tx::BoardChannel>,
 ) -> Result<DisconnectReason, &'static str> {
     #[cfg(feature = "sim")]
     let _live = crate::sim::Live::call();
@@ -1555,22 +1555,18 @@ pub(crate) async fn run(
                 // Every frame the worker captured goes out in order, on the microphone's timeline (`capture.rs`): a
                 // late frame is only late, and a tick lost to a busy loop only bunches the frames up.
                 let muted = control.self_mute || control.self_deaf;
-                soundboard_tx.update(
-                    &mut board,
-                    enabled
-                        && !waiting
-                        && !muted
-                        && !credentials.stage
-                        && !control.disconnect
-                        && !resuming,
-                );
+                let hard_flush = muted || credentials.stage || control.disconnect;
+                let allow_local_board = !muted && !credentials.stage && !control.disconnect;
+                let can_mix = enabled && !waiting && !hard_flush;
+                soundboard_tx.update_session(&board, can_mix || (waiting && allow_local_board), hard_flush);
                 let mixing_board = soundboard_tx.queued();
                 send_steps.clear();
                 let latest = if waiting {
-                    send_pacer.idle(&capture, now.into_std())
+                    send_pacer.idle_with_board(&capture, allow_local_board, now.into_std(), &mut soundboard_tx)
                 } else {
                     send_pacer.tick_with_board(&capture, enabled && !muted, now.into_std(), &mut send_steps, &mut soundboard_tx)
                 };
+                soundboard_tx.publish_telemetry(&board);
                 local_activity = if (enabled || waiting) && !muted {
                     let bridge_jitter = waiting && !prefs().processing.push_to_talk();
                     activity::local_hold(latest.as_ref(), bridge_jitter, local_activity)
@@ -1583,6 +1579,7 @@ pub(crate) async fn run(
                 } else {
                     0.0
                 };
+                let board_stop_gen = board.stop_gen();
                 sent_voice.clear();
                 for step in send_steps.drain(..) {
                     let (data, timestamp) = match step {
@@ -1601,8 +1598,7 @@ pub(crate) async fn run(
                                 && (live.self_mute
                                     || live.self_deaf
                                     || live.disconnect
-                                    || resuming
-                                    || board.has_changed().unwrap_or(true))
+                                    || board.stop_gen() != board_stop_gen)
                             {
                                 continue;
                             }

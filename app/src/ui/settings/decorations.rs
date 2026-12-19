@@ -11,14 +11,36 @@ use crate::ui::{
     local_cosmetics::{CatalogFilter, MediaHydration, StudioSection, assets, catalog},
     name_styles,
     profile_editor::Kind,
-    profile_frames::FrameSurface,
+    profile_frames::{Frame, FrameSurface, layer_key},
+    profile_theme::ProfileTheme,
+    scrollbar,
 };
-use dc_state::{Id, User, collectibles::AvatarDecoration};
+use dc_state::{
+    Id, User,
+    collectibles::{AvatarDecoration, Nameplate},
+};
 use gpui::{
     AnyElement, ClipboardItem, Context, Entity, FontWeight, SharedString, Window, div, img,
     linear_color_stop, linear_gradient, prelude::*, px, rgba,
 };
 
+fn effect_rect(w: f32, h: f32) -> (f32, f32) {
+    let width = w.min(h * 300. / 468.);
+    (width, width * 468. / 300.)
+}
+fn mock_rect(w: f32, h: f32, f: Option<&Frame>) -> (f32, f32, f32) {
+    let mut width = w - 36.;
+    let mut top = 18f32;
+    let mut bottom = 18f32;
+    if let Some(f) = f {
+        let scale = f.scale(1.);
+        width = width.min((w - 4.) / (1. + 2. * scale * f.overflow_horizontal));
+        width = width.min((h - 60.) / (scale * (f.overflow_top + f.overflow_bottom)).max(0.01));
+        top = top.max(2. + f.overflow_top * f.scale(width));
+        bottom = bottom.max(2. + f.overflow_bottom * f.scale(width));
+    }
+    (width, top, h - top - bottom)
+}
 const PAGE: usize = 32;
 const FIELD_SEARCH: usize = 0;
 const FIELD_MANUAL: usize = 1;
@@ -33,6 +55,95 @@ const TABS: [(Kind, &str); 4] = [
     (Kind::Effect, "Effects"),
     (Kind::Frame, "Frames"),
 ];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CatalogGridLayout {
+    pub cols: usize,
+    pub tile_w: f32,
+    pub visual_w: f32,
+    pub visual_h: f32,
+}
+
+/// Computes responsive grid columns and aspect-preserving preview dimensions per catalog kind.
+/// Nameplates get 2–3 wide horizontal strips matching Discord member-row proportions (~3.4:1–4.4:1)
+/// instead of being squished inside narrow 4-column squares.
+pub(crate) fn catalog_grid_layout(kind: Kind, container_w: f32) -> CatalogGridLayout {
+    let safe_w = container_w.max(240.);
+    let gap = 8.;
+    let pad = 12.; // 6px inner horizontal padding on each side
+    match kind {
+        Kind::Nameplate => {
+            let cols = if safe_w >= 780. {
+                3
+            } else if safe_w >= 440. {
+                2
+            } else {
+                1
+            };
+            let tile_w = ((safe_w + gap) / cols as f32).floor() - gap;
+            let visual_w = (tile_w - pad).max(120.);
+            let visual_h = (visual_w / 3.9).clamp(56., 68.).round();
+            CatalogGridLayout {
+                cols,
+                tile_w,
+                visual_w,
+                visual_h,
+            }
+        }
+        Kind::Decoration => {
+            let cols = (safe_w / 142.).floor().clamp(2., 5.) as usize;
+            let tile_w = ((safe_w + gap) / cols as f32).floor() - gap;
+            let visual_w = (tile_w - pad).max(80.);
+            CatalogGridLayout {
+                cols,
+                tile_w,
+                visual_w,
+                visual_h: visual_w,
+            }
+        }
+        Kind::Effect => {
+            let cols = (safe_w / 156.).floor().clamp(2., 4.) as usize;
+            let tile_w = ((safe_w + gap) / cols as f32).floor() - gap;
+            let visual_w = (tile_w - pad - 4.).max(96.);
+            let visual_h = (visual_w * 1.48).clamp(156., 236.).round();
+            CatalogGridLayout {
+                cols,
+                tile_w,
+                visual_w,
+                visual_h,
+            }
+        }
+        Kind::Frame => {
+            let cols = (safe_w / 156.).floor().clamp(2., 4.) as usize;
+            let tile_w = ((safe_w + gap) / cols as f32).floor() - gap;
+            let visual_w = (tile_w - pad - 4.).max(96.);
+            let visual_h = (visual_w * 1.15).clamp(124., 184.).round();
+            CatalogGridLayout {
+                cols,
+                tile_w,
+                visual_w,
+                visual_h,
+            }
+        }
+    }
+}
+
+fn snowflake_member_since(id: Id) -> String {
+    let discord_epoch_ms: i64 = 1_420_070_400_000;
+    let ms = ((id >> 22) as i64).saturating_add(discord_epoch_ms);
+    chrono::DateTime::from_timestamp_millis(ms)
+        .map(|dt| dt.format("%b %d, %Y").to_string())
+        .unwrap_or_else(|| "Discord Member".to_owned())
+}
+
+fn status_dot_color(status: &str) -> u32 {
+    match status {
+        "idle" => 0xf0b232ff,
+        "dnd" => 0xf23f43ff,
+        "invisible" | "offline" => 0x80848eff,
+        _ => 0x23a559ff,
+    }
+}
 
 // GPUI's overflow clip is rectangular. Cover the four corners after painting
 // all media, including animated frames, without adding an interactive hitbox.
@@ -537,15 +648,10 @@ impl Root {
         }
     }
 
-    fn local_preview(
+    fn effective_preview_cosmetics(
         &self,
         target_id: Id,
-        width: f32,
-        target_editable: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let user = self.preview_user_for(target_id);
+    ) -> crate::plugins::local_cosmetics::UserCosmetics {
         let is_self = Some(target_id) == self.local.owner;
         let mut c = self
             .local_cosmetics_of_target(target_id)
@@ -569,35 +675,107 @@ impl Root {
                 Kind::Frame => c.profile_frame_sku = Some(h_id),
             }
         }
-        let [a, b] = c.theme_colors.unwrap_or([0x343753, 0x191b25]);
-        let height = 212.;
+        c
+    }
+
+    fn hydrate_studio_frame(&mut self, id: Id) -> Option<Frame> {
+        let sku = id.to_string();
+        self.request_frame_product(&sku);
+        let frame = self.frame_of_sku(&sku)?;
+        for l in &frame.layers {
+            self.local.pins.insert(layer_key(&frame.sku, &l.id));
+        }
+        Some(frame)
+    }
+    fn render_vertical_profile_preview(
+        &self,
+        target_id: Id,
+        card_w: f32,
+        target_editable: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let user = self.preview_user_for(target_id);
+        let c = self.effective_preview_cosmetics(target_id);
+        let card_h = 468.;
+        let banner_h = 118.;
+
+        // Seed hovered profile effect directly from the catalog so live hover preview is instant.
+        if let Some(sku) = c.profile_effect_sku
+            && let Some(fx) = self.local.catalog.effects.get(&sku)
+        {
+            let mut pe = self.profile_effects.borrow_mut();
+            if pe.store.get(sku).is_none() {
+                pe.store.insert_for(sku, fx.clone());
+            }
+        }
+
         let live_banner = (c.banner.is_some() || c.nameplate_picture.is_none())
-            .then(|| self.live_banner_in(user.id, None, width, height, cx))
+            .then(|| self.live_banner_in(user.id, None, card_w, banner_h, cx))
             .flatten();
-        let bg = if live_banner.is_some() {
+        let banner_img = if live_banner.is_some() {
             None
         } else {
             self.local_media(user.id, "banner")
                 .map(|(_, i)| i)
-                .or_else(|| self.local_media(user.id, "plate").map(|(_, i)| i))
-                .or_else(|| {
-                    self.local_plate(&user)
-                        .and_then(|p| self.images.get(&format!("nameplate:{}", p.sku_id)).cloned())
-                })
                 .or_else(|| self.profile_banner_image_in(user.id, None))
         };
+
+        let (theme_top, theme_bot, theme_border, ring_fill, is_light) =
+            if let Some([p, s]) = c.theme_colors {
+                let pt = ProfileTheme::new((p, s), None, crate::ui::theme(), false);
+                let (top, bot) = pt.card_gradient_stops();
+                (
+                    gpui::Hsla::from(top),
+                    gpui::Hsla::from(bot),
+                    gpui::Hsla::from(rgba((p << 8) | 0xb8)),
+                    gpui::Hsla::from(top),
+                    pt.light(),
+                )
+            } else {
+                (
+                    gpui::Hsla::from(rgba(0x1f212aff)),
+                    gpui::Hsla::from(rgba(0x14151cff)),
+                    gpui::Hsla::from(rgba(0xffffff1f)),
+                    gpui::Hsla::from(rgba(0x1f212aff)),
+                    false,
+                )
+            };
+        let [accent_a, accent_b] = c.theme_colors.unwrap_or([0x5865f2, 0x2b2d42]);
+        let primary_text: gpui::Hsla = if is_light {
+            rgba(0x111214ff).into()
+        } else {
+            rgba(0xf2f3f5ff).into()
+        };
+        let muted_text: gpui::Hsla = if is_light {
+            rgba(0x313338cc).into()
+        } else {
+            rgba(0xb5bac1ff).into()
+        };
+        let section_bg: gpui::Hsla = if is_light {
+            rgba(0xffffff80).into()
+        } else {
+            rgba(0x0b0d145c).into()
+        };
+        let divider_col: gpui::Hsla = if is_light {
+            rgba(0x00000018).into()
+        } else {
+            rgba(0xffffff16).into()
+        };
+
         let eff_frame = c
             .profile_frame_sku
-            .and_then(|id| self.local.catalog.frames.get(&id).cloned());
+            .and_then(|id| self.frame_of_sku(&id.to_string()));
         let (back, front) = eff_frame
             .as_ref()
-            .map(|f| self.frame_layers(f, width, Some(height), FrameSurface::Preview, 1000.))
+            .map(|f| self.frame_layers(f, card_w, Some(card_h), FrameSurface::Preview, 1000.))
             .or_else(|| {
                 self.profile_frame_in(user.id, None).map(|f| {
-                    self.frame_layers(&f, width, Some(height), FrameSurface::Preview, 1000.)
+                    self.frame_layers(&f, card_w, Some(card_h), FrameSurface::Preview, 1000.)
                 })
             })
             .unwrap_or_default();
+
         let fx_sku = c
             .profile_effect_sku
             .or_else(|| self.profile_effect_sku_in(user.id, None));
@@ -605,11 +783,12 @@ impl Root {
             self.profile_effect_layer(
                 "local-preview",
                 sku,
-                crate::ui::profile_effects::Surface::profile(width, false),
+                crate::ui::profile_effects::Surface::profile(card_w, false).without_intro_delay(),
                 window,
                 cx,
             )
         });
+
         let style = self.name_styles(&user, None);
         let status = if Some(target_id) == self.local.owner {
             self.stores.status.clone()
@@ -620,61 +799,30 @@ impl Root {
                 .cloned()
                 .unwrap_or_else(|| "online".to_owned())
         };
-
-        let mut card = div()
-            .relative()
-            .flex_none()
-            .w_full()
-            .h(px(height))
-            .rounded(px(16.))
-            .overflow_hidden()
-            .bg(linear_gradient(
-                150.,
-                linear_color_stop(rgba((a << 8) | 255), 0.),
-                linear_color_stop(rgba((b << 8) | 255), 1.),
-            ))
-            .children(if let Some(live) = live_banner {
-                Some(live)
-            } else {
-                bg.map(|image| {
-                    img(image)
-                        .absolute()
-                        .inset_0()
-                        .size_full()
-                        .object_fit(gpui::ObjectFit::Cover)
-                        .into_any_element()
-                })
+        let bio_text = self
+            .fetched
+            .get(&format!("profile:{}", user.id))
+            .and_then(|body| {
+                body["user_profile"]["bio"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
             })
-            .children(back)
-            .child(div().absolute().inset_0().bg(linear_gradient(
-                180.,
-                linear_color_stop(rgba(0x02030a04), 0.),
-                linear_color_stop(rgba(0x050610e8), 1.),
-            )));
+            .unwrap_or("Customizing my Gravecord profile look in real time.")
+            .to_owned();
+        let member_since = snowflake_member_since(user.id);
 
-        // Direct-click Banner hotspot spanning the upper background.
-        if target_editable {
-            card = card.child(
-                div()
-                    .id("hero-hotspot-banner")
-                    .absolute()
-                    .inset_0()
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.local.banner_popover_open = !this.local.banner_popover_open;
-                        this.local.reset_menu_open = false;
-                        cx.notify();
-                    })),
-            );
-        }
-
-        // Avatar & Name row with direct-click hotspots to jump to Avatar Deco / Nameplates.
-        let avatar_el = self.profile_avatar_in(&user, None, &status, cx);
+        let avatar_el = self.profile_avatar_with_decoration(
+            &user,
+            None,
+            &status,
+            Some(c.avatar_decoration.as_ref()),
+            "studio-preview",
+            cx,
+        );
         let avatar_hotspot = if target_editable {
             div()
                 .id("hero-hotspot-avatar")
                 .relative()
-                .flex_none()
                 .cursor_pointer()
                 .child(avatar_el)
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -689,64 +837,257 @@ impl Root {
             avatar_el.into_any_element()
         };
 
-        let name_block = div()
-            .id("hero-hotspot-name")
-            .flex_1()
-            .min_w_0()
+        let mut active_chips: Vec<&'static str> = Vec::new();
+        if c.avatar_decoration.is_some() {
+            active_chips.push("Deco");
+        }
+        if c.nameplate_picture.is_some() {
+            active_chips.push("Plate");
+        }
+        if c.profile_effect_sku.is_some() {
+            active_chips.push("Effect");
+        }
+        if c.profile_frame_sku.is_some() {
+            active_chips.push("Frame");
+        }
+
+        let mut banner_zone = div()
+            .relative()
+            .flex_none()
+            .w_full()
+            .h(px(banner_h))
             .overflow_hidden()
+            .bg(linear_gradient(
+                135.,
+                linear_color_stop(rgba((accent_a << 8) | 255), 0.),
+                linear_color_stop(rgba((accent_b << 8) | 255), 1.),
+            ))
+            .children(if let Some(live) = live_banner {
+                Some(live)
+            } else {
+                banner_img.map(|image| {
+                    img(image)
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(gpui::ObjectFit::Cover)
+                        .into_any_element()
+                })
+            })
+            .child(div().absolute().inset_0().bg(linear_gradient(
+                180.,
+                linear_color_stop(rgba(0x00000000), 0.),
+                linear_color_stop(rgba(0x00000044), 1.),
+            )));
+        if target_editable {
+            banner_zone = banner_zone.child(
+                div()
+                    .id("hero-hotspot-banner")
+                    .absolute()
+                    .inset_0()
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.local.banner_popover_open = !this.local.banner_popover_open;
+                        this.local.reset_menu_open = false;
+                        cx.notify();
+                    })),
+            );
+        }
+
+        let body_zone = div()
+            .flex_1()
+            .min_h(px(0.))
+            .w_full()
+            .px(px(16.))
+            .pt(px(54.))
+            .pb(px(14.))
             .flex()
             .flex_col()
-            .gap(px(4.))
-            .when(target_editable, |d| {
-                d.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.local.tab = Some(Kind::Nameplate);
-                    this.local.banner_popover_open = false;
-                    this.local.page = 0;
-                    cx.notify();
-                }))
-            })
+            .gap(px(10.))
             .child(
                 div()
-                    .truncate()
-                    .text_size(px(22.))
-                    .font_weight(FontWeight(700.))
-                    .text_color(rgba(0xffffffff))
-                    .child(name_styles::name(
-                        "local-display",
-                        user.display_name().to_owned(),
-                        style.as_ref(),
-                        name_styles::Display::Animated,
-                    )),
+                    .id("hero-hotspot-name")
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .when(target_editable, |d| {
+                        d.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.local.tab = Some(Kind::Nameplate);
+                            this.local.banner_popover_open = false;
+                            this.local.page = 0;
+                            cx.notify();
+                        }))
+                    })
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(20.))
+                            .font_weight(FontWeight(700.))
+                            .text_color(primary_text)
+                            .child(name_styles::name(
+                                "local-display",
+                                user.display_name().to_owned(),
+                                style.as_ref(),
+                                name_styles::Display::Animated,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(13.))
+                                    .text_color(muted_text)
+                                    .child(format!("@{}", user.username)),
+                            )
+                            .children(if active_chips.is_empty() {
+                                vec![]
+                            } else {
+                                active_chips
+                                    .into_iter()
+                                    .map(|lbl| {
+                                        div()
+                                            .flex_none()
+                                            .px(px(6.))
+                                            .py(px(1.))
+                                            .rounded_full()
+                                            .bg(rgba(0x5865f238))
+                                            .border_1()
+                                            .border_color(rgba(0x5865f266))
+                                            .text_size(px(10.))
+                                            .font_weight(FontWeight(650.))
+                                            .text_color(if is_light {
+                                                rgba(0x1f2328ff)
+                                            } else {
+                                                rgba(0xd9ddffff)
+                                            })
+                                            .child(lbl)
+                                    })
+                                    .collect()
+                            }),
+                    ),
             )
+            .child(div().w_full().h(px(1.)).bg(divider_col))
             .child(
                 div()
-                    .truncate()
-                    .text_size(px(14.))
-                    .text_color(rgba(0xffffffdc))
-                    .child(format!("@{}", user.username)),
+                    .w_full()
+                    .p(px(10.))
+                    .rounded(px(10.))
+                    .bg(section_bg)
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight(700.))
+                                    .text_color(muted_text)
+                                    .child("ABOUT ME"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .line_height(px(16.))
+                                    .text_color(primary_text)
+                                    .child(bio_text),
+                            ),
+                    )
+                    .child(div().w_full().h(px(1.)).bg(divider_col))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight(700.))
+                                    .text_color(muted_text)
+                                    .child("MEMBER SINCE"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(primary_text)
+                                    .child(member_since),
+                            ),
+                    ),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .w_full()
+                    .px(px(10.))
+                    .py(px(7.))
+                    .rounded(px(8.))
+                    .bg(rgba(0x5865f226))
+                    .border_1()
+                    .border_color(rgba(0x5865f24d))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight(650.))
+                            .text_color(primary_text)
+                            .child("Live Profile Preview"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .text_color(muted_text)
+                            .child("Hover any item to test"),
+                    ),
             );
 
-        card = card
+        let mut card = div()
+            .relative()
+            .flex_none()
+            .w(px(card_w))
+            .h(px(card_h))
+            .rounded(px(16.))
+            .border_1()
+            .border_color(theme_border)
+            .overflow_hidden()
+            .bg(linear_gradient(
+                180.,
+                linear_color_stop(theme_top, 0.),
+                linear_color_stop(theme_bot, 1.),
+            ))
+            .flex()
+            .flex_col()
+            .child(banner_zone)
+            .child(body_zone)
+            // Overlapping avatar zone with card-matched cutout ring.
             .child(
                 div()
                     .absolute()
-                    .bottom(px(24.))
-                    .left(px(20.))
-                    .right(px(20.))
+                    .left(px(14.))
+                    .top(px(72.))
+                    .size(px(92.))
+                    .rounded_full()
+                    .bg(ring_fill)
                     .flex()
-                    .gap(px(16.))
                     .items_center()
-                    .child(avatar_hotspot)
-                    .child(name_block),
+                    .justify_center()
+                    .child(avatar_hotspot),
             )
-            .children(fx)
-            .children(front);
+            // Full-height click-through Profile Effect & Profile Frame overlays.
+            .children(fx);
 
-        // Sleek floating quick-jump pills on the hero card (rendered above visuals so always readable).
         if target_editable {
             card = card
-                .child(div().absolute().top(px(12.)).left(px(12.)).child(hero_pill(
+                .child(div().absolute().top(px(10.)).left(px(10.)).child(hero_pill(
                     "hero-pill-banner",
                     if self.local.banner_popover_open {
                         "Close Banner"
@@ -774,11 +1115,11 @@ impl Root {
                 .child(
                     div()
                         .absolute()
-                        .top(px(12.))
-                        .right(px(12.))
+                        .top(px(10.))
+                        .right(px(10.))
                         .flex()
                         .items_center()
-                        .gap(px(6.))
+                        .gap(px(5.))
                         .child(hero_pill(
                             "hero-pill-effect",
                             "Effect",
@@ -804,7 +1145,235 @@ impl Root {
                 );
         }
 
-        card.child(preview_corners()).into_any_element()
+        let scale = eff_frame.as_ref().map_or(0., |f| f.scale(card_w));
+        let top = eff_frame.as_ref().map_or(0., |f| f.overflow_top * scale);
+        let bottom = eff_frame.as_ref().map_or(0., |f| f.overflow_bottom * scale);
+        div()
+            .flex_none()
+            .pt(px(top + 4.))
+            .pb(px(bottom + 4.))
+            .child(
+                div()
+                    .relative()
+                    .w(px(card_w))
+                    .h(px(card_h))
+                    .children(back)
+                    .child(card.child(preview_corners()))
+                    .children(front),
+            )
+            .into_any_element()
+    }
+
+    fn render_nameplate_preview_strip(
+        &mut self,
+        target_id: Id,
+        card_w: f32,
+        target_editable: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let user = self.preview_user_for(target_id);
+        let c = self.effective_preview_cosmetics(target_id);
+        let style = self.name_styles(&user, None);
+        let status = if Some(target_id) == self.local.owner {
+            self.stores.status.clone()
+        } else {
+            self.stores
+                .presences
+                .get(&target_id)
+                .cloned()
+                .unwrap_or_else(|| "online".to_owned())
+        };
+        let animate = !crate::ui::motion::reduced()
+            && crate::ui::memory_release::window_effectively_visible(window);
+        let plate_sku: Option<Id> = c
+            .nameplate_picture
+            .as_deref()
+            .and_then(|s| s.parse::<Id>().ok())
+            .filter(|&id| id > 0);
+        let palette_rgb = plate_sku
+            .and_then(|sku_id| {
+                Nameplate {
+                    sku_id,
+                    label: String::new(),
+                    palette: c.nameplate_palette.clone().unwrap_or_default(),
+                }
+                .background(false)
+            })
+            .unwrap_or(0x1f2230);
+
+        let mut art = None;
+        if let Some(sku) = plate_sku {
+            let motion = animate.then(|| catalog::art(sku, true));
+            let still = catalog::art(sku, false);
+            for url in [motion, Some(still)].into_iter().flatten() {
+                let key = format!("local-preview:{url}");
+                if let Some(image) = self.images.get(&key).cloned() {
+                    if animate && assets::animated(image.bytes()) {
+                        art = Some((sku, key, image));
+                        break;
+                    }
+                    if art.is_none() {
+                        art = Some((sku, key, image));
+                    }
+                    continue;
+                }
+                self.request_image(key, url);
+            }
+        }
+
+        let strip_h = 56.;
+        let scale = window.scale_factor().max(1.);
+        let mut strip = div()
+            .id("studio-nameplate-strip")
+            .relative()
+            .flex_none()
+            .w(px(card_w))
+            .h(px(strip_h))
+            .rounded(px(10.))
+            .overflow_hidden()
+            .border_1()
+            .border_color(if plate_sku.is_some() {
+                rgba((palette_rgb << 8) | 0x88)
+            } else {
+                rgba(0xffffff1a)
+            })
+            .bg(linear_gradient(
+                90.,
+                linear_color_stop(rgba(0x181a22ff), 0.),
+                linear_color_stop(rgba((palette_rgb << 8) | 0xaa), 1.),
+            ))
+            .when(target_editable, |d| {
+                d.cursor_pointer()
+                    .hover(|s| s.border_color(rgba(0x5865f2cc)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.local.tab = Some(Kind::Nameplate);
+                        this.local.banner_popover_open = false;
+                        this.local.page = 0;
+                        cx.notify();
+                    }))
+            });
+
+        if let Some((sku, key, image)) = art {
+            strip = strip.child(if animate && assets::animated(image.bytes()) {
+                let tile_key = format!("local-tile:nameplate:preview:{sku}:{key}");
+                self.media_tile(
+                    &tile_key,
+                    image,
+                    crate::ui::gif_tiles::TileLook {
+                        pixels: (
+                            (card_w * scale).round() as u32,
+                            (strip_h * scale).round() as u32,
+                        ),
+                        radius: 10.,
+                        cover: true,
+                        post: None,
+                        wanted: true,
+                    },
+                    cx,
+                )
+            } else {
+                img(image)
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Cover)
+                    .into_any_element()
+            });
+        }
+
+        // Smooth left-to-right readability scrim matching Discord member-row nameplates.
+        strip = strip.child(div().absolute().inset_0().bg(linear_gradient(
+            90.,
+            linear_color_stop(rgba(0x111218dc), 0.),
+            linear_color_stop(rgba(0x11121818), 0.72),
+        )));
+
+        strip
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .px(px(12.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex_none()
+                                    .size(px(34.))
+                                    .child(self.render_mini_avatar(target_id, 34.))
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .bottom(px(-1.))
+                                            .right(px(-1.))
+                                            .size(px(12.))
+                                            .rounded_full()
+                                            .bg(rgba(status_dot_color(&status)))
+                                            .border_2()
+                                            .border_color(rgba(0x14151cff)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(14.))
+                                            .font_weight(FontWeight(700.))
+                                            .text_color(rgba(0xffffffff))
+                                            .child(name_styles::name(
+                                                "local-plate-preview-name",
+                                                user.display_name().to_owned(),
+                                                style.as_ref(),
+                                                name_styles::Display::Animated,
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(10.))
+                                            .text_color(rgba(0xffffffc2))
+                                            .child(if plate_sku.is_some() {
+                                                "Member Row Nameplate"
+                                            } else {
+                                                "No Nameplate Equipped"
+                                            }),
+                                    ),
+                            ),
+                    )
+                    .when(target_editable, |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .px(px(7.))
+                                .py(px(3.))
+                                .rounded_full()
+                                .bg(rgba(0x0b0d14b8))
+                                .border_1()
+                                .border_color(rgba(0xffffff26))
+                                .text_size(px(10.))
+                                .font_weight(FontWeight(650.))
+                                .text_color(rgba(0xffffffff))
+                                .child("Change"),
+                        )
+                    }),
+            )
+            .into_any_element()
     }
 
     fn quick_banner_popover(
@@ -964,84 +1533,50 @@ impl Root {
             .into_any_element()
     }
 
-    fn render_studio_tab(
+    fn render_studio_left_column(
         &mut self,
         target_id: Id,
         owner: Id,
-        width: f32,
+        card_w: f32,
         fields: &[Entity<Editor>],
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let is_self = target_id == owner;
         let target_editable = self.local_target_editable(target_id);
-        let target_label = self.local_user_label(target_id);
         let kind = self.local.tab.unwrap_or(Kind::Decoration);
-        let query = fields[FIELD_SEARCH].read(cx).text().trim().to_lowercase();
-        let active_filter = self.local.catalog_filter;
 
-        let mut col = div().flex().flex_col().gap(px(12.));
+        let mut col = div()
+            .w(px(card_w))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(10.));
 
-        // Clear banner when editing or viewing someone else's look.
-        if !is_self {
-            col = col.child(
-                card_box()
-                    .bg(rgba(0x5865f21f))
-                    .border_color(rgba(0x5865f266))
-                    .child(
-                        row()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .child(self.render_mini_avatar(target_id, 28.))
-                                    .child(
-                                        div()
-                                            .text_size(px(13.))
-                                            .font_weight(FontWeight(650.))
-                                            .text_color(color("--text-strong"))
-                                            .child(if target_editable {
-                                                format!("Editing {target_label}'s look")
-                                            } else {
-                                                format!("Viewing {target_label}'s look (view-only)")
-                                            }),
-                                    ),
-                            )
-                            .child(
-                                row()
-                                    .child(button(
-                                        "target-back-me",
-                                        "Back to My Look",
-                                        true,
-                                        move |this, cx| this.select_local_target(owner, cx),
-                                        cx,
-                                    ))
-                                    .child(danger_button(
-                                        "target-remove-friend",
-                                        "Remove",
-                                        move |this, cx| this.remove_shared_user(target_id, cx),
-                                        cx,
-                                    )),
-                            ),
-                    ),
-            );
-        }
+        col = col.child(self.render_vertical_profile_preview(
+            target_id,
+            card_w,
+            target_editable,
+            window,
+            cx,
+        ));
+        col = col.child(self.render_nameplate_preview_strip(
+            target_id,
+            card_w,
+            target_editable,
+            window,
+            cx,
+        ));
 
-        // Interactive Hero Live Preview Card.
-        col = col.child(self.local_preview(target_id, width, target_editable, window, cx));
-
-        // Quick Banner Popover (inline under hero so never clipped).
         if self.local.banner_popover_open && target_editable {
-            col = col.child(self.quick_banner_popover(
+            col = col.child(div().w_full().child(self.quick_banner_popover(
                 target_id,
                 fields[FIELD_BANNER_URL].clone(),
                 cx,
-            ));
+            )));
         }
 
-        // Primary Action Bar (always clear, never clips).
+        // Primary Action Bar (compact under vertical preview).
         let active_guild_sync = self.guild.and_then(|gid| {
             self.local.sync.primary_channel_for_guild(gid).map(|cfg| {
                 let ch_name = self
@@ -1054,63 +1589,75 @@ impl Root {
         let reset_open = self.local.reset_menu_open;
         let share_btn_label = if let Some((_, _, ref ch_name, has_post)) = active_guild_sync {
             if has_post {
-                format!("Update Shared Look  → #{ch_name}")
+                format!("Update Look → #{ch_name}")
             } else {
-                format!("Share Look to Server  → #{ch_name}")
+                format!("Share Look → #{ch_name}")
             }
         } else {
             "Share Look to Server".to_owned()
         };
-
-        let mut action_bar = row().justify_between();
-        let mut left_actions = row();
-        if is_self && self.local.returning.is_some() {
-            left_actions = left_actions.child(button(
-                "return-main",
-                "← Profile",
-                false,
-                |this, cx| {
-                    this.profile_editor = this.local.returning.take();
-                    this.close_settings(cx);
-                },
-                cx,
-            ));
-        }
         let active_guild_id_ch = active_guild_sync
             .as_ref()
             .map(|(gid, cid, _, has_post)| (*gid, *cid, *has_post));
+
         if is_self {
-            left_actions = left_actions.child(pill_button(
-                "studio-share-cta",
-                share_btn_label,
-                true,
-                false,
-                move |this, cx| {
-                    if !sharing_enabled() {
-                        set_setting("shareDecorations", true);
-                        this.sync_local_cosmetics(cx);
-                    }
-                    if let Some((gid, cid, has_post)) = active_guild_id_ch {
-                        this.publish_to_sync_channel(gid, cid, has_post, cx);
-                    } else {
-                        this.local.section = StudioSection::FriendsSync;
-                        this.local.channel_picker_open = true;
-                        this.show_success_toast(
-                            "Pick a channel on this server to share your look!".to_owned(),
-                            cx,
-                        );
-                        cx.notify();
-                    }
-                },
-                cx,
-            ));
+            let mut primary_row = div().w_full().flex().items_center().gap(px(6.));
+            if self.local.returning.is_some() {
+                primary_row = primary_row.child(button(
+                    "return-main",
+                    "← Profile",
+                    false,
+                    |this, cx| {
+                        this.profile_editor = this.local.returning.take();
+                        this.close_settings(cx);
+                    },
+                    cx,
+                ));
+            }
+            primary_row = primary_row.child(
+                div().flex_1().min_w_0().child(
+                    div()
+                        .id("studio-share-cta")
+                        .w_full()
+                        .cursor_pointer()
+                        .rounded(px(8.))
+                        .px(px(12.))
+                        .py(px(8.))
+                        .bg(rgba(0x5865f2ff))
+                        .hover(|s| s.bg(rgba(0x4752c4ff)))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight(700.))
+                        .text_color(rgba(0xffffffff))
+                        .child(div().truncate().child(share_btn_label))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !sharing_enabled() {
+                                set_setting("shareDecorations", true);
+                                this.sync_local_cosmetics(cx);
+                            }
+                            if let Some((gid, cid, has_post)) = active_guild_id_ch {
+                                this.publish_to_sync_channel(gid, cid, has_post, cx);
+                            } else {
+                                this.local.section = StudioSection::FriendsSync;
+                                this.local.channel_picker_open = true;
+                                this.show_success_toast(
+                                    "Pick a channel on this server to share your look!".to_owned(),
+                                    cx,
+                                );
+                                cx.notify();
+                            }
+                        })),
+                ),
+            );
+            col = col.child(primary_row);
         }
-        action_bar = action_bar.child(left_actions);
 
         if target_editable {
-            let mut right_actions = row();
+            let mut actions = div().w_full().flex().flex_wrap().items_center().gap(px(6.));
             if is_self {
-                right_actions = right_actions.child(button(
+                actions = actions.child(button(
                     "studio-save-outfit",
                     "Save Outfit",
                     false,
@@ -1121,7 +1668,7 @@ impl Root {
                     cx,
                 ));
             }
-            right_actions = right_actions
+            actions = actions
                 .child(button(
                     "studio-shuffle",
                     "Shuffle",
@@ -1149,11 +1696,9 @@ impl Root {
                     },
                     cx,
                 ));
-            action_bar = action_bar.child(right_actions);
+            col = col.child(actions);
         }
-        col = col.child(action_bar);
 
-        // Clean inline Reset dropdown mini-menu.
         if reset_open && target_editable {
             let slot_name = match kind {
                 Kind::Decoration => "Avatar",
@@ -1168,31 +1713,33 @@ impl Root {
                 Kind::Frame => "Frame",
             };
             col = col.child(
-                card_box().bg(color("--background-surface-higher")).child(
-                    row()
-                        .child(button(
-                            "reset-current-slot",
-                            format!("Reset Current Slot ({slot_label})"),
-                            false,
-                            move |this, cx| this.local_clear(slot_name, cx),
-                            cx,
-                        ))
-                        .child(danger_button(
-                            "reset-all-slots",
-                            "Reset All",
-                            |this, cx| this.local_clear("All", cx),
-                            cx,
-                        ))
-                        .child(button(
-                            "reset-cancel",
-                            "Cancel",
-                            false,
-                            |this, cx| {
-                                this.local.reset_menu_open = false;
-                                cx.notify();
-                            },
-                            cx,
-                        )),
+                div().w_full().child(
+                    card_box().bg(color("--background-surface-higher")).child(
+                        row()
+                            .child(button(
+                                "reset-current-slot",
+                                format!("Reset {slot_label}"),
+                                false,
+                                move |this, cx| this.local_clear(slot_name, cx),
+                                cx,
+                            ))
+                            .child(danger_button(
+                                "reset-all-slots",
+                                "Reset All",
+                                |this, cx| this.local_clear("All", cx),
+                                cx,
+                            ))
+                            .child(button(
+                                "reset-cancel",
+                                "Cancel",
+                                false,
+                                |this, cx| {
+                                    this.local.reset_menu_open = false;
+                                    cx.notify();
+                                },
+                                cx,
+                            )),
+                    ),
                 ),
             );
         }
@@ -1200,6 +1747,7 @@ impl Root {
         if !self.local.status.is_empty() {
             col = col.child(
                 div()
+                    .w_full()
                     .px(px(10.))
                     .py(px(7.))
                     .rounded(px(7.))
@@ -1210,13 +1758,31 @@ impl Root {
             );
         }
 
+        col.into_any_element()
+    }
+
+    fn render_studio_catalog_column(
+        &mut self,
+        target_id: Id,
+        catalog_w: f32,
+        target_editable: bool,
+        fields: &[Entity<Editor>],
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let kind = self.local.tab.unwrap_or(Kind::Decoration);
+        let query = fields[FIELD_SEARCH].read(cx).text().trim().to_lowercase();
+        let active_filter = self.local.catalog_filter;
+
+        let mut col = div().w_full().flex().flex_col().gap(px(10.));
+
         if !target_editable {
             col = col.child(
                 card_box().child(
                     div()
                         .text_size(px(12.))
                         .text_color(color("--text-muted"))
-                        .child("This friend shared their look as view-only. You can preview it above, hide it, or switch back to your own look."),
+                        .child("This friend shared their look as view-only. You can preview it beside this card, hide it, or switch back to your own look."),
                 ),
             );
             return col.into_any_element();
@@ -1264,7 +1830,7 @@ impl Root {
                             rgba(0xffffff12)
                         })
                     })
-                    .text_size(px(if width < 400. { 11. } else { 12. }))
+                    .text_size(px(if catalog_w < 420. { 11. } else { 12. }))
                     .font_weight(FontWeight(if active { 700. } else { 550. }))
                     .text_color(if active {
                         rgba(0xffffffff).into()
@@ -1272,7 +1838,7 @@ impl Root {
                         color("--text-default")
                     })
                     .child(div().truncate().child(label))
-                    .when(width >= 370., |d| {
+                    .when(catalog_w >= 400., |d| {
                         d.child(
                             div()
                                 .flex_none()
@@ -1500,12 +2066,29 @@ impl Root {
             );
         }
 
-        let cols = (width / 141.).floor().max(2.);
-        let tile = ((width + 8.) / cols).floor() - 8.;
+        let layout = catalog_grid_layout(kind, catalog_w);
+        let scale = window.scale_factor().max(1.);
         let mut grid = row().gap(px(8.));
-        self.local.pins.clear();
 
-        // Convenient 1-click "None" card on first page of `All` when something is equipped.
+        let animate = !crate::ui::motion::reduced()
+            && crate::ui::memory_release::window_effectively_visible(window);
+        let target_user = self.preview_user_for(target_id);
+        let display_name_str = target_user.display_name().to_owned();
+        let status = if Some(target_id) == self.local.owner {
+            self.stores.status.clone()
+        } else {
+            self.stores
+                .presences
+                .get(&target_id)
+                .cloned()
+                .unwrap_or_else(|| "online".to_owned())
+        };
+        let avatar = {
+            let (key, _) = self.guild_avatar_source_in(&target_user, None);
+            self.images.get(&key).cloned()
+        };
+
+        // Convenient 1-click "None" card on first page of `All`.
         if active_filter == CatalogFilter::All && index == 0 && query.is_empty() {
             let slot_name = match kind {
                 Kind::Decoration => "Avatar",
@@ -1514,19 +2097,10 @@ impl Root {
                 Kind::Frame => "Frame",
             };
             let is_none = selected.is_none();
-            let none_h = if kind == Kind::Decoration {
-                tile - 16.
-            } else if kind == Kind::Effect {
-                tile * 1.35
-            } else if kind == Kind::Nameplate {
-                54.
-            } else {
-                tile * 0.8
-            };
             grid = grid.child(
                 div()
                     .id("local-card-none")
-                    .w(px(tile))
+                    .w(px(layout.tile_w))
                     .flex()
                     .flex_col()
                     .gap(px(6.))
@@ -1545,8 +2119,8 @@ impl Root {
                     .child(
                         div()
                             .w_full()
-                            .h(px(none_h))
-                            .rounded(px(6.))
+                            .h(px(layout.visual_h))
+                            .rounded(px(8.))
                             .bg(color("--background-surface-higher"))
                             .flex()
                             .items_center()
@@ -1566,31 +2140,14 @@ impl Root {
             );
         }
 
-        let animate = !crate::ui::motion::reduced()
-            && crate::ui::memory_release::window_effectively_visible(window);
-        let target_user = self.preview_user_for(target_id);
-        let avatar = {
-            let (key, _) = self.guild_avatar_source_in(&target_user, None);
-            self.images.get(&key).cloned()
-        };
-
         for card in cards {
             let id = card.sku;
-            let h = if kind == Kind::Decoration {
-                tile - 16.
-            } else if kind == Kind::Effect {
-                tile * 1.35
-            } else if kind == Kind::Nameplate {
-                54.
-            } else {
-                tile * 0.8
-            };
             let is_fav = self.local.qol.is_favorite(kind.item_kind(), id);
             let is_equipped = selected == Some(id);
             let mut item = div()
                 .id(SharedString::from(format!("local-card-{id}")))
                 .relative()
-                .w(px(tile))
+                .w(px(layout.tile_w))
                 .flex()
                 .flex_col()
                 .gap(px(6.))
@@ -1605,7 +2162,14 @@ impl Root {
                 })
                 .bg(color("--background-base-lower"))
                 .cursor_pointer()
-                .hover(|s| s.bg(color("--interactive-background-hover")))
+                .hover(|s| {
+                    s.bg(color("--interactive-background-hover"))
+                        .border_color(if is_equipped {
+                            rgba(0x5865f2ff)
+                        } else {
+                            rgba(0x5865f288)
+                        })
+                })
                 .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                     let next = hovered.then_some((kind, id));
                     if this.local.hover_preview != next {
@@ -1615,154 +2179,442 @@ impl Root {
                 }))
                 .on_click(cx.listener(move |this, _, _, cx| this.local_equip(kind, id, cx)));
 
-            let mut visual = div()
-                .w_full()
-                .relative()
-                .h(px(h))
-                .rounded(px(6.))
-                .overflow_hidden()
-                .flex()
-                .justify_center()
-                .items_center();
-            if kind == Kind::Decoration
-                && let Some(base) = avatar.clone()
-            {
-                visual = visual.child(
-                    img(base)
-                        .size(px(h / 1.2))
-                        .rounded_full()
-                        .object_fit(gpui::ObjectFit::Cover),
-                );
-            }
-            let mut art = None;
-            let motion = match kind {
-                Kind::Decoration | Kind::Nameplate => Some(catalog::art(id, true)),
-                Kind::Effect => self
-                    .local
-                    .catalog
-                    .effects
-                    .get(&id)
-                    .and_then(|effect| effect.layers.first())
-                    .map(|layer| layer.src.clone()),
-                Kind::Frame => None,
-            };
-            let preset = card
-                .asset
-                .as_deref()
-                .filter(|a| {
-                    kind == Kind::Decoration
-                        && !a.is_empty()
-                        && a.bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-                })
-                .map(|a| {
-                    format!(
-                        "https://cdn.discordapp.com/avatar-decoration-presets/{a}.png?size=160&passthrough={animate}"
-                    )
-                });
-            for url in [motion.filter(|_| animate), preset, Some(card.picture)]
-                .into_iter()
-                .flatten()
-            {
-                if !url.starts_with("https://cdn.discordapp.com/")
-                    && !url.starts_with("https://media.discordapp.net/")
-                {
-                    continue;
-                }
-                let key = format!("local-preview:{url}");
-                self.local.pins.insert(key.clone());
-                if let Some(image) = self.images.get(&key).cloned() {
-                    if animate && assets::animated(image.bytes()) {
-                        art = Some((key, image));
-                        break;
-                    }
-                    if art.is_none() {
-                        art = Some((key, image));
-                    }
-                    continue;
-                }
-                self.request_image(key, url);
-            }
-            if let Some((key, image)) = art {
-                visual = if animate && assets::animated(image.bytes()) {
-                    let tile_key = format!("local-tile:{id}:{key}");
-                    visual.child(self.media_tile(
-                        &tile_key,
-                        image,
-                        crate::ui::gif_tiles::TileLook {
-                            pixels: ((tile - 16.) as u32, h as u32),
-                            radius: 6.,
-                            cover: false,
-                            post: None,
-                            wanted: true,
-                        },
-                        cx,
-                    ))
-                } else {
-                    visual.child(
-                        img(image)
-                            .absolute()
-                            .inset_0()
-                            .size_full()
-                            .object_fit(gpui::ObjectFit::Contain),
-                    )
-                };
-            }
+            let visual_w = layout.visual_w;
+            let visual_h = layout.visual_h;
+            let dpi_w = (visual_w * scale).round().max(1.) as u32;
+            let dpi_h = (visual_h * scale).round().max(1.) as u32;
 
-            // Corner `✓` Equipped badge.
-            if is_equipped {
-                visual = visual.child(
+            let visual = match kind {
+                Kind::Nameplate => {
+                    let palette_rgb = Nameplate {
+                        sku_id: id,
+                        label: String::new(),
+                        palette: card.palette.clone().unwrap_or_default(),
+                    }
+                    .background(false)
+                    .unwrap_or(0x1f2230);
+
+                    let mut art = None;
+                    for url in [
+                        animate.then(|| catalog::art(id, true)),
+                        Some(card.picture.clone()),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        if !url.starts_with("https://cdn.discordapp.com/")
+                            && !url.starts_with("https://media.discordapp.net/")
+                        {
+                            continue;
+                        }
+                        let key = format!("local-preview:{url}");
+                        self.local.pins.insert(key.clone());
+                        if let Some(image) = self.images.get(&key).cloned() {
+                            if animate && assets::animated(image.bytes()) {
+                                art = Some((key, image));
+                                break;
+                            }
+                            if art.is_none() {
+                                art = Some((key, image));
+                            }
+                            continue;
+                        }
+                        self.request_image(key, url);
+                    }
+
+                    let mut strip = div()
+                        .w_full()
+                        .relative()
+                        .h(px(visual_h))
+                        .rounded(px(8.))
+                        .overflow_hidden()
+                        .bg(linear_gradient(
+                            90.,
+                            linear_color_stop(rgba(0x181a22ff), 0.),
+                            linear_color_stop(rgba((palette_rgb << 8) | 0xb0), 1.),
+                        ));
+                    if let Some((key, image)) = art {
+                        strip = strip.child(if animate && assets::animated(image.bytes()) {
+                            let tile_key = format!("local-tile:nameplate:{id}:{key}");
+                            self.media_tile(
+                                &tile_key,
+                                image,
+                                crate::ui::gif_tiles::TileLook {
+                                    pixels: (dpi_w, dpi_h),
+                                    radius: 8.,
+                                    cover: true,
+                                    post: None,
+                                    wanted: true,
+                                },
+                                cx,
+                            )
+                        } else {
+                            img(image)
+                                .absolute()
+                                .inset_0()
+                                .size_full()
+                                .object_fit(gpui::ObjectFit::Cover)
+                                .into_any_element()
+                        });
+                    }
+                    // Member-row readability scrim + mini avatar + username placeholder.
+                    strip
+                        .child(div().absolute().inset_0().bg(linear_gradient(
+                            90.,
+                            linear_color_stop(rgba(0x101218d6), 0.),
+                            linear_color_stop(rgba(0x10121800), 0.72),
+                        )))
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .px(px(10.))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .relative()
+                                        .flex_none()
+                                        .size(px(28.))
+                                        .child(self.render_mini_avatar(target_id, 28.))
+                                        .child(
+                                            div()
+                                                .absolute()
+                                                .bottom(px(-1.))
+                                                .right(px(-1.))
+                                                .size(px(10.))
+                                                .rounded_full()
+                                                .bg(rgba(status_dot_color(&status)))
+                                                .border_2()
+                                                .border_color(rgba(0x14151cff)),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight(650.))
+                                        .text_color(rgba(0xffffffee))
+                                        .child(display_name_str.clone()),
+                                ),
+                        )
+                }
+                Kind::Decoration => {
+                    let mut box_el = div()
+                        .w_full()
+                        .relative()
+                        .h(px(visual_h))
+                        .rounded(px(8.))
+                        .overflow_hidden()
+                        .bg(color("--background-surface-higher"))
+                        .flex()
+                        .justify_center()
+                        .items_center();
+                    if let Some(base) = avatar.clone() {
+                        box_el = box_el.child(
+                            img(base)
+                                .size(px(visual_h * 0.72))
+                                .rounded_full()
+                                .object_fit(gpui::ObjectFit::Cover),
+                        );
+                    }
+                    let mut art = None;
+                    let motion = animate.then(|| catalog::art(id, true));
+                    let preset = card
+                        .asset
+                        .as_deref()
+                        .filter(|a| {
+                            !a.is_empty()
+                                && a.bytes()
+                                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                        })
+                        .map(|a| {
+                            format!(
+                                "https://cdn.discordapp.com/avatar-decoration-presets/{a}.png?size=160&passthrough={animate}"
+                            )
+                        });
+                    for url in [motion, preset, Some(card.picture.clone())]
+                        .into_iter()
+                        .flatten()
+                    {
+                        if !url.starts_with("https://cdn.discordapp.com/")
+                            && !url.starts_with("https://media.discordapp.net/")
+                        {
+                            continue;
+                        }
+                        let key = format!("local-preview:{url}");
+                        self.local.pins.insert(key.clone());
+                        if let Some(image) = self.images.get(&key).cloned() {
+                            if animate && assets::animated(image.bytes()) {
+                                art = Some((key, image));
+                                break;
+                            }
+                            if art.is_none() {
+                                art = Some((key, image));
+                            }
+                            continue;
+                        }
+                        self.request_image(key, url);
+                    }
+                    if let Some((key, image)) = art {
+                        box_el = box_el.child(if animate && assets::animated(image.bytes()) {
+                            let tile_key = format!("local-tile:deco:{id}:{key}");
+                            self.media_tile(
+                                &tile_key,
+                                image,
+                                crate::ui::gif_tiles::TileLook {
+                                    pixels: (dpi_w, dpi_h),
+                                    radius: 8.,
+                                    cover: false,
+                                    post: None,
+                                    wanted: true,
+                                },
+                                cx,
+                            )
+                        } else {
+                            img(image)
+                                .absolute()
+                                .inset_0()
+                                .size_full()
+                                .object_fit(gpui::ObjectFit::Contain)
+                                .into_any_element()
+                        });
+                    }
+                    box_el
+                }
+                Kind::Effect => {
+                    let (visual_w, visual_h) = effect_rect(visual_w, visual_h);
+                    let mut box_el = div()
+                        .w(px(visual_w))
+                        .relative()
+                        .h(px(visual_h))
+                        .rounded(px(8.))
+                        .overflow_hidden()
+                        .bg(linear_gradient(
+                            180.,
+                            linear_color_stop(rgba(0x232634ff), 0.),
+                            linear_color_stop(rgba(0x13141cff), 1.),
+                        ))
+                        // Subtle mini profile silhouette so transparent effects read clearly.
+                        .child(div().w_full().h(px(visual_h * 0.24)).bg(rgba(0x5865f226)))
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px(10.))
+                                .top(px(visual_h * 0.14))
+                                .size(px(28.))
+                                .rounded_full()
+                                .bg(rgba(0x2d303eff))
+                                .border_2()
+                                .border_color(rgba(0x1a1c26ff)),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px(10.))
+                                .top(px(visual_h * 0.14 + 38.))
+                                .w(px((visual_w * 0.56).max(40.)))
+                                .h(px(6.))
+                                .rounded_full()
+                                .bg(rgba(0xffffff16)),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px(10.))
+                                .top(px(visual_h * 0.14 + 50.))
+                                .w(px((visual_w * 0.36).max(28.)))
+                                .h(px(5.))
+                                .rounded_full()
+                                .bg(rgba(0xffffff10)),
+                        );
+
+                    // Collect & pin all layer URLs (up to 3) so multi-layer effects stay lively and complete.
+                    let mut layer_urls: Vec<String> = Vec::new();
+                    if let Some(fx) = self.local.catalog.effects.get(&id) {
+                        for layer in fx.layers.iter().take(3) {
+                            if !layer.src.is_empty() && !layer_urls.contains(&layer.src) {
+                                layer_urls.push(layer.src.clone());
+                            }
+                        }
+                    }
+                    let fallback_url = card.picture.clone();
+                    if !fallback_url.is_empty()
+                        && (fallback_url.starts_with("https://cdn.discordapp.com/")
+                            || fallback_url.starts_with("https://media.discordapp.net/"))
+                    {
+                        let fb_key = format!("local-preview:{fallback_url}");
+                        self.local.pins.insert(fb_key.clone());
+                        if !self.images.contains_key(&fb_key) {
+                            self.request_image(fb_key.clone(), fallback_url.clone());
+                        }
+                    }
+
+                    let mut rendered_anim = false;
+                    let fx_px_w = (visual_w * scale).round() as u32;
+                    let fx_px_h = (visual_h * scale).round() as u32;
+                    if animate {
+                        for (layer_idx, url) in layer_urls.iter().enumerate() {
+                            if !url.starts_with("https://cdn.discordapp.com/")
+                                && !url.starts_with("https://media.discordapp.net/")
+                            {
+                                continue;
+                            }
+                            let key = format!("local-preview:{url}");
+                            self.local.pins.insert(key.clone());
+                            if let Some(image) = self.images.get(&key).cloned() {
+                                if assets::animated(image.bytes()) {
+                                    rendered_anim = true;
+                                    let tile_key = format!("local-tile:fx:{id}:{layer_idx}:{key}");
+                                    box_el = box_el.child(self.media_tile(
+                                        &tile_key,
+                                        image,
+                                        crate::ui::gif_tiles::TileLook {
+                                            pixels: (fx_px_w, fx_px_h),
+                                            radius: 8.,
+                                            cover: false,
+                                            post: None,
+                                            wanted: true,
+                                        },
+                                        cx,
+                                    ));
+                                } else if !rendered_anim {
+                                    box_el = box_el.child(
+                                        img(image)
+                                            .absolute()
+                                            .inset_0()
+                                            .size_full()
+                                            .object_fit(gpui::ObjectFit::Fill),
+                                    );
+                                }
+                            } else {
+                                self.request_image(key, url.clone());
+                            }
+                        }
+                    }
+
+                    if !rendered_anim && !fallback_url.is_empty() {
+                        let fb_key = format!("local-preview:{fallback_url}");
+                        if let Some(image) = self.images.get(&fb_key).cloned() {
+                            box_el = box_el.child(
+                                img(image)
+                                    .absolute()
+                                    .inset_0()
+                                    .size_full()
+                                    .object_fit(gpui::ObjectFit::Fill),
+                            );
+                        }
+                    }
                     div()
-                        .absolute()
-                        .top(px(4.))
-                        .left(px(4.))
-                        .px(px(6.))
-                        .py(px(1.))
-                        .rounded_full()
-                        .bg(rgba(0x23a559e6))
-                        .text_size(px(10.))
-                        .font_weight(FontWeight(700.))
-                        .text_color(rgba(0xffffffff))
-                        .child("✓ Equipped"),
+                        .w_full()
+                        .h(px(layout.visual_h))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(box_el)
+                }
+                Kind::Frame => {
+                    let frame = self.hydrate_studio_frame(id);
+                    let (w, t, h) = mock_rect(visual_w, visual_h, frame.as_ref());
+                    let (back, front) = frame
+                        .as_ref()
+                        .map(|f| self.frame_layers(f, w, Some(h), FrameSurface::Preview, visual_h))
+                        .unwrap_or_default();
+                    div()
+                        .w_full()
+                        .relative()
+                        .h(px(visual_h))
+                        .rounded(px(8.))
+                        .bg(rgba(0x232634ff))
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px((visual_w - w) / 2.))
+                                .top(px(t))
+                                .w(px(w))
+                                .h(px(h))
+                                .children(back)
+                                .child(
+                                    div()
+                                        .size_full()
+                                        .rounded(px(10.))
+                                        .bg(rgba(0x101218cc))
+                                        .border_1()
+                                        .border_color(rgba(0xffffff14)),
+                                )
+                                .children(front),
+                        )
+                }
+            };
+
+            // Clean footer row below preview: title + Equipped pill + ★ Favorite button (zero overlap!).
+            let footer = div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .truncate()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight(600.))
+                        .text_color(if is_equipped {
+                            rgba(0xffffffff).into()
+                        } else {
+                            color("--text-default")
+                        })
+                        .child(card.label),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .when(is_equipped, |d| {
+                            d.child(
+                                div()
+                                    .px(px(6.))
+                                    .py(px(1.))
+                                    .rounded_full()
+                                    .bg(rgba(0x23a559e6))
+                                    .text_size(px(10.))
+                                    .font_weight(FontWeight(700.))
+                                    .text_color(rgba(0xffffffff))
+                                    .child("Equipped"),
+                            )
+                        })
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("local-fav-{id}")))
+                                .flex_none()
+                                .size(px(22.))
+                                .rounded_full()
+                                .bg(rgba(0x0b0d14aa))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .text_size(px(12.))
+                                .text_color(if is_fav {
+                                    rgba(0xfee75cff)
+                                } else {
+                                    rgba(0xffffffcc)
+                                })
+                                .hover(|s| s.bg(rgba(0x0b0d14ee)))
+                                .child(if is_fav { "★" } else { "☆" })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.toggle_favorite_item(kind, id, cx);
+                                })),
+                        ),
                 );
-            }
 
-            // Corner `★` Favorite button.
-            visual = visual.child(
-                div()
-                    .id(SharedString::from(format!("local-fav-{id}")))
-                    .absolute()
-                    .top(px(4.))
-                    .right(px(4.))
-                    .size(px(22.))
-                    .rounded_full()
-                    .bg(rgba(0x0b0d14aa))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .text_size(px(12.))
-                    .text_color(if is_fav {
-                        rgba(0xfee75cff)
-                    } else {
-                        rgba(0xffffffcc)
-                    })
-                    .hover(|s| s.bg(rgba(0x0b0d14ee)))
-                    .child(if is_fav { "★" } else { "☆" })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.toggle_favorite_item(kind, id, cx);
-                    })),
-            );
-
-            item = item.child(visual).child(
-                div()
-                    .truncate()
-                    .text_size(px(12.))
-                    .font_weight(FontWeight(550.))
-                    .text_color(color("--text-default"))
-                    .child(card.label),
-            );
+            item = item.child(visual).child(footer);
             grid = grid.child(item);
         }
 
@@ -1789,13 +2641,14 @@ impl Root {
         }
         col = col.child(grid);
 
-        // Collapsed advanced manual SKU/URL input (clean for normal users).
+        // Collapsed advanced manual SKU/URL input.
         let manual_open = self.local.advanced_manual_open;
         col = col.child(
             div()
                 .flex()
                 .flex_col()
                 .gap(px(6.))
+                .pt(px(4.))
                 .child(
                     div()
                         .id("toggle-advanced-manual")
@@ -1830,6 +2683,190 @@ impl Root {
         );
 
         col.into_any_element()
+    }
+
+    fn render_studio_tab(
+        &mut self,
+        target_id: Id,
+        owner: Id,
+        width: f32,
+        fields: &[Entity<Editor>],
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let is_self = target_id == owner;
+        let target_editable = self.local_target_editable(target_id);
+        let target_label = self.local_user_label(target_id);
+
+        let friend_banner = if !is_self {
+            Some(
+                card_box()
+                    .bg(rgba(0x5865f21f))
+                    .border_color(rgba(0x5865f266))
+                    .child(
+                        row()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(self.render_mini_avatar(target_id, 28.))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.))
+                                            .font_weight(FontWeight(650.))
+                                            .text_color(color("--text-strong"))
+                                            .child(if target_editable {
+                                                format!("Editing {target_label}'s look")
+                                            } else {
+                                                format!("Viewing {target_label}'s look (view-only)")
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                row()
+                                    .child(button(
+                                        "target-back-me",
+                                        "Back to My Look",
+                                        true,
+                                        move |this, cx| this.select_local_target(owner, cx),
+                                        cx,
+                                    ))
+                                    .child(danger_button(
+                                        "target-remove-friend",
+                                        "Remove",
+                                        move |this, cx| this.remove_shared_user(target_id, cx),
+                                        cx,
+                                    )),
+                            ),
+                    ),
+            )
+        } else {
+            None
+        };
+
+        self.local.pins.clear();
+        if let Some(id) = self
+            .effective_preview_cosmetics(target_id)
+            .profile_frame_sku
+        {
+            self.hydrate_studio_frame(id);
+        }
+        let two_col = width >= 820.;
+        if two_col {
+            let left_w = 320.;
+            let gap = 18.;
+            let catalog_w = (width - left_w - gap - 82.).max(320.);
+            let preview_scroll = self.local.studio_preview_scroll.clone();
+            let catalog_scroll = self.local.studio_catalog_scroll.clone();
+            let left_el =
+                self.render_studio_left_column(target_id, owner, left_w, fields, window, cx);
+            let right_el = self.render_studio_catalog_column(
+                target_id,
+                catalog_w,
+                target_editable,
+                fields,
+                window,
+                cx,
+            );
+
+            div()
+                .flex_1()
+                .min_h(px(0.))
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .children(friend_banner)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .w_full()
+                        .flex()
+                        .gap(px(gap))
+                        .child(
+                            div()
+                                .id("studio-sticky-left")
+                                .flex_none()
+                                .w(px(left_w + 70.))
+                                .h_full()
+                                .overflow_y_scroll()
+                                .track_scroll(&preview_scroll)
+                                .pl(px(32.))
+                                .pr(px(4.))
+                                .pb(px(12.))
+                                .child(left_el),
+                        )
+                        .child(
+                            div()
+                                .relative()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .child(
+                                    div()
+                                        .id("studio-catalog-scroll")
+                                        .size_full()
+                                        .overflow_y_scroll()
+                                        .track_scroll(&catalog_scroll)
+                                        .pr(px(14.))
+                                        .pb(px(20.))
+                                        .child(right_el),
+                                )
+                                .child(scrollbar::vertical(
+                                    catalog_scroll,
+                                    scrollbar::AUTO,
+                                    false,
+                                    None,
+                                )),
+                        ),
+                )
+                .into_any_element()
+        } else {
+            let page_scroll = self.local.studio_page_scroll.clone();
+            let card_w = (width - 80.).clamp(220., 320.);
+            let catalog_w = (width - 16.).max(260.);
+            let left_el =
+                self.render_studio_left_column(target_id, owner, card_w, fields, window, cx);
+            let right_el = self.render_studio_catalog_column(
+                target_id,
+                catalog_w,
+                target_editable,
+                fields,
+                window,
+                cx,
+            );
+
+            div()
+                .relative()
+                .flex_1()
+                .min_h(px(0.))
+                .w_full()
+                .child(
+                    div()
+                        .id("studio-narrow-scroll")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&page_scroll)
+                        .pr(px(14.))
+                        .pb(px(20.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(14.))
+                        .children(friend_banner)
+                        .child(div().w_full().flex().justify_center().child(left_el))
+                        .child(right_el),
+                )
+                .child(scrollbar::vertical(
+                    page_scroll,
+                    scrollbar::AUTO,
+                    false,
+                    None,
+                ))
+                .into_any_element()
+        }
     }
 
     fn render_outfits_tab(
@@ -2699,17 +3736,17 @@ impl Root {
         col.into_any_element()
     }
 
-    pub(super) fn decorations_page(
+    pub(super) fn decorations_workspace(
         &mut self,
         width: f32,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    ) -> AnyElement {
         if !crate::plugin_on!("LocalCosmetics") {
-            return vec![];
+            return div().into_any_element();
         }
         let Some(owner) = self.local.owner else {
-            return vec![];
+            return div().into_any_element();
         };
         if self.local.fields.len() < 6 {
             self.local.fields.clear();
@@ -2775,6 +3812,7 @@ impl Root {
         ];
 
         let mut nav = div()
+            .flex_none()
             .flex()
             .w_full()
             .gap(px(4.))
@@ -2829,19 +3867,102 @@ impl Root {
             StudioSection::Studio => {
                 self.render_studio_tab(target_id, owner, width, &fields, window, cx)
             }
-            StudioSection::Outfits => self.render_outfits_tab(width, &fields, cx),
-            StudioSection::FriendsSync => self.render_friends_sync_tab(&fields, cx),
+            StudioSection::Outfits | StudioSection::FriendsSync => {
+                let inner_w = width.min(860.);
+                let scroll = self.local.studio_page_scroll.clone();
+                let content = match active_section {
+                    StudioSection::Outfits => self.render_outfits_tab(inner_w, &fields, cx),
+                    StudioSection::FriendsSync => self.render_friends_sync_tab(&fields, cx),
+                    StudioSection::Studio => unreachable!(),
+                };
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .w_full()
+                    .child(
+                        div()
+                            .id("studio-secondary-scroll")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&scroll)
+                            .pr(px(14.))
+                            .pb(px(24.))
+                            .flex()
+                            .justify_center()
+                            .child(div().w_full().max_w(px(860.)).child(content)),
+                    )
+                    .child(scrollbar::vertical(scroll, scrollbar::AUTO, false, None))
+                    .into_any_element()
+            }
         };
 
-        vec![
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(14.))
-                .text_color(color("--text-default"))
-                .child(nav)
-                .child(body)
-                .into_any_element(),
-        ]
+        div()
+            .size_full()
+            .min_h(px(0.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .text_color(color("--text-default"))
+            .child(nav)
+            .child(body)
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nameplate_catalog_layout_uses_wide_non_squished_strips() {
+        let wide = catalog_grid_layout(Kind::Nameplate, 820.);
+        assert_eq!(wide.cols, 3);
+        let wide_ratio = wide.visual_w / wide.visual_h;
+        assert!(
+            (3.2..=4.6).contains(&wide_ratio),
+            "3-col nameplate ratio should stay realistic, got {wide_ratio}"
+        );
+
+        let medium = catalog_grid_layout(Kind::Nameplate, 580.);
+        assert_eq!(medium.cols, 2);
+        let med_ratio = medium.visual_w / medium.visual_h;
+        assert!(
+            (3.2..=4.8).contains(&med_ratio),
+            "2-col nameplate ratio should stay realistic, got {med_ratio}"
+        );
+
+        let narrow = catalog_grid_layout(Kind::Nameplate, 320.);
+        assert_eq!(narrow.cols, 1);
+        assert!(narrow.visual_h >= 56. && narrow.visual_h <= 68.);
+    }
+
+    #[test]
+    fn aligned_bounds() {
+        let (w, h) = effect_rect(170., 200.);
+        assert!((w / h - 300. / 468f32).abs() < 0.001);
+        let f = Frame {
+            sku: "1".into(),
+            inner_width: 300.,
+            overflow_top: 95.,
+            overflow_bottom: 40.,
+            overflow_horizontal: 64.,
+            layers: vec![],
+        };
+        let (w, t, h) = mock_rect(160., 180., Some(&f));
+        let (left, bw) = f.frame_box(w);
+        assert!((160. - w) / 2. + left >= 0. && bw <= 160.);
+        assert!(t >= f.scale(w) * 95. && t + h + f.scale(w) * 40. <= 180.);
+    }
+    #[test]
+    fn decoration_effect_and_frame_layouts_preserve_natural_proportions() {
+        let deco = catalog_grid_layout(Kind::Decoration, 600.);
+        assert!((deco.visual_w - deco.visual_h).abs() < 1e-3);
+
+        let fx = catalog_grid_layout(Kind::Effect, 600.);
+        assert!(fx.visual_h > fx.visual_w * 1.2);
+
+        let frame = catalog_grid_layout(Kind::Frame, 600.);
+        assert!(frame.visual_h > frame.visual_w);
     }
 }

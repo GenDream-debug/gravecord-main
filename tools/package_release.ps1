@@ -17,6 +17,7 @@ if (-not $Version) {
     }
 }
 
+$env:GRAVECORD_BUILD_TAG = $Version
 Write-Host "Building Gravecord release ($Version)..." -ForegroundColor Cyan
 
 # Ensure MSVC + NASM + Git + CMake are available if installed in standard locations
@@ -33,9 +34,9 @@ if ($extraPaths.Count -gt 0) {
 
 $vcvars = "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
 if (Test-Path $vcvars) {
-    cmd /c "`"$vcvars`" >nul && cargo build -p gravecord --release"
+    cmd /c "`"$vcvars`" >nul && cargo +stable build -p gravecord --release"
 } else {
-    cargo build -p gravecord --release
+    cargo +stable build -p gravecord --release
 }
 if ($LASTEXITCODE -ne 0) { throw "Release build failed with exit code $LASTEXITCODE" }
 
@@ -61,7 +62,7 @@ Get-ChildItem -Path $assetsSrc -Recurse -File | ForEach-Object {
     # Never ship executables (e.g. a stale local build in app/assets/gravecord.exe) or user data/caches.
     if ($lowerName -match '\.(exe|pdb|log|db|db-wal|db-shm|sqlite|sqlite3|bak)$') { return }
     if ($lowerName -eq 'storage.json' -or $lowerName -eq 'storage.json.bak' -or $lowerName.StartsWith('.env')) { return }
-    if ($relParts -contains 'local_cosmetics_cache' -or $relParts -contains 'banners' -or $relParts -contains 'logs') { return }
+    if ($relParts -contains 'local_cosmetics_cache' -or $relParts -contains 'private_soundboard' -or $relParts -contains 'sessions' -or $relParts -contains 'session' -or $relParts -contains 'tokens' -or $relParts -contains 'auth' -or $relParts -contains 'cache' -or $relParts -contains 'banners' -or $relParts -contains 'logs') { return }
     $target = Join-Path $assetsDst $rel
     $targetParent = Split-Path -Parent $target
     if (-not (Test-Path $targetParent)) { New-Item -ItemType Directory -Force -Path $targetParent | Out-Null }
@@ -151,7 +152,7 @@ foreach ($f in $stagedFiles) {
     if ($name -eq 'storage.json' -or $name -eq 'storage.json.bak' -or $name -match '\.(db|db-wal|db-shm|sqlite|sqlite3|log|bak)$' -or $name.StartsWith('.env')) {
         throw "Refusing to package forbidden user file: $rel"
     }
-    if ($parts -contains 'local_cosmetics_cache' -or $parts -contains 'banners' -or $parts -contains 'logs') {
+    if ($parts -contains 'local_cosmetics_cache' -or $parts -contains 'private_soundboard' -or $parts -contains 'sessions' -or $parts -contains 'session' -or $parts -contains 'tokens' -or $parts -contains 'auth' -or $parts -contains 'cache' -or $parts -contains 'banners' -or $parts -contains 'logs') {
         throw "Refusing to package forbidden user directory entry: $rel"
     }
     if ($parts.Count -eq 1) {
@@ -177,7 +178,7 @@ try {
     foreach ($entry in $archive.Entries) {
         if (-not $entry.Name) { continue }
         $norm = $entry.FullName.Replace('\', '/').ToLowerInvariant()
-        if ($norm -match '(^|/)(storage\.json(\.bak)?|local_cosmetics_cache|banners|logs)(/|$)' -or
+        if ($norm -match '(^|/)(storage\.json(\.bak)?|local_cosmetics_cache|private_soundboard|sessions?|tokens|auth|cache|banners|logs)(/|$)' -or
             $norm -match '\.(db|db-wal|db-shm|sqlite|sqlite3|log|bak)$' -or
             ($norm.EndsWith('.exe') -and $norm -ne 'gravecord.exe')) {
             throw "Archive audit failed for entry: $($entry.FullName)"

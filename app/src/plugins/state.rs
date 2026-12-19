@@ -1,13 +1,16 @@
 //! Which plugins are on and what their settings hold.
 
 use super::registry::{DEFS, def};
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct State {
     /// The master switch: off, every plugin is off whatever its own switch says.
     pub master: bool,
+    /// One-time migration flag ensuring fresh updates enable `DEFAULT_CORE_PLUGINS_V1` once
+    /// while respecting any subsequent user opt-outs.
+    pub default_core_plugins_v1_migrated: bool,
     /// By plugin id. Plugins that are not ported yet keep what an import gave them, so a later port starts from
     /// the imported settings.
     pub plugins: BTreeMap<String, Entry>,
@@ -26,15 +29,33 @@ pub(crate) struct Entry {
 impl Default for State {
     fn default() -> Self {
         Self {
-            // On, so the plugins that default to on (MessageClickActions) work out of the box; every other plugin
-            // is off until its own switch is used.
+            // On, so the plugins that default to on (MessageClickActions, LocalCosmetics,
+            // ExternalSoundboard, FakeNitro) work out of the box; every other plugin is off
+            // until its own switch is used.
             master: true,
+            default_core_plugins_v1_migrated: false,
             plugins: BTreeMap::new(),
         }
     }
 }
 
 impl State {
+    pub(crate) const DEFAULT_CORE_PLUGINS_V1: &[&str] =
+        &["LocalCosmetics", "ExternalSoundboard", "FakeNitro"];
+
+    /// One-time idempotent migration that turns on `DEFAULT_CORE_PLUGINS_V1` when upgrading from
+    /// an older `storage.json` that does not yet carry `default_core_plugins_v1_migrated`.
+    pub(crate) fn migrate_default_core_plugins_v1(&mut self) -> bool {
+        if self.default_core_plugins_v1_migrated {
+            return false;
+        }
+        for &id in Self::DEFAULT_CORE_PLUGINS_V1 {
+            self.set_enabled(id, true);
+        }
+        self.default_core_plugins_v1_migrated = true;
+        true
+    }
+
     /// The plugin's own switch, ignoring the master switch.
     pub(crate) fn enabled(&self, id: &str) -> bool {
         let Some(def) = def(id) else {
@@ -107,6 +128,10 @@ impl State {
 
     pub(crate) fn from_value(value: &Value) -> Self {
         let master = value.get("master").and_then(Value::as_bool).unwrap_or(true);
+        let default_core_plugins_v1_migrated = value
+            .get("default_core_plugins_v1_migrated")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let plugins = value
             .get("plugins")
             .and_then(Value::as_object)
@@ -131,7 +156,11 @@ impl State {
                     .collect()
             })
             .unwrap_or_default();
-        Self { master, plugins }
+        Self {
+            master,
+            default_core_plugins_v1_migrated,
+            plugins,
+        }
     }
 
     pub(crate) fn to_value(&self) -> Value {
@@ -152,13 +181,23 @@ impl State {
                 (id.clone(), Value::Object(object))
             })
             .collect();
-        json!({ "master": self.master, "plugins": plugins })
+        let mut root = Map::new();
+        root.insert("master".to_owned(), Value::Bool(self.master));
+        if self.default_core_plugins_v1_migrated {
+            root.insert(
+                "default_core_plugins_v1_migrated".to_owned(),
+                Value::Bool(true),
+            );
+        }
+        root.insert("plugins".to_owned(), Value::Object(plugins));
+        Value::Object(root)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn plugins_are_off_until_turned_on_except_their_defaults() {
@@ -251,5 +290,66 @@ mod tests {
                 .get("favorite")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn default_core_plugins_are_enabled_on_fresh_state() {
+        let state = State::default();
+        for id in State::DEFAULT_CORE_PLUGINS_V1 {
+            assert!(state.enabled(id), "{id} should default to enabled");
+            assert!(state.is_on(id), "{id} should be active on fresh state");
+        }
+        assert!(state.enabled("MessageClickActions"));
+    }
+
+    #[test]
+    fn default_core_plugins_v1_migration_runs_once_and_respects_opt_out() {
+        let legacy = json!({
+            "master": true,
+            "plugins": {
+                "LocalCosmetics": { "enabled": false },
+                "ExternalSoundboard": { "enabled": false },
+                "FakeNitro": { "enabled": false },
+                "ClearURLs": { "enabled": true }
+            }
+        });
+        let mut state = State::from_value(&legacy);
+        assert!(!state.default_core_plugins_v1_migrated);
+        assert!(!state.enabled("LocalCosmetics"));
+        assert!(state.migrate_default_core_plugins_v1());
+        assert!(state.default_core_plugins_v1_migrated);
+        for id in State::DEFAULT_CORE_PLUGINS_V1 {
+            assert!(state.enabled(id), "{id} should be enabled after migration");
+        }
+        assert!(
+            state.enabled("ClearURLs"),
+            "existing sibling plugins remain untouched"
+        );
+
+        // User turns FakeNitro back off after migrating: subsequent launch must respect opt-out.
+        state.set_enabled("FakeNitro", false);
+        let serialized = state.to_value();
+        assert_eq!(serialized["default_core_plugins_v1_migrated"], json!(true));
+        let mut reloaded = State::from_value(&serialized);
+        assert!(!reloaded.migrate_default_core_plugins_v1());
+        assert!(!reloaded.enabled("FakeNitro"));
+        assert!(!reloaded.is_on("FakeNitro"));
+        assert!(reloaded.enabled("LocalCosmetics"));
+        assert!(reloaded.enabled("ExternalSoundboard"));
+    }
+
+    #[test]
+    fn plugins_off_modes_suppress_default_core_plugins() {
+        let mut master_off = State::default();
+        master_off.master = false;
+        for id in State::DEFAULT_CORE_PLUGINS_V1 {
+            assert!(!master_off.is_on(id));
+        }
+
+        let mut each_off = State::default();
+        for id in State::DEFAULT_CORE_PLUGINS_V1 {
+            each_off.set_enabled(id, false);
+            assert!(!each_off.is_on(id));
+        }
     }
 }

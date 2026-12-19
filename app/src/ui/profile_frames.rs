@@ -456,7 +456,8 @@ impl Root {
         let (left, box_width) = frame.frame_box(width);
         for layer in &frame.layers {
             if !layer_drawn(surface, layer)
-                || height.is_some_and(|height| rail_hidden(layer, width, height))
+                || (surface != FrameSurface::Preview
+                    && height.is_some_and(|height| rail_hidden(layer, width, height)))
             {
                 continue;
             }

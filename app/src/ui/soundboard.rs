@@ -14,6 +14,16 @@
 //! sounds, the stand-in for the played-sound frecency). Left out, as the build has no dump or no counterpart: the sticky section headers, the sound button's locked-click
 //! upsell modal, the tooltip delay (app tooltips open at once), and a per-user "mute soundboard" (no setting for it).
 
+mod controller;
+pub(super) mod mixer_bar;
+pub(super) mod online_tab;
+pub(super) mod private_popout;
+pub(super) mod share_card;
+pub(super) mod share_picker;
+pub(super) mod slider;
+pub(super) mod tile;
+pub(super) mod trimmer_modal;
+
 use super::audio_menu::volume_to_slider;
 use super::motion::{PopKind, PopSide, Popout as _};
 use super::tooltip::{Body, Side, Tip};
@@ -106,6 +116,9 @@ const PICKER_LEFT: f32 = 362.;
 const PICKER_BOTTOM: f32 = 78.;
 const PICKER_WIDTH: f32 = 531.;
 const PICKER_HEIGHT: f32 = 520.;
+/// Unified 4-tab Soundboard Studio popout size (clamped to viewport with 12px margins).
+const UNIFIED_PICKER_WIDTH: f32 = 560.;
+const UNIFIED_PICKER_HEIGHT: f32 = 572.;
 const HEADER_HEIGHT: f32 = 64.;
 /// Gift Nitro's picker: its header holds a title and a line above the search field (`customGiftHeader_0dhArF`).
 const GIFT_HEADER_HEIGHT: f32 = 112.;
@@ -938,6 +951,82 @@ fn fallback(status: Option<u64>, ok: bool) -> bool {
     !ok && status == Some(403)
 }
 
+pub(super) struct PrivateState {
+    pub(super) library: crate::soundboard::contract::PrivateSoundLibrary,
+    pub(super) pcm_cache: Arc<Mutex<crate::soundboard::audio_io::PcmLruCache>>,
+    pub(super) hotkeys: crate::soundboard::hotkeys::PrivateHotkeyManager,
+    pub(super) active_preview: Option<dc_voice::LocalPreviewHandle>,
+    pub(super) active_tab: crate::soundboard::contract::SoundboardPopoutTab,
+    pub(super) selected_category: String,
+    pub(super) adding_category: bool,
+    pub(super) new_category_editor: Option<Entity<Editor>>,
+    pub(super) trimmer: Option<trimmer_modal::TrimmerState>,
+    pub(super) share_picker_sound_id: Option<String>,
+    pub(super) share_picker_search: Option<(Entity<Editor>, Subscription)>,
+    pub(super) share_picker_status: share_picker::SharePickerStatus,
+    pub(super) share_card_status: HashMap<Id, share_card::ShareCardStatus>,
+    pub(super) share_card_expanded: HashSet<Id>,
+    pub(super) share_preview_msg_id: Option<Id>,
+    pub(super) private_search: Option<(Entity<Editor>, Subscription)>,
+    pub(super) private_scroll: ScrollHandle,
+    pub(super) telemetry_pulse_active: bool,
+    pub(super) local_handles: Vec<Handle>,
+    pub(super) hotkeys_synced_on: Option<bool>,
+    pub(super) active_playbacks: Vec<controller::ActiveLocalPlayback>,
+    pub(super) online: controller::OnlineTabState,
+    pub(super) active_drag: Option<crate::soundboard::contract::SoundboardDragTarget>,
+    pub(super) slider_bounds: slider::SliderBoundsMap,
+    pub(super) play_gen: u64,
+    pub(super) backfilled_ids: HashSet<String>,
+}
+
+impl Default for PrivateState {
+    fn default() -> Self {
+        Self {
+            library: crate::soundboard::contract::PrivateSoundLibrary::default(),
+            pcm_cache: Arc::new(Mutex::new(
+                crate::soundboard::audio_io::PcmLruCache::default(),
+            )),
+            hotkeys: crate::soundboard::hotkeys::PrivateHotkeyManager::new(),
+            active_preview: None,
+            active_tab: crate::soundboard::contract::SoundboardPopoutTab::MySounds,
+            selected_category: "All".to_owned(),
+            adding_category: false,
+            new_category_editor: None,
+            trimmer: None,
+            share_picker_sound_id: None,
+            share_picker_search: None,
+            share_picker_status: share_picker::SharePickerStatus::default(),
+            share_card_status: HashMap::new(),
+            share_card_expanded: HashSet::new(),
+            share_preview_msg_id: None,
+            private_search: None,
+            private_scroll: ScrollHandle::new(),
+            telemetry_pulse_active: false,
+            local_handles: Vec::new(),
+            hotkeys_synced_on: None,
+            active_playbacks: Vec::new(),
+            online: controller::OnlineTabState::default(),
+            active_drag: None,
+            slider_bounds: slider::SliderBoundsMap::default(),
+            play_gen: 0,
+            backfilled_ids: HashSet::new(),
+        }
+    }
+}
+
+impl PrivateState {
+    fn load() -> Self {
+        let library = crate::soundboard::store::load_library();
+        let active_tab = library.last_tab;
+        Self {
+            library,
+            active_tab,
+            ..Self::default()
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Board {
     pub(super) defaults: Vec<Sound>,
@@ -974,10 +1063,23 @@ pub(crate) struct Board {
     pub(super) settings_preview: Option<Handle>,
     /// A row's remove waiting for its confirm: the server, the sound and its name.
     pub(super) settings_delete: Option<(Id, String, String)>,
+    pub(super) private: PrivateState,
 }
 
 impl Board {
     pub(crate) fn new() -> Self {
+        let private = PrivateState::load();
+        let stored_ext = crate::storage::get(EXTERNAL_VOLUMES_KEY)
+            .and_then(|value| serde_json::from_value::<ExternalBoardVolumes>(value).ok())
+            .map(ExternalBoardVolumes::clamped);
+        let external_volumes = stored_ext.unwrap_or(ExternalBoardVolumes {
+            tx_volume: private.library.tx_volume,
+            monitor_volume: if private.library.monitor_muted {
+                0.0
+            } else {
+                private.library.monitor_volume
+            },
+        });
         Self {
             upsell_dismissed: crate::storage::get(UPSELL_DISMISSED)
                 .and_then(|value| value.as_bool())
@@ -985,11 +1087,9 @@ impl Board {
             favorites: crate::storage::get(FAVORITES)
                 .and_then(|value| serde_json::from_value(value).ok())
                 .unwrap_or_default(),
-            external_volumes: crate::storage::get(EXTERNAL_VOLUMES_KEY)
-                .and_then(|value| serde_json::from_value::<ExternalBoardVolumes>(value).ok())
-                .map(ExternalBoardVolumes::clamped)
-                .unwrap_or_default(),
+            external_volumes: external_volumes.clamped(),
             top_store: TopSoundboardSoundStore::load(),
+            private,
             ..Self::default()
         }
     }
@@ -1204,6 +1304,15 @@ impl Root {
     /// `Popout` of module 265872, `position: "top"`, `spacing: 16`, inverted and nudged into the window as module
     /// 623646 places it) when it came from there, or beside the panel otherwise.
     fn call_picker_origin(&self, viewport: gpui::Size<gpui::Pixels>) -> (f32, f32) {
+        self.call_picker_origin_sized(viewport, PICKER_WIDTH, PICKER_HEIGHT)
+    }
+
+    fn call_picker_origin_sized(
+        &self,
+        viewport: gpui::Size<gpui::Pixels>,
+        width: f32,
+        height: f32,
+    ) -> (f32, f32) {
         let anchor = self
             .soundboard
             .from_call_bar
@@ -1217,15 +1326,15 @@ impl Root {
                         origin: point(f32::from(bounds.origin.x), f32::from(bounds.origin.y)),
                         size: super::reference_layer::plain(bounds.size),
                     },
-                    gpui::Size {
-                        width: PICKER_WIDTH,
-                        height: PICKER_HEIGHT,
-                    },
+                    gpui::Size { width, height },
                     super::reference_layer::plain(viewport),
                 );
                 (placed.at.x, placed.at.y)
             }
-            None => (PICKER_LEFT, picker_top(f32::from(viewport.height))),
+            None => (
+                PICKER_LEFT,
+                (f32::from(viewport.height) - PICKER_BOTTOM - height).max(0.),
+            ),
         }
     }
 
@@ -1257,6 +1366,15 @@ impl Root {
             _events: events,
         });
         self.soundboard_request();
+        self.reset_private_scroll();
+        self.reset_online_scroll();
+        self.backfill_missing_sound_metadata();
+        if self.soundboard.private.active_tab
+            == crate::soundboard::contract::SoundboardPopoutTab::Online
+        {
+            self.ensure_online_search(cx);
+            self.ensure_online_initial_load(cx);
+        }
         let known: Vec<Sound> = self
             .soundboard
             .defaults
@@ -1441,11 +1559,13 @@ impl Root {
                 // The native click was already monitored. Only transmit the fallback.
                 self.play_board_clip(
                     &sound.id,
+                    &sound.name,
                     sound.volume,
                     self.stores.current_user.as_ref().map(|u| u.id),
                     1.,
                     true,
                     false,
+                    cx,
                 );
             }
             return;
@@ -1499,12 +1619,32 @@ impl Root {
         user: Option<Id>,
         scale: f32,
     ) {
-        self.play_board_clip(sound, volume, user, scale, false, true);
+        self.play_board_clip_inner(sound, "", volume, user, scale, false, true);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn play_board_clip(
         &mut self,
         sound: &str,
+        sound_name: &str,
+        volume: f64,
+        user: Option<Id>,
+        scale: f32,
+        inject: bool,
+        monitor: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.play_board_clip_inner(sound, sound_name, volume, user, scale, inject, monitor);
+        if self.any_soundboard_playing() || self.has_active_local_playbacks() {
+            self.start_private_telemetry_pulse(cx);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn play_board_clip_inner(
+        &mut self,
+        sound: &str,
+        sound_name: &str,
         volume: f64,
         user: Option<Id>,
         scale: f32,
@@ -1515,12 +1655,24 @@ impl Root {
         if sound.is_empty() || !sound.bytes().all(|byte| byte.is_ascii_digit()) {
             return;
         }
+        let resolved_name = if sound_name.trim().is_empty() {
+            self.soundboard
+                .defaults
+                .iter()
+                .chain(self.soundboard.guilds.values().flatten())
+                .find(|s| s.id == sound)
+                .map(|s| s.name.clone())
+                .unwrap_or_else(|| "Server Sound".to_owned())
+        } else {
+            sound_name.to_owned()
+        };
         let output_gain = dc_voice::prefs().output_gain();
         let monitor_scale = if inject && self.external_board() {
-            self.soundboard
-                .external_volumes
-                .monitor_volume
-                .clamp(0., 1.)
+            if self.soundboard.private.library.monitor_muted {
+                0.0
+            } else {
+                self.soundboard.private.library.monitor_volume.clamp(0., 1.)
+            }
         } else {
             1.
         };
@@ -1537,20 +1689,35 @@ impl Root {
         } else {
             None
         };
+        let lib_tx_vol = self.soundboard.private.library.tx_volume.clamp(0., 1.);
         let tx_gain = (playback_volume(volume, super::settings::soundboard_volume(), 1.)
-            * self.soundboard.external_volumes.tx_volume.clamp(0., 1.))
-        .clamp(0., 1.);
+            * lib_tx_vol)
+            .clamp(0., 1.);
         if !monitor && tx.is_none() {
             return;
         }
+        let is_tx = tx.is_some();
+        self.register_active_playback(controller::ActiveLocalPlayback {
+            sound_id: sound.to_owned(),
+            name: resolved_name.clone(),
+            handle: handle.clone(),
+            started_at: Instant::now(),
+            duration_ms: 0,
+            looping: false,
+            is_tx,
+            is_loading: false,
+            has_local_monitor: monitor,
+            tx_submitted: is_tx,
+        });
         self.soundboard.handles.retain(|known| !known.is_finished());
         if monitor {
             self.soundboard.handles.push(handle.clone());
         }
-        let (cache, updates, id) = (
+        let (cache, updates, id, name_for_tx) = (
             self.soundboard.decoded.clone(),
             self.updates.clone(),
             sound.to_owned(),
+            resolved_name,
         );
         let spawned = std::thread::Builder::new()
             .name("gravecord-soundboard".into())
@@ -1566,6 +1733,7 @@ impl Root {
                             Ok(bytes) => bytes,
                             Err(error) => {
                                 warn!(sound = %id, "could not play a soundboard sound: {error}");
+                                handle.stop();
                                 return;
                             }
                         };
@@ -1579,6 +1747,7 @@ impl Root {
                             }
                             Err(error) => {
                                 warn!(sound = %id, "could not play a soundboard sound: {error}");
+                                handle.stop();
                                 return;
                             }
                         }
@@ -1588,7 +1757,13 @@ impl Root {
                     return;
                 }
                 if let Some(control) = tx {
-                    control.send_soundboard(&decoded, tx_gain, handle.clone());
+                    control.send_soundboard_named(
+                        &decoded,
+                        tx_gain,
+                        id.clone(),
+                        name_for_tx,
+                        handle.clone(),
+                    );
                 }
                 if !monitor || handle.is_stopped() {
                     return;
@@ -1614,19 +1789,32 @@ impl Root {
     pub(super) fn soundboard_stop(&mut self) {
         self.cancel_injected();
         self.soundboard.stop_all();
+        self.private_stop_all(false);
     }
 
     /// True when a client-injected (`ExternalSoundboard`) sound is currently transmitting.
     pub(in crate::ui) fn external_sound_playing(&self) -> bool {
-        self.soundboard
-            .injected
+        self.call
             .as_ref()
-            .is_some_and(|h| !h.is_finished() && !h.is_stopped())
+            .is_some_and(|c| !c.controls.soundboard_telemetry().active.is_empty())
     }
 
     /// True when any local or injected soundboard clip is actively playing.
     pub(super) fn any_soundboard_playing(&self) -> bool {
         self.external_sound_playing()
+            || self.has_active_local_playbacks()
+            || self
+                .soundboard
+                .private
+                .active_preview
+                .as_ref()
+                .is_some_and(|p| p.is_active())
+            || self
+                .soundboard
+                .private
+                .local_handles
+                .iter()
+                .any(|h| !h.is_finished() && !h.is_stopped())
             || self
                 .soundboard
                 .handles
@@ -1636,7 +1824,9 @@ impl Root {
 
     /// Instant 1-click stop/cancel for both transmitted `SoundboardTx` and local monitor playback.
     pub(in crate::ui) fn stop_external_soundboard(&mut self, cx: &mut Context<Self>) {
-        self.soundboard_stop();
+        self.cancel_injected();
+        self.soundboard.stop_all();
+        self.private_stop_all(true);
         cx.notify();
     }
 
@@ -1647,7 +1837,8 @@ impl Root {
         }
     }
 
-    /// Sleek 1-click "Stop Sound" pill for the soundboard picker and the voice bar Wave 2 hook.
+    /// Sleek 1-click "Stop Sound" pill for the soundboard picker and the voice bar.
+    /// Shows the active private/external sound name + live progress fill bar when available.
     pub(in crate::ui) fn stop_soundboard_pill(
         &self,
         id: &'static str,
@@ -1659,10 +1850,41 @@ impl Root {
         } else {
             self.any_soundboard_playing()
         };
-        active.then(|| {
+        if !active {
+            return None;
+        }
+        let snap = self.private_sound_playback_snapshot();
+        let (label, progress) = if let Some(first) = snap.active.first() {
+            let text = if snap.active.len() > 1 {
+                format!("■ Stop ({} sounds)", snap.active.len())
+            } else {
+                let short: String = first.name.trim().chars().take(18).collect();
+                if short.is_empty() {
+                    "■ Stop Sound".to_owned()
+                } else {
+                    format!("■ Stop — {short}")
+                }
+            };
+            (text, first.progress.clamp(0.0, 1.0))
+        } else if let Some(preview_name) = snap.now_playing_label() {
+            let short: String = preview_name.trim().chars().take(18).collect();
+            let text = if short.is_empty() {
+                "■ Stop Sound".to_owned()
+            } else {
+                format!("■ Stop — {short}")
+            };
+            (text, snap.primary_progress())
+        } else {
+            ("■ Stop Sound".to_owned(), 0.0)
+        };
+        Some(
             div()
                 .id(id)
+                .relative()
+                .overflow_hidden()
                 .flex_none()
+                .max_w_full()
+                .min_w_0()
                 .px(px(8.))
                 .py(px(3.))
                 .rounded(px(10.))
@@ -1672,13 +1894,32 @@ impl Root {
                 .text_size(px(11.))
                 .font_weight(FontWeight(600.))
                 .text_color(gpui::white())
+                .when(progress > 0.0, |this| {
+                    this.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left_0()
+                            .w(gpui::relative(progress))
+                            .bg(gpui::rgba(0xFFFF_FF33)),
+                    )
+                })
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.stop_external_soundboard(cx);
                 }))
-                .child("Stop Sound")
-                .into_any_element()
-        })
+                .child(
+                    div()
+                        .relative()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(label),
+                )
+                .into_any_element(),
+        )
     }
 
     fn save_external_volumes(&mut self) {
@@ -1702,25 +1943,35 @@ impl Root {
         self.call.is_some() && crate::plugin_on!("ExternalSoundboard") && self.can_use_soundboard()
     }
 
+    /// Hardened TX gate for Private & Online soundboard injection.
+    /// Allows transmission when connected to a non-Stage call, not muted/deafened, and not
+    /// server-muted/suppressed. Unlike the legacy check, a missing/stale `voice_members` echo
+    /// or lacking `USE_SOUNDBOARD` never silently blocks mic-pipeline injection.
+    pub(super) fn private_tx_allowed(&self) -> bool {
+        let Some(call) = self.call.as_ref() else {
+            return false;
+        };
+        if !call.connected
+            || self.engine_mute()
+            || self.is_stage_voice_channel(call.guild, call.channel)
+        {
+            return false;
+        }
+        if call.guild == 0 {
+            return true;
+        }
+        let me = self.stores.current_user.as_ref().map(|u| u.id);
+        let (server_mute, suppress) = self
+            .stores
+            .voice_members(call.guild, call.channel)
+            .into_iter()
+            .find(|s| Some(s.user_id) == me)
+            .map_or((false, false), |s| (s.mute, s.suppress));
+        !server_mute && !suppress
+    }
+
     fn tx_allowed(&self) -> bool {
-        self.external_board()
-            && !self.engine_mute()
-            && self.soundboard_disabled().is_none()
-            && self.call.as_ref().is_some_and(|call| {
-                call.connected
-                    && (call.guild == 0
-                        || self
-                            .stores
-                            .voice_members(call.guild, call.channel)
-                            .into_iter()
-                            .any(|s| {
-                                Some(s.user_id) == self.stores.current_user.as_ref().map(|u| u.id)
-                                    && !s.mute
-                                    && !s.suppress
-                                    && !s.self_mute
-                                    && !s.self_deaf
-                            }))
-            })
+        self.external_board() && self.soundboard_disabled().is_none() && self.private_tx_allowed()
     }
 
     fn cancel_injected(&mut self) {
@@ -1827,7 +2078,16 @@ impl Root {
             .entry(sound.id.clone())
             .or_insert(0) += 1;
         let me = self.stores.current_user.as_ref().map(|user| user.id);
-        self.play_board_clip(&sound.id, sound.volume, me, 1., inject, true);
+        self.play_board_clip(
+            &sound.id,
+            &sound.name,
+            sound.volume,
+            me,
+            1.,
+            inject,
+            true,
+            cx,
+        );
         cx.notify();
     }
 
@@ -2441,6 +2701,15 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        if !gift && crate::plugin_on!("ExternalSoundboard") {
+            self.ensure_private_search(cx);
+            if self.soundboard.private.active_tab
+                == crate::soundboard::contract::SoundboardPopoutTab::Online
+            {
+                self.ensure_online_search(cx);
+                self.ensure_online_initial_load(cx);
+            }
+        }
         let picker = if gift {
             &self.soundboard.gift_picker.as_ref()?.0
         } else {
@@ -2627,28 +2896,6 @@ impl Root {
                     .into_any_element(),
             );
         }
-        let rail = div()
-            .id("sb-rail")
-            .absolute()
-            .left_0()
-            .top(px(HEADER_HEIGHT + 1.))
-            .w(px(RAIL_WIDTH))
-            .h(px(PICKER_HEIGHT - HEADER_HEIGHT - 1.))
-            .rounded_bl(px(8.))
-            .bg(color("--background-base-lower"))
-            .overflow_y_scroll()
-            .track_scroll(&rail_scroll)
-            .child(
-                div()
-                    .px(px(8.))
-                    // The gift picker's list padding is 54 at the top (`listPadding` [54, 8, 8, 8]).
-                    .pt(px(if gift { 54. } else { 8. }))
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .children(rail_items),
-            );
-
         // The list.
         let mut content = Vec::new();
         for (index, section) in shown.iter().enumerate() {
@@ -2667,150 +2914,298 @@ impl Root {
             content.clear();
         }
         let empty = searching && shown[0].sounds.is_empty();
-        let list = div()
-            .absolute()
-            .left(px(RAIL_WIDTH))
-            .top(px(list_top))
-            .w(px(LIST_WIDTH))
-            .h(px(list_height))
-            .child(
-                div()
-                    .id("sb-list")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&scroll)
-                    .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
-                    .child(
-                        div()
-                            .w(px(LIST_WIDTH - 8.))
-                            .flex()
-                            .flex_col()
-                            .children(content),
-                    ),
-            )
-            .child(super::settings::auto_scrollbar(scroll.clone()))
-            .when(empty, |this| {
-                this.child(
+
+        let embedded_server_tab = !gift && crate::plugin_on!("ExternalSoundboard");
+        let picker_box = if embedded_server_tab {
+            // Pure flex layout inside the unified popout so the top row of Server Sounds
+            // can never slide under or clip behind the search bar.
+            let flex_header = div()
+                .flex_none()
+                .w_full()
+                .px(px(12.))
+                .py(px(10.))
+                .bg(color("--background-base-low"))
+                .border_b_1()
+                .border_color(color("--border-subtle"))
+                .child(
                     div()
+                        .w_full()
+                        .cursor_text()
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            crate::editor::Editor::focus_on_padding(&search, cx),
+                        )
+                        .h(px(36.))
+                        .rounded(px(8.))
+                        .when(focused, |this| this.border_2().pl(px(3.)))
+                        .when(!focused, |this| this.border_1().pl(px(4.)))
+                        .border_color(if focused {
+                            color("--input-border-active")
+                        } else {
+                            color("--input-border-default")
+                        })
+                        .rule(crate::ui::motion::Rule::TextField)
+                        .bg(color("--input-background-default"))
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .size(px(28.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    svg()
+                                        .path("icons/picker_search.svg")
+                                        .size(px(16.))
+                                        .text_color(color("--input-text-default")),
+                                ),
+                        )
+                        .child(div().flex_1().min_w(px(0.)).pr(px(6.)).child(search)),
+                );
+            let flex_rail = div()
+                .id("sb-rail")
+                .flex_none()
+                .w(px(RAIL_WIDTH))
+                .h_full()
+                .bg(color("--background-base-lower"))
+                .border_r_1()
+                .border_color(color("--border-subtle"))
+                .overflow_y_scroll()
+                .track_scroll(&rail_scroll)
+                .child(
+                    div()
+                        .px(px(8.))
+                        .py(px(8.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .children(rail_items),
+                );
+            let flex_list = div()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .id("sb-list")
                         .absolute()
                         .inset_0()
                         .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(14.))
-                        .line_height(px(18.))
-                        .font_weight(FontWeight(500.))
-                        .text_color(color("--primary-400"))
-                        .child(dc_intl::tr("No sounds match your search")),
+                        .flex_col()
+                        .overflow_y_scroll()
+                        .track_scroll(&scroll)
+                        .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
+                        .child(
+                            div()
+                                .flex_none()
+                                .w_full()
+                                .px(px(4.))
+                                .pt(px(6.))
+                                .pb(px(10.))
+                                .flex()
+                                .flex_col()
+                                .children(content),
+                        ),
                 )
-            });
-
-        let notice_view = notice.then(|| self.soundboard_notice(cx));
-
-        // The header: the search field and the volume icon.
-        let header = div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .w_full()
-            .h(px(head))
-            .rounded_t(px(8.))
-            // The gift header is the surface colour (36, 36, 41 in the capture), the call picker's the base one.
-            .bg(color(if gift {
-                "--background-surface-high"
-            } else {
-                "--background-base-low"
-            }))
-            .shadow(vec![
-                BoxShadow {
-                    color: hsla(0., 0., 0., 0.2),
-                    offset: point(px(0.), px(1.)),
-                    blur_radius: px(0.),
-                    spread_radius: px(0.),
-                    inset: false,
-                },
-                BoxShadow {
-                    color: hsla(0., 0., 0., 0.04),
-                    offset: point(px(0.), px(1.5)),
-                    blur_radius: px(0.),
-                    spread_radius: px(0.),
-                    inset: false,
-                },
-                BoxShadow {
-                    color: hsla(0., 0., 0., 0.04),
-                    offset: point(px(0.), px(2.)),
-                    blur_radius: px(0.),
-                    spread_radius: px(0.),
-                    inset: false,
-                },
-            ])
-            .child(
-                div()
-                    .absolute()
-                    .left(px(12.))
-                    .top(px(if gift { 60. } else { 12. }))
-                    .w(px(471.))
-                    .cursor_text()
-                    .on_mouse_down(
-                        gpui::MouseButton::Left,
-                        crate::editor::Editor::focus_on_padding(&search, cx),
-                    )
-                    .h(px(40.))
-                    .rounded(px(8.))
-                    // Focused, the capture draws the active colour 2px wide.
-                    .when(focused, |this| this.border_2().pl(px(3.)))
-                    .when(!focused, |this| this.border_1().pl(px(4.)))
-                    .border_color(if focused {
-                        color("--input-border-active")
-                    } else {
-                        color("--input-border-default")
-                    })
-                    .rule(crate::ui::motion::Rule::TextField)
-                    .bg(color("--input-background-default"))
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .child(
+                .child(super::settings::auto_scrollbar(scroll.clone()))
+                .when(empty, |this| {
+                    this.child(
                         div()
-                            .size(px(30.))
+                            .absolute()
+                            .inset_0()
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(
-                                svg()
-                                    .path("icons/picker_search.svg")
-                                    .size(px(16.))
-                                    .text_color(color("--input-text-default")),
-                            ),
+                            .text_size(px(14.))
+                            .line_height(px(18.))
+                            .font_weight(FontWeight(500.))
+                            .text_color(color("--primary-400"))
+                            .child(dc_intl::tr("No sounds match your search")),
                     )
-                    .child(div().flex_1().min_w(px(0.)).pr(px(6.)).child(search))
-                    .children(self.stop_soundboard_pill("sb-stop-sound-pill", false, cx)),
-            )
-            .child(
-                div()
-                    .id("sb-volume")
-                    .absolute()
-                    .left(px(495.))
-                    .top(px(if gift { 66.5 } else { 18.5 }))
-                    .w(px(24.))
-                    .h(px(27.))
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            if let Some(picker) = this.soundboard_picker_mut(gift) {
-                                picker.menu = !picker.menu;
-                            }
-                            // The press leaves the search field, as the official icon button takes focus.
-                            window.blur(cx);
-                            cx.stop_propagation();
-                            cx.notify();
-                        }),
+                });
+            div()
+                .id("soundboard-picker")
+                .flex()
+                .flex_col()
+                .size_full()
+                .min_h_0()
+                .overflow_hidden()
+                .bg(color("--background-base-low"))
+                .occlude()
+                .child(flex_header)
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .overflow_hidden()
+                        .child(flex_rail)
+                        .child(flex_list),
+                )
+        } else {
+            let rail = div()
+                .id("sb-rail")
+                .absolute()
+                .left_0()
+                .top(px(HEADER_HEIGHT + 1.))
+                .w(px(RAIL_WIDTH))
+                .h(px(PICKER_HEIGHT - HEADER_HEIGHT - 1.))
+                .rounded_bl(px(8.))
+                .bg(color("--background-base-lower"))
+                .overflow_y_scroll()
+                .track_scroll(&rail_scroll)
+                .child(
+                    div()
+                        .px(px(8.))
+                        // The gift picker's list padding is 54 at the top (`listPadding` [54, 8, 8, 8]).
+                        .pt(px(if gift { 54. } else { 8. }))
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .children(rail_items),
+                );
+            let list = div()
+                .absolute()
+                .left(px(RAIL_WIDTH))
+                .top(px(list_top))
+                .w(px(LIST_WIDTH))
+                .h(px(list_height))
+                .child(
+                    div()
+                        .id("sb-list")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&scroll)
+                        .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
+                        .child(
+                            div()
+                                .w(px(LIST_WIDTH - 8.))
+                                .flex()
+                                .flex_col()
+                                .children(content),
+                        ),
+                )
+                .child(super::settings::auto_scrollbar(scroll.clone()))
+                .when(empty, |this| {
+                    this.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(14.))
+                            .line_height(px(18.))
+                            .font_weight(FontWeight(500.))
+                            .text_color(color("--primary-400"))
+                            .child(dc_intl::tr("No sounds match your search")),
                     )
-                    .child(icon("sb_speaker", 24., "--interactive-text-default")),
-            );
-
-        let picker_box =
+                });
+            let notice_view = notice.then(|| self.soundboard_notice(cx));
+            let header = div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .w_full()
+                .h(px(head))
+                .rounded_t(px(8.))
+                .bg(color(if gift {
+                    "--background-surface-high"
+                } else {
+                    "--background-base-low"
+                }))
+                .shadow(vec![
+                    BoxShadow {
+                        color: hsla(0., 0., 0., 0.2),
+                        offset: point(px(0.), px(1.)),
+                        blur_radius: px(0.),
+                        spread_radius: px(0.),
+                        inset: false,
+                    },
+                    BoxShadow {
+                        color: hsla(0., 0., 0., 0.04),
+                        offset: point(px(0.), px(1.5)),
+                        blur_radius: px(0.),
+                        spread_radius: px(0.),
+                        inset: false,
+                    },
+                    BoxShadow {
+                        color: hsla(0., 0., 0., 0.04),
+                        offset: point(px(0.), px(2.)),
+                        blur_radius: px(0.),
+                        spread_radius: px(0.),
+                        inset: false,
+                    },
+                ])
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(12.))
+                        .top(px(if gift { 60. } else { 12. }))
+                        .w(px(471.))
+                        .cursor_text()
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            crate::editor::Editor::focus_on_padding(&search, cx),
+                        )
+                        .h(px(40.))
+                        .rounded(px(8.))
+                        .when(focused, |this| this.border_2().pl(px(3.)))
+                        .when(!focused, |this| this.border_1().pl(px(4.)))
+                        .border_color(if focused {
+                            color("--input-border-active")
+                        } else {
+                            color("--input-border-default")
+                        })
+                        .rule(crate::ui::motion::Rule::TextField)
+                        .bg(color("--input-background-default"))
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .size(px(30.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    svg()
+                                        .path("icons/picker_search.svg")
+                                        .size(px(16.))
+                                        .text_color(color("--input-text-default")),
+                                ),
+                        )
+                        .child(div().flex_1().min_w(px(0.)).pr(px(6.)).child(search))
+                        .children(self.stop_soundboard_pill("sb-stop-sound-pill", false, cx)),
+                )
+                .child(
+                    div()
+                        .id("sb-volume")
+                        .absolute()
+                        .left(px(495.))
+                        .top(px(if gift { 66.5 } else { 18.5 }))
+                        .w(px(24.))
+                        .h(px(27.))
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                if let Some(picker) = this.soundboard_picker_mut(gift) {
+                                    picker.menu = !picker.menu;
+                                }
+                                window.blur(cx);
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        )
+                        .child(icon("sb_speaker", 24., "--interactive-text-default")),
+                );
             div()
                 .id("soundboard-picker")
                 .relative()
@@ -2845,8 +3240,6 @@ impl Root {
                 .children(notice_view)
                 .child(header)
                 .when(gift, |this| {
-                    // The title and its line over the search field (`customGiftHeader_0dhArF`: 12px in, body-md/semibold
-                    // and body-sm/normal).
                     this.child(
                         div()
                             .absolute()
@@ -2868,8 +3261,8 @@ impl Root {
                             )),
                     )
                 })
-                // The TIP line under the sounds, in both pickers.
-                .children(self.soundboard_gift_tip(cx));
+                .children(self.soundboard_gift_tip(cx))
+        };
 
         let wrapper = if let Some(at) = gift_at {
             // Above the button, held inside the window (the capture's picker is clamped to the top edge).
@@ -2919,25 +3312,175 @@ impl Root {
             // From the panel, its bottom on the panel button's, unless the window is too short for the whole picker:
             // then its top stays on the window's top edge (the layer's `autoInvert` overlap pins it there, module
             // 623646). From the call bar, over that bar's button.
-            let (left, top) = self.call_picker_origin(window.viewport_size());
+            let viewport = window.viewport_size();
+            let is_unified = crate::plugin_on!("ExternalSoundboard");
+            let vw = f32::from(viewport.width);
+            let vh = f32::from(viewport.height);
+            let margin = 12.;
+            let (box_w, box_h) = if is_unified {
+                (
+                    UNIFIED_PICKER_WIDTH.min((vw - margin * 2.).max(380.)),
+                    UNIFIED_PICKER_HEIGHT.min((vh - margin * 2.).max(340.)),
+                )
+            } else {
+                (PICKER_WIDTH, PICKER_HEIGHT)
+            };
+            let (raw_left, raw_top) = self.call_picker_origin_sized(viewport, box_w, box_h);
+            let left = raw_left.clamp(margin, (vw - box_w - margin).max(margin));
+            let top = if is_unified {
+                (vh - PICKER_BOTTOM - box_h).clamp(margin, (vh - box_h - margin).max(margin))
+            } else {
+                raw_top
+            };
+            let body: AnyElement = if is_unified {
+                let (search_editor, query) = self
+                    .soundboard
+                    .private
+                    .private_search
+                    .as_ref()
+                    .map(|(ed, _)| (ed.clone(), ed.read(cx).text().to_owned()))
+                    .unwrap_or_else(|| {
+                        let fallback = picker.search.clone();
+                        (fallback, String::new())
+                    });
+                let snap = self.private_sound_playback_snapshot();
+                let active_tab = self.soundboard.private.active_tab;
+                let server_content = (active_tab
+                    == crate::soundboard::contract::SoundboardPopoutTab::ServerSounds)
+                    .then(|| picker_box.into_any_element());
+                let online_content = (active_tab
+                    == crate::soundboard::contract::SoundboardPopoutTab::Online)
+                    .then(|| {
+                        let saved_fps: HashSet<String> = self
+                            .soundboard
+                            .private
+                            .library
+                            .sounds
+                            .iter()
+                            .filter_map(|s| s.source_fingerprint.clone())
+                            .collect();
+                        let (online_search_ed, online_q) = self
+                            .soundboard
+                            .private
+                            .online
+                            .search
+                            .as_ref()
+                            .map(|(ed, _)| (ed.clone(), ed.read(cx).text().to_owned()))
+                            .unwrap_or_else(|| {
+                                (
+                                    picker.search.clone(),
+                                    self.soundboard.private.online.query.clone(),
+                                )
+                            });
+                        let online_props = online_tab::OnlineTabProps {
+                            query: &online_q,
+                            search_editor: online_search_ed,
+                            selected_category: &self.soundboard.private.online.category,
+                            items: &self.soundboard.private.online.items,
+                            loading: self.soundboard.private.online.loading,
+                            loading_more: self.soundboard.private.online.loading_more,
+                            has_more: self.soundboard.private.online.has_more,
+                            error: self.soundboard.private.online.error.as_deref(),
+                            saved_fingerprints: &saved_fps,
+                            saving_ids: &self.soundboard.private.online.saving_ids,
+                            snapshot: &snap,
+                            in_call: self.call.is_some(),
+                            scroll: self.soundboard.private.online.scroll.clone(),
+                        };
+                        online_tab::render_online_tab(
+                            online_props,
+                            |this: &mut Root, action, window, cx| {
+                                this.dispatch_soundboard_action(action, window, cx);
+                            },
+                            cx,
+                        )
+                    });
+                let server_favs = (active_tab
+                    == crate::soundboard::contract::SoundboardPopoutTab::Favorites)
+                    .then(|| self.private_server_favorites_strip(cx))
+                    .flatten();
+                let props = private_popout::UnifiedPopoutProps {
+                    lib: &self.soundboard.private.library,
+                    snapshot: &snap,
+                    active_tab,
+                    selected_category: &self.soundboard.private.selected_category,
+                    query: &query,
+                    search_editor,
+                    adding_category: self.soundboard.private.adding_category,
+                    new_category_editor: self.soundboard.private.new_category_editor.clone(),
+                    scroll: self.soundboard.private.private_scroll.clone(),
+                    in_call: self.call.is_some(),
+                    mic_muted: self.engine_mute(),
+                    server_favorites_section: server_favs,
+                    server_sounds_content: server_content,
+                    online_tab_content: online_content,
+                    bounds_map: self.soundboard.private.slider_bounds.clone(),
+                };
+                private_popout::render_unified_soundboard_popout(
+                    props,
+                    |this: &mut Root, action, window, cx| {
+                        this.dispatch_soundboard_action(action, window, cx);
+                    },
+                    cx,
+                )
+            } else {
+                picker_box.into_any_element()
+            };
+            let drag_capture = self.soundboard.private.active_drag.is_some().then(|| {
+                let weak = cx.entity().downgrade();
+                gpui::canvas(
+                    |_, _, _| {},
+                    move |_, (), window, _| {
+                        let moved = weak.clone();
+                        window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, _, cx| {
+                            if phase != gpui::DispatchPhase::Capture {
+                                return;
+                            }
+                            let _ = moved.update(cx, |this, cx| {
+                                let _ = this.handle_soundboard_drag_move(event, cx);
+                            });
+                        });
+                    },
+                )
+                .absolute()
+                .size_0()
+            });
             div()
                 .id("soundboard-popout")
                 .popout("soundboard-popout", PopKind::Fade, PopSide::Right)
+                .occlude()
                 .absolute()
                 .left(px(left))
                 .top(px(top))
-                .w(px(PICKER_WIDTH))
-                .h(px(PICKER_HEIGHT))
+                .w(px(box_w))
+                .h(px(box_h))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                    if this.handle_soundboard_drag_move(event, cx) {
+                        cx.stop_propagation();
+                    }
+                }))
+                .when_some(drag_capture, |this, cap| this.child(cap))
                 .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    // The volume menu hangs outside the picker's box but is part of it.
+                    // Never dismiss or intercept clicks while a modal overlay (Audio Editor or
+                    // Share Picker) is open above the popout.
+                    if this.soundboard.private.trimmer.is_some()
+                        || this.soundboard.private.share_picker_sound_id.is_some()
+                    {
+                        return;
+                    }
+                    // The volume menu hangs outside the picker's box only when ExternalSoundboard is off.
                     let (left, top) = this.call_picker_origin(window.viewport_size());
-                    let on_menu = this.soundboard.picker.as_ref().is_some_and(|picker| {
-                        let (x, y) = (f32::from(event.position.x), f32::from(event.position.y));
-                        let top = top + MENU_TOP;
-                        picker.menu
-                            && (left + MENU_LEFT..left + MENU_LEFT + MENU_WIDTH).contains(&x)
-                            && (top..top + MENU_HEIGHT).contains(&y)
-                    });
+                    let on_menu = !crate::plugin_on!("ExternalSoundboard")
+                        && this.soundboard.picker.as_ref().is_some_and(|picker| {
+                            let (x, y) = (f32::from(event.position.x), f32::from(event.position.y));
+                            let top = top + MENU_TOP;
+                            picker.menu
+                                && (left + MENU_LEFT..left + MENU_LEFT + MENU_WIDTH).contains(&x)
+                                && (top..top + MENU_HEIGHT).contains(&y)
+                        });
                     if !on_menu
                         && this.press_outside(super::keyboard::Layer::Soundboard, cx)
                         && this.vv.bar_press.get() != Some(event.position)
@@ -2946,8 +3489,10 @@ impl Root {
                         cx.stop_propagation();
                     }
                 }))
-                .child(picker_box)
-                .when(menu, |this| this.child(self.soundboard_menu(None, cx)))
+                .child(body)
+                .when(menu && !is_unified, |this| {
+                    this.child(self.soundboard_menu(None, cx))
+                })
         };
         // Under the tooltips (priority 2) for Nitro; above Shop modal layer (priority 3) during Shop gift checkout.
         let priority = if self.shop.fiat_checkout.is_some() {

@@ -213,6 +213,14 @@ fn cell() -> &'static RwLock<Arc<CachedPlugins>> {
         };
         #[allow(unused_mut)]
         let mut state = saved.map_or_else(State::default, |value| State::from_value(&value));
+        if !cfg!(test)
+            && !crate::storage::is_capture_run()
+            && !bypassed()
+            && state.migrate_default_core_plugins_v1()
+        {
+            let _ = crate::storage::backup_before_migration();
+            crate::storage::set(STORAGE_KEY, state.to_value());
+        }
         // Capture only: `GRAVECORD_PLUGINS_ALL_ON=1` starts with the master switch and every plugin on (their
         // settings as they are), for `cargo xtask perf` with the plugins on.
         #[cfg(feature = "capture")]

@@ -2382,7 +2382,7 @@ mod at_launch {
             manifest: Manifest {
                 version: version("0.5.3-nightly.202612081510"),
                 name: SETUP_ASSET.to_owned(),
-                url: Url::parse("https://github.com/LoreanXavier/gravecord/releases/download/nightly/gravecord-setup.exe").unwrap(),
+                url: Url::parse("https://github.com/GenDream-debug/gravecord-main/releases/download/nightly/gravecord-setup.exe").unwrap(),
                 size: old_setup.len() as u64,
                 sha256: Sha256::digest(&old_setup).into(),
                 prerelease: true,
@@ -2552,7 +2552,7 @@ fn portable_zip_extraction_validates_pe_rejects_traversal_and_protects_user_data
     std::fs::write(
         &good_zip,
         build_test_zip(&[
-            ("Gravecord/gravecord.exe", b"MZnew_binary"),
+            ("Gravecord/gravecord.exe", &portable::pe()),
             ("Gravecord/app/assets/icon.svg", b"<svg/>"),
             ("Gravecord/storage.json", b"{\"wiped\":true}"),
         ]),
@@ -2562,7 +2562,7 @@ fn portable_zip_extraction_validates_pe_rejects_traversal_and_protects_user_data
     portable::extract_portable_zip(&good_zip, &staging).unwrap();
     assert_eq!(
         std::fs::read(staging.join("gravecord.exe")).unwrap(),
-        b"MZnew_binary"
+        portable::pe()
     );
     assert_eq!(
         std::fs::read(staging.join("app").join("assets").join("icon.svg")).unwrap(),
@@ -2582,16 +2582,16 @@ fn portable_atomic_swap_preserves_user_data_rolls_back_and_cleans_up() {
     // Missing staged exe triggers clean error without breaking live exe.
     let empty_stage = dir.0.join(".update_staging");
     std::fs::create_dir_all(&empty_stage).unwrap();
-    assert!(portable::apply_portable_update(&exe, &empty_stage).is_err());
+    assert!(portable::apply_portable_update(&exe, &empty_stage, None, || Ok(())).is_err());
     assert_eq!(std::fs::read(&exe).unwrap(), b"MZold_exe");
 
     // Valid staged update swaps atomically and leaves storage.json intact.
-    std::fs::write(empty_stage.join("gravecord.exe"), b"MZnew_exe").unwrap();
+    std::fs::write(empty_stage.join("gravecord.exe"), portable::pe()).unwrap();
     std::fs::create_dir_all(empty_stage.join("app").join("assets")).unwrap();
     std::fs::write(empty_stage.join("app").join("assets").join("a.txt"), b"ok").unwrap();
-    portable::apply_portable_update(&exe, &empty_stage).unwrap();
+    portable::apply_portable_update(&exe, &empty_stage, None, || Ok(())).unwrap();
 
-    assert_eq!(std::fs::read(&exe).unwrap(), b"MZnew_exe");
+    assert_eq!(std::fs::read(&exe).unwrap(), portable::pe());
     assert_eq!(
         std::fs::read(dir.0.join("gravecord.exe.old")).unwrap(),
         b"MZold_exe"
@@ -2608,4 +2608,31 @@ fn portable_atomic_swap_preserves_user_data_rolls_back_and_cleans_up() {
     portable::cleanup_stale_portable_update(&exe);
     assert!(!dir.0.join("gravecord.exe.old").exists());
     assert!(!empty_stage.exists());
+}
+
+#[test]
+fn fallback_and_build_order() {
+    let body=newest_public_release(br#"[{"draft":true,"published_at":"2027"},{"draft":false,"published_at":"2025"},{"draft":false,"published_at":"2026","prerelease":true}]"#).unwrap().unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap()["published_at"],
+        "2026"
+    );
+    let v = |s| Version::parse(s).unwrap();
+    assert_eq!(v("v0.6.3+build"), v("0.6.3"));
+    assert!(v("v0.6.3-1") < v("0.6.3") && v("0.6.3") < v("0.6.4"));
+    assert!(v("build-20261219.2") > v("build-20261219"));
+}
+
+#[tokio::test]
+#[ignore = "live GitHub assets"]
+async fn live_github_fallback() {
+    let feed = Url::parse(DEFAULT_FEED).unwrap();
+    let client = build_client(&feed, Policy::STRICT).unwrap();
+    let body = web_release(&client).await.unwrap();
+    let m = Manifest::parse_for(&body, &feed, Policy::STRICT, Asset::PortableZip).unwrap();
+    println!(
+        "{} {} {} digest {}",
+        m.version, m.name, m.size, m.has_digest
+    );
+    assert!(m.size > 0);
 }

@@ -117,6 +117,22 @@ pub enum Update {
     Voice(u64, dc_voice::Event),
     /// The system-wide push to talk keybind went down or up (the held state is already set).
     PushToTalk(bool),
+    /// A global Private Soundboard hotkey triggered.
+    PrivateSoundHotkey(crate::soundboard::hotkeys::PrivateHotkeyEvent),
+    /// Background waveform/duration/normalization analysis finished for a private sound.
+    PrivateSoundAnalyzed {
+        sound_id: String,
+        result: Result<(u32, Vec<u8>, f32), String>,
+    },
+    /// Background isolated download finished for a shared sound card.
+    PrivateSoundShareFetched {
+        message_id: u64,
+        for_save: bool,
+        allow_duplicate: bool,
+        author_name: String,
+        payload: crate::soundboard::contract::SoundSharePayload,
+        result: Result<(Vec<u8>, &'static str), String>,
+    },
     /// A global raw mouse button transition observed for active keybind recording.
     RawMouseButton {
         code: u32,
@@ -383,6 +399,15 @@ pub enum Request {
         content: String,
         files: Vec<Upload>,
         replace_message: Option<u64>,
+    },
+    /// Publishes a Private Soundboard share message with its audio attachment, preserving `content`
+    /// alongside `attachments`, and removing the temporary transcoded `.ogg` when `cleanup_temp` is true.
+    PublishPrivateSound {
+        key: String,
+        channel: u64,
+        content: String,
+        file: Upload,
+        cleanup_temp: bool,
     },
     /// Not in the pinned client: fetches public image/asset bytes over `fetch_public` (`Update::Fetched` `{ok, b64}`).
     PluginFetchBytes {
@@ -1645,6 +1670,7 @@ impl Request {
             Request::PluginRawService { .. } => "PluginRawService",
             Request::PluginAddAttachments { .. } => "PluginAddAttachments",
             Request::PublishLocalCosmetics { .. } => "PublishLocalCosmetics",
+            Request::PublishPrivateSound { .. } => "PublishPrivateSound",
             Request::PluginFetchBytes { .. } => "PluginFetchBytes",
             Request::PluginFontLoad { .. } => "PluginFontLoad",
             Request::PluginRichPresenceHttp { .. } => "PluginRichPresenceHttp",
@@ -1796,6 +1822,7 @@ impl Request {
             | Request::QuestActivityComplete { .. }
             | Request::PluginAddAttachments { .. }
             | Request::PublishLocalCosmetics { .. }
+            | Request::PublishPrivateSound { .. }
             | Request::PluginFileUpload { .. }
             | Request::PluginFileUploadCancel { .. }
             | Request::PluginXSOverlay { .. }
@@ -1938,7 +1965,7 @@ pub(crate) fn inert_refuses(request: &Request, updates: &mpsc::UnboundedSender<U
                 body,
             });
         }
-        Request::PublishLocalCosmetics { key, .. } => {
+        Request::PublishLocalCosmetics { key, .. } | Request::PublishPrivateSound { key, .. } => {
             let _ = updates.send(Update::Fetched {
                 key: key.clone(),
                 body: json!({"ok": false, "error": "refused in inert mode", "refused": true}),
@@ -4987,6 +5014,23 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                         replace_message,
                     )
                     .await;
+                    let _ = updates.send(Update::Fetched { key, body });
+                });
+            }
+            Request::PublishPrivateSound {
+                key,
+                channel,
+                content,
+                file,
+                cleanup_temp,
+            } => {
+                tokio::spawn(async move {
+                    let temp_path = cleanup_temp.then(|| file.path.clone());
+                    let body =
+                        publish_local_cosmetics(&client, channel, &content, &[file], None).await;
+                    if let Some(path) = temp_path {
+                        let _ = std::fs::remove_file(path);
+                    }
                     let _ = updates.send(Update::Fetched { key, body });
                 });
             }

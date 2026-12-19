@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.4 - 2026-12-19
+
+### Highlights
+- **Private Soundboard Studio**: new unlimited private soundboard with a 4-tab popout (**My Sounds**, **Online**, **Favorites**, **Server Sounds**), category pills, search, favorites, drag-and-drop import, and support for `mp3`, `wav`, `ogg`, `opus`, `flac`, `m4a`, `aac` and `webm`. Files are stored under `private_soundboard` with atomic persistence, orphan pruning, waveform analysis and an LRU PCM cache.
+- **Mixer, playback and telemetry**: multi-layer voice TX mixer with up to 4 overlapping sounds, Single (replace) and Overlap modes, 5 ms de-click fade-out, looping, trim/fade-in/fade-out/gain/auto-normalize, Dual `Call (TX)` / `You (Monitor)` mixer sliders, ear-only local preview with no TX leakage, and a live Now Playing/Stop pill with progress. Soundboard audio now keeps draining while alone or waiting so progress and completion work, and flushes immediately on mute/deafen, Stage, or disconnect.
+- **Sound Editor and hotkeys**: waveform trimmer with draggable start/end handles, precision steppers, live playhead, fade and gain controls, loop toggle, emoji/accent/category editing, plus a global hotkey recorder with conflict detection and Win32 global hotkeys.
+- **Sharing and Online soundboard**: 1-click share of private sounds to the current chat, a DM or any channel through `gravecord-sound:v1:` tokens with an Ogg Opus attachment auto-fitted under Discord's upload limit; in-chat sound cards with waveform and preview, friend share picker, offline `.gcsound` bundles, and an Online tab searching/trending across multiple providers with isolated downloads.
+- **Private Soundboard context menu**: tile actions for Play in Call, Preview Locally, Share to Current Chat, Send to Friend, Edit / Trim / Hotkey, Duplicate, Export File and Delete.
+- **Decorations Studio**: reworked Decorations settings into a studio workspace with a live vertical profile preview (banner, avatar, decoration, nameplate, profile effect, frame and theme), responsive aspect-preserving catalog grids, wide nameplate preview strips, quick banner popover and instant hover previews.
+- **Profile effects and media rendering**: one-shot profile effects restart infinitely, profile-effect streams and local decoration/effect/nameplate tiles loop infinitely, decoration/effect tiles preserve their natural proportions with contain rendering, nameplates crop right-anchored, and profile frame previews no longer hide overflow layers.
+- **Plugins**: `LocalCosmetics`, `ExternalSoundboard` and `FakeNitro` are now enabled by default alongside `MessageClickActions`. Existing installations get a one-time migration (with a storage backup) that enables them while preserving any later user opt-out.
+- **Updater**: update feed fixed to the fork's GitHub repository; REST rate-limit/404 handling falls back to the releases list or the public release page; stricter asset host/origin and filename validation; checksum parsing accepts BOM and dist prefixes; version parsing supports build metadata and hyphenated pre-release identifiers; portable updates are now transactional with a rollback journal, PE signature validation and storage backup, rolling back if the successor fails to launch.
+- **Packaging and CI**: release workflow builds with Rust stable; packaging scripts pass `GRAVECORD_BUILD_TAG` and exclude `private_soundboard`, `sessions`, `tokens`, `auth` and general `cache` directories from the portable archive and its audit.
+
 ## 0.6.3 - 2026-12-18
 
 ### Highlights

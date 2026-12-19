@@ -332,6 +332,9 @@ impl Root {
         // `preventUnwantedDrop` of module 65593: a drop holding anything but files (a folder) is refused with
         // "Invalid file type" unless AutoZipper is active to pack folders and targeted extensions.
         let raw_paths = paths.paths();
+        if self.private_sound_drop_paths(raw_paths, cx) {
+            return;
+        }
         if !all_files(raw_paths) && !super::plugin_hooks::auto_zipper::can_accept_drop(raw_paths) {
             self.upload_error = Some(super::upload_error::UploadError::Plain {
                 title: dc_intl::t("azO1Pe"),

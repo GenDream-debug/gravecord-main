@@ -122,6 +122,8 @@ pub(super) enum Target {
     /// A soundboard sound of the picker or of a server's Soundboard page (`sound-button-context`, module 923819);
     /// the sound is kept in `State::picker_sound`.
     PickerSound,
+    /// A Private Soundboard tile right-click menu; its id is kept in `State::private_sound_id`.
+    PrivateSound,
     /// The Widget Actions button of a Board widget on someone else's profile (module 40989 `Y`): Report Widget.
     ProfileWidget {
         user: Id,
@@ -595,6 +597,14 @@ pub(super) enum Act {
     PluginWaitForSlot,
     /// Not in the pinned client: ExitSounds (`plugin_hooks/exit_sounds.rs`).
     PluginSetExitSound,
+    PrivateSoundPlay,
+    PrivateSoundPreview,
+    PrivateSoundShareCurrent,
+    PrivateSoundSharePicker,
+    PrivateSoundEdit,
+    PrivateSoundDuplicate,
+    PrivateSoundExport,
+    PrivateSoundDelete,
     /// Not in the pinned client: Ghosted (`plugin_hooks/ghosted.rs`).
     PluginUnghostDm,
     /// Not in the pinned client: GuildPickerDumper (`plugin_hooks/guild_picker_dumper.rs`).
@@ -657,7 +667,7 @@ impl Act {
     /// Every row kind once (`Correction` with its first index). `ordinal` is an exhaustive match, so adding a variant
     /// without listing it here fails the build or the `act_list_is_complete` test.
     #[cfg(test)]
-    pub(super) const ALL: [Act; 271] = [
+    pub(super) const ALL: [Act; 279] = [
         Act::InventoryAbout,
         Act::CopyApplicationId,
         Act::InventoryHide,
@@ -891,6 +901,14 @@ impl Act {
         Act::PluginVoiceTools,
         Act::PluginWaitForSlot,
         Act::PluginSetExitSound,
+        Act::PrivateSoundPlay,
+        Act::PrivateSoundPreview,
+        Act::PrivateSoundShareCurrent,
+        Act::PrivateSoundSharePicker,
+        Act::PrivateSoundEdit,
+        Act::PrivateSoundDuplicate,
+        Act::PrivateSoundExport,
+        Act::PrivateSoundDelete,
         Act::PluginUnghostDm,
         Act::PluginDumpGuildEmojis,
         Act::PluginDumpGuildStickers,
@@ -1176,6 +1194,14 @@ impl Act {
             Act::PluginViewReviews => 239,
             Act::PluginBookmarkChannel => 240,
             Act::PluginLocalCosmeticsSyncChannel => 270,
+            Act::PrivateSoundPlay => 271,
+            Act::PrivateSoundPreview => 272,
+            Act::PrivateSoundShareCurrent => 273,
+            Act::PrivateSoundSharePicker => 274,
+            Act::PrivateSoundEdit => 275,
+            Act::PrivateSoundDuplicate => 276,
+            Act::PrivateSoundExport => 277,
+            Act::PrivateSoundDelete => 278,
             Act::PluginGcAddSub => 241,
             Act::PluginGcCopyUrl => 242,
             Act::PluginGcRenameCollection => 243,
@@ -1333,6 +1359,14 @@ pub(super) fn status(act: Act) -> Status {
         | Act::PluginVoiceTools
         | Act::PluginWaitForSlot
         | Act::PluginSetExitSound
+        | Act::PrivateSoundPlay
+        | Act::PrivateSoundPreview
+        | Act::PrivateSoundShareCurrent
+        | Act::PrivateSoundSharePicker
+        | Act::PrivateSoundEdit
+        | Act::PrivateSoundDuplicate
+        | Act::PrivateSoundExport
+        | Act::PrivateSoundDelete
         | Act::PluginUnghostDm
         | Act::PluginDumpGuildEmojis
         | Act::PluginDumpGuildStickers
@@ -4476,6 +4510,7 @@ pub(super) struct State {
     pub gc_gif: Option<(String, String, u32, u32)>,
     /// The sound whose menu is open, and the call's server it was opened for (`activeCallGuildId`).
     pub picker_sound: Option<(super::soundboard::Sound, Option<Id>)>,
+    pub private_sound_id: Option<String>,
     /// The open menu was opened in the overlay window (its Chat widget's rail): it is drawn there, not in the app.
     pub in_overlay: bool,
     /// The open menu was opened in the popped-out call window (its chat): it is drawn there, not in the app.
@@ -5851,6 +5886,30 @@ impl Root {
                     return;
                 }
                 items
+            }
+            Target::PrivateSound => {
+                let Some(ref id) = self.context.private_sound_id else {
+                    return;
+                };
+                if self.soundboard.private.library.find(id).is_none() {
+                    return;
+                }
+                vec![
+                    Entry::Row(Row::new(Act::PrivateSoundPlay, "Play in Call")),
+                    Entry::Row(Row::new(Act::PrivateSoundPreview, "Preview Locally")),
+                    Entry::Separator,
+                    Entry::Row(Row::new(
+                        Act::PrivateSoundShareCurrent,
+                        "Share to Current Chat",
+                    )),
+                    Entry::Row(Row::new(Act::PrivateSoundSharePicker, "Send to Friend…")),
+                    Entry::Separator,
+                    Entry::Row(Row::new(Act::PrivateSoundEdit, "Edit / Trim / Hotkey")),
+                    Entry::Row(Row::new(Act::PrivateSoundDuplicate, "Duplicate")),
+                    Entry::Row(Row::new(Act::PrivateSoundExport, "Export File")),
+                    Entry::Separator,
+                    Entry::Row(Row::new(Act::PrivateSoundDelete, "Delete").danger()),
+                ]
             }
             Target::Guild(guild) => {
                 if let Some(req) = self.stores.join_requests.get_request(guild)
@@ -7692,11 +7751,47 @@ impl Root {
                 }
             }
             (
+                Act::PrivateSoundPlay
+                | Act::PrivateSoundPreview
+                | Act::PrivateSoundShareCurrent
+                | Act::PrivateSoundSharePicker
+                | Act::PrivateSoundEdit
+                | Act::PrivateSoundDuplicate
+                | Act::PrivateSoundExport
+                | Act::PrivateSoundDelete,
+                Target::PrivateSound,
+            ) => {
+                let Some(id) = self.context.private_sound_id.take() else {
+                    return;
+                };
+                use crate::soundboard::contract::SoundboardUiAction;
+                let action = match act {
+                    Act::PrivateSoundPlay => SoundboardUiAction::PlayInCall(id),
+                    Act::PrivateSoundPreview => SoundboardUiAction::PreviewLocal(id),
+                    Act::PrivateSoundShareCurrent => SoundboardUiAction::ShareToCurrentChat(id),
+                    Act::PrivateSoundSharePicker => SoundboardUiAction::OpenSharePicker(id),
+                    Act::PrivateSoundEdit => SoundboardUiAction::OpenEditor(id),
+                    Act::PrivateSoundDuplicate => SoundboardUiAction::Duplicate(id),
+                    Act::PrivateSoundExport => SoundboardUiAction::ExportFile(id),
+                    Act::PrivateSoundDelete => SoundboardUiAction::Delete(id),
+                    _ => return,
+                };
+                self.dispatch_soundboard_action(action, window, cx);
+            }
+            (
                 Act::EditSound
                 | Act::EntranceServer
                 | Act::EntranceGlobal
                 | Act::DownloadSound
                 | Act::PluginSetExitSound
+                | Act::PrivateSoundPlay
+                | Act::PrivateSoundPreview
+                | Act::PrivateSoundShareCurrent
+                | Act::PrivateSoundSharePicker
+                | Act::PrivateSoundEdit
+                | Act::PrivateSoundDuplicate
+                | Act::PrivateSoundExport
+                | Act::PrivateSoundDelete
                 | Act::CopyId,
                 Target::PickerSound,
             ) => {
@@ -8381,6 +8476,7 @@ impl Root {
                     | Target::PickerEmoji
                     | Target::PickerGif
                     | Target::PickerSound
+                    | Target::PrivateSound
                     | Target::DmListMore
                     | Target::GdmCleanupSort
                     | Target::PickerSort

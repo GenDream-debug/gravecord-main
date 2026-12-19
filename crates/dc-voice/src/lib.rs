@@ -104,7 +104,12 @@ mod quiet_lab;
 pub mod sim;
 pub mod sound;
 pub mod sound_clip;
-mod soundboard_tx;
+pub mod soundboard_tx;
+pub use soundboard_tx::{
+    ActiveSoundInfo, LocalPreviewHandle, MAX_DECODE_SECONDS, SoundboardMixMode, SoundboardPlaySpec,
+    SoundboardTelemetry, decode_audio_to_48k_mono, encode_ogg_opus_48k_mono, play_local_preview,
+    render_trimmed_pcm,
+};
 #[cfg(test)]
 mod speech_lab;
 mod stream_conn;
@@ -266,7 +271,7 @@ impl fmt::Debug for Join {
 /// state. Dropping every clone ends the call, like `disconnect`.
 #[derive(Clone)]
 pub struct Controls {
-    board: watch::Sender<Option<soundboard_tx::Clip>>,
+    board: Arc<soundboard_tx::BoardChannel>,
     state: Arc<watch::Sender<ControlState>>,
     shared: Arc<Shared>,
 }
@@ -278,7 +283,7 @@ impl Default for Controls {
 impl Controls {
     pub fn new() -> Self {
         Self {
-            board: watch::channel(None).0,
+            board: Arc::new(soundboard_tx::BoardChannel::new()),
             state: Arc::new(watch::channel(ControlState::default()).0),
             shared: Arc::new(Shared::default()),
         }
@@ -323,7 +328,7 @@ impl Controls {
     pub fn rejoin(&self) -> Self {
         let current = *self.state.borrow();
         Self {
-            board: watch::channel(None).0,
+            board: Arc::new(soundboard_tx::BoardChannel::new()),
             state: Arc::new(
                 watch::channel(ControlState {
                     disconnect: false,
@@ -601,7 +606,7 @@ pub fn connect(
     // Event sources are rate bounded: signaling at 256 messages/s, speaking at 10 Hz.
     let (events, receiver) = mpsc::unbounded_channel();
     let state = controls.state.subscribe();
-    let board = controls.board.subscribe();
+    let board = Arc::clone(&controls.board);
     let shared = controls.shared.clone();
     let credentials = Credentials {
         endpoint: join.endpoint,

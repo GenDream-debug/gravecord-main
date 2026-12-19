@@ -1868,7 +1868,7 @@ impl Root {
                                         .then(|| div().flex_1().child(soundboard)),
                                 )
                         }))
-                        .children(self.stop_soundboard_pill("voice-bar-stop-sound", true, cx))
+                        .children(self.stop_soundboard_pill("voice-bar-stop-sound", false, cx))
                         .children(self.vc_panel_settings_section(cx)),
                 )
                 .into_any_element(),

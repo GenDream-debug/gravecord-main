@@ -5081,7 +5081,7 @@ pub(crate) const DEFS: &[Def] = &[
         origin: Origin::Gravecord,
         source: "built-in plugin",
         authors: &["Gravecord"],
-        default_on: false,
+        default_on: true,
         settings: &[],
     },
     Def {
@@ -5100,7 +5100,7 @@ pub(crate) const DEFS: &[Def] = &[
             "AutumnVN",
             "sadan",
         ],
-        default_on: false,
+        default_on: true,
         settings: &[
             Setting {
                 key: "enableEmojiBypass",
@@ -7151,7 +7151,7 @@ pub(crate) const DEFS: &[Def] = &[
         origin: Origin::Gravecord,
         source: "built-in plugin",
         authors: &["Gravecord"],
-        default_on: false,
+        default_on: true,
         settings: &[
             Setting {
                 key: "shareDecorations",
@@ -14703,16 +14703,25 @@ pub(crate) const DEFS: &[Def] = &[
 
 #[cfg(test)]
 mod tests {
-    /// A fresh install has the plugins' master switch on and exactly one plugin on: MessageClickActions
-    /// (double-click to edit). Everything else starts as the pinned client.
+    /// A fresh install has the plugins' master switch on and exactly four plugins on:
+    /// LocalCosmetics, ExternalSoundboard, FakeNitro and MessageClickActions.
+    /// Everything else starts as the pinned client.
     #[test]
-    fn only_message_click_actions_is_on_by_default() {
+    fn only_default_core_plugins_are_on_by_default() {
         let on: Vec<&str> = DEFS
             .iter()
             .filter(|def| def.default_on)
             .map(|def| def.id)
             .collect();
-        assert_eq!(on, ["MessageClickActions"]);
+        assert_eq!(
+            on,
+            [
+                "ExternalSoundboard",
+                "FakeNitro",
+                "LocalCosmetics",
+                "MessageClickActions"
+            ]
+        );
     }
 
     use super::*;

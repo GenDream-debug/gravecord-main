@@ -4530,6 +4530,26 @@ impl Root {
                 }
             }
             Update::ClipSaveKey => self.clips_save_key(cx),
+            Update::PrivateSoundHotkey(event) => self.handle_private_hotkey_event(event, cx),
+            Update::PrivateSoundAnalyzed { sound_id, result } => {
+                self.handle_private_sound_analyzed(sound_id, result, cx)
+            }
+            Update::PrivateSoundShareFetched {
+                message_id,
+                for_save,
+                allow_duplicate,
+                author_name,
+                payload,
+                result,
+            } => self.handle_private_sound_share_fetched(
+                message_id,
+                for_save,
+                allow_duplicate,
+                author_name,
+                payload,
+                result,
+                cx,
+            ),
             Update::Keybind { id, down } => {
                 self.kb_fire(&id, down, settings::KeybindSource::Hook, cx)
             }
@@ -4563,6 +4583,10 @@ impl Root {
                 }
                 if key.starts_with("local-publish:") {
                     self.handle_local_publish_result(&key, &body, cx);
+                    return;
+                }
+                if key.starts_with("private-sound-share:") {
+                    self.handle_private_sound_publish_result(&body, cx);
                     return;
                 }
                 let Some(key) = self.search_response_key(key) else {
@@ -16220,6 +16244,19 @@ impl Root {
             .as_deref()
             .or(replaced.as_deref())
             .unwrap_or(&message.content);
+        let stripped_sound_share;
+        let source = if crate::plugin_on!("ExternalSoundboard")
+            && source.contains(crate::soundboard::contract::SOUND_SHARE_PREFIX)
+            && crate::soundboard::share::parse_sound_share(source).is_some()
+        {
+            stripped_sound_share = crate::soundboard::share::strip_sound_share_token(source);
+            if stripped_sound_share.is_empty() {
+                return div().into_any_element();
+            }
+            stripped_sound_share.as_str()
+        } else {
+            source
+        };
         let Some((segments, hide_toggle)) = self.markdown_table_segments(source) else {
             return self
                 .content_colored(message, self.content_text_color(message))
@@ -16389,14 +16426,25 @@ impl Root {
         } else {
             self.text_replace_incoming(message)
         };
+        let stripped_sound_share;
+        let raw_content = translated
+            .as_deref()
+            .or(replaced.as_deref())
+            .unwrap_or(&message.content);
+        let raw_content = if crate::plugin_on!("ExternalSoundboard")
+            && raw_content.contains(crate::soundboard::contract::SOUND_SHARE_PREFIX)
+            && crate::soundboard::share::parse_sound_share(raw_content).is_some()
+        {
+            stripped_sound_share = crate::soundboard::share::strip_sound_share_token(raw_content);
+            if stripped_sound_share.is_empty() {
+                return div();
+            }
+            stripped_sound_share.as_str()
+        } else {
+            raw_content
+        };
         let blocks = plugin_hooks::fake_nitro::transform_blocks(
-            parse_with(
-                translated
-                    .as_deref()
-                    .or(replaced.as_deref())
-                    .unwrap_or(&message.content),
-                plugin_hooks::fix_codeblock_gap_on(),
-            ),
+            parse_with(raw_content, plugin_hooks::fix_codeblock_gap_on()),
             message,
             &self.stores,
         );
@@ -16946,6 +16994,7 @@ impl Root {
                         .children(self.message_translate_accessory(message))
                         .children(self.invisible_chat_accessory(message, cx))
                         .children(self.local_cosmetics_message_accessory(message, cx))
+                        .children(self.private_sound_message_accessory(message, cx))
                         .children(self.song_link_accessory(message, cx))
                         .children(self.unit_converter_accessory(message, cx))
                         .into_any_element(),
@@ -19985,6 +20034,7 @@ impl Render for Root {
         }
         self.sync_external_board();
         self.sync_local_cosmetics(cx);
+        self.ensure_private_hotkeys_synced();
         self.dismiss_layers_on_navigation(cx);
         self.group_dm_flow_toast(cx);
         window.set_ui_zoom(self.zoom_factor(), cx);
@@ -20441,6 +20491,7 @@ impl Render for Root {
                 this.end_browser_resize();
                 this.mr_end_resize();
                 this.clips_mouse_up(cx);
+                this.handle_soundboard_drag_end(cx);
             }))
             // The text area menu (module 216603) of the field the release landed on, after that field's handlers.
             .on_mouse_up(
@@ -20473,6 +20524,7 @@ impl Render for Root {
                 );
                 this.move_browser_resize(event, cx);
                 this.mr_move_resize(event, window, cx);
+                let _ = this.handle_soundboard_drag_move(event, cx);
                 if hover_bar::set_shift(event.modifiers.shift)
                     && (this.hovered.is_some() || this.full_profile.is_some())
                 {
@@ -21373,6 +21425,10 @@ impl Render for Root {
                         this.skin_menu = false;
                     }
                     cx.notify();
+                    cx.stop_propagation();
+                } else if this.handle_trimmer_record_key(event, cx) {
+                    cx.stop_propagation();
+                } else if event.keystroke.key == "escape" && this.private_sound_escape(cx) {
                     cx.stop_propagation();
                 } else if event.keystroke.key == "escape"
                     && (this.confirm_pin.is_some()
@@ -22798,6 +22854,7 @@ impl Render for Root {
                     .flatten(),
             )
             .children(self.soundboard_gift_picker(window, cx))
+            .children(self.private_soundboard_modal_layer(cx))
             // Module 738876: the drop area over everything (`z-index: 2000`) while files are dragged in.
             .children(self.file_drop_area(window, cx))
             // Module 638421: the error page in place of the app when the locale's catalog failed to load.

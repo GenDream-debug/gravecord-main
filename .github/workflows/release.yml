@@ -20,8 +20,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Rust 1.98.1
-        uses: dtolnay/rust-toolchain@1.98.1
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
 
       - name: Prepare vendored GPUI (pinned Zed commit + patch)
         shell: bash
@@ -55,7 +55,7 @@ jobs:
             foreach ($e in $zip.Entries) {
               if (-not $e.Name) { continue }
               $p = $e.FullName.Replace('\', '/').ToLowerInvariant()
-              if ($p -match '(^|/)(storage\.json(\.bak)?|local_cosmetics_cache|banners|logs)(/|$)' -or
+              if ($p -match '(^|/)(storage\.json(\.bak)?|local_cosmetics_cache|private_soundboard|sessions?|tokens|auth|cache|banners|logs)(/|$)' -or
                   $p -match '\.(db|db-wal|db-shm|sqlite|sqlite3|log|bak)$' -or
                   ($p.EndsWith('.exe') -and $p -ne 'gravecord.exe')) {
                 $bad += $e.FullName

@@ -82,7 +82,7 @@ pub fn parse_sha256sums(text: &str, asset_name: &str) -> Option<[u8; 32]> {
     let mut non_empty_lines = 0usize;
 
     for raw_line in text.lines() {
-        let line = raw_line.trim();
+        let line = raw_line.trim().trim_start_matches('\u{feff}').trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
@@ -94,7 +94,11 @@ pub fn parse_sha256sums(text: &str, asset_name: &str) -> Option<[u8; 32]> {
         let Ok(hash) = super::decode_hash(hex) else {
             continue;
         };
-        if let Some(file_part) = parts.next() {
+        if let Some(file_part) = line
+            .strip_prefix(hex)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             let cleaned = file_part
                 .trim_start_matches('*')
                 .rsplit(['/', '\\'])
@@ -122,6 +126,18 @@ pub fn verify_pe_header(path: &Path) -> Result<()> {
         .context("executable is truncated")?;
     if &magic != b"MZ" {
         bail!("staged executable does not have a valid Windows PE (MZ) header");
+    }
+    file.seek(SeekFrom::Start(0x3c))?;
+    let mut bytes = [0; 4];
+    file.read_exact(&mut bytes)?;
+    let offset = u32::from_le_bytes(bytes);
+    if offset < 64 {
+        bail!("invalid PE offset");
+    }
+    file.seek(SeekFrom::Start(offset.into()))?;
+    file.read_exact(&mut bytes)?;
+    if &bytes != b"PE\0\0" {
+        bail!("missing PE signature");
     }
     Ok(())
 }
@@ -155,6 +171,7 @@ fn is_protected_segment_common(lower: &str) -> bool {
             | "logs"
             | "update"
             | "local_cosmetics_cache"
+            | "private_soundboard"
             | "banners"
             | "cache"
             | "sessions"
@@ -289,7 +306,7 @@ fn sanitize_zip_rel(name: &str) -> Result<Option<PathBuf>> {
         if seg.is_empty() || seg == "." {
             continue;
         }
-        if seg == ".." {
+        if seg == ".." || seg.contains(':') || seg.ends_with(['.', ' ']) {
             bail!("zip entry {name:?} contains path traversal");
         }
         out.push(seg);
@@ -478,7 +495,7 @@ pub fn extract_portable_zip(zip_path: &Path, staging_dir: &Path) -> Result<()> {
         let out_bytes = match entry.compression {
             0 => comp_buf,
             8 => {
-                let mut decoder = DeflateDecoder::new(&comp_buf[..]);
+                let mut decoder = DeflateDecoder::new(&comp_buf[..]).take(entry.uncomp_size + 1);
                 let mut out = Vec::with_capacity(entry.uncomp_size.min(16 * 1024 * 1024) as usize);
                 decoder
                     .read_to_end(&mut out)
@@ -525,118 +542,148 @@ pub fn stage_portable_exe(exe_path: &Path, staging_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn sync_dir_contents(src: &Path, dst: &Path) -> Result<()> {
-    if !src.is_dir() {
-        return Ok(());
-    }
-    std::fs::create_dir_all(dst)?;
-    for entry in std::fs::read_dir(src)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let lower = name.to_string_lossy().to_ascii_lowercase();
-        if is_protected_segment_common(&lower) {
-            continue;
-        }
-        let src_path = entry.path();
-        let dst_path = dst.join(&name);
-        if src_path.is_dir() {
-            sync_dir_contents(&src_path, &dst_path)?;
-        } else if src_path.is_file() {
-            // Never place any executable (e.g. a stale gravecord.exe) inside app/assets/.
-            if lower.ends_with(".exe") {
-                continue;
-            }
-            std::fs::copy(&src_path, &dst_path)?;
-        }
-    }
-    Ok(())
-}
-
-/// Atomically swaps `exe_path` with `staging_dir/gravecord.exe`, syncs strictly allowlisted
-/// runtime files (`app/assets/` without `*.exe`, `LICENSE`, VC++ runtime DLLs) without touching
-/// user data (`storage.json`, `storage.json.bak`, `*.db`, caches, banners, logs, or unknown files),
-/// and rolls back automatically if replacing the executable or syncing `app/assets/` fails.
-pub fn apply_portable_update(exe_path: &Path, staging_dir: &Path) -> Result<()> {
-    let default_storage = exe_path.parent().map(|d| d.join("storage.json"));
-    apply_portable_update_with_storage(exe_path, staging_dir, default_storage.as_deref())
-}
-
-/// Like [`apply_portable_update`], backing up `storage_path` to `<name>.bak` atomically before
-/// swapping the executable. If the backup fails, the update aborts before touching `exe_path`.
-pub fn apply_portable_update_with_storage(
-    exe_path: &Path,
-    staging_dir: &Path,
-    storage_path: Option<&Path>,
+/// Move only allowlisted files, journaling previous copies until successor spawn succeeds.
+pub fn apply_portable_update(
+    exe: &Path,
+    stage: &Path,
+    storage: Option<&Path>,
+    launch: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
-    let exe_dir = exe_path
-        .parent()
-        .context("running executable has no parent directory")?;
-    let exe_name = exe_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .context("running executable has no file name")?;
-    let staged_exe = staging_dir.join("gravecord.exe");
-    if !staged_exe.is_file() {
-        bail!("staged update is missing gravecord.exe");
+    let root = exe.parent().context("missing install directory")?;
+    let local = root.join("storage.json");
+    if let Some(path) = storage {
+        backup_storage_file(path)?;
     }
-    verify_pe_header(&staged_exe)?;
-
-    // Back up live storage BEFORE moving the running executable.
-    if let Some(storage) = storage_path {
-        backup_storage_file(storage)
-            .context("could not back up storage.json before applying portable update")?;
+    if storage != Some(&local) {
+        backup_storage_file(&local)?;
     }
-
-    let old_exe = exe_dir.join(format!("{exe_name}{OLD_EXE_SUFFIX}"));
-    if old_exe.exists() {
-        let _ = std::fs::remove_file(&old_exe);
-    }
-
-    std::fs::rename(exe_path, &old_exe)
-        .context("could not move running gravecord.exe to gravecord.exe.old")?;
-
-    let move_result = std::fs::rename(&staged_exe, exe_path)
-        .or_else(|_| std::fs::copy(&staged_exe, exe_path).map(drop));
-    if let Err(error) = move_result {
-        let _ = std::fs::rename(&old_exe, exe_path);
-        return Err(error).context("could not place updated gravecord.exe; rolled back");
-    }
-
-    // Sync strictly allowlisted runtime files (`app/assets/` without `*.exe`, `LICENSE`, VC++ DLLs).
-    let staged_assets = staging_dir.join("app").join("assets");
-    if staged_assets.is_dir()
-        && let Err(error) = sync_dir_contents(&staged_assets, &exe_dir.join("app").join("assets"))
-    {
-        let _ = std::fs::remove_file(exe_path);
-        let _ = std::fs::rename(&old_exe, exe_path);
-        return Err(error).context("could not sync updated app/assets; rolled back");
-    }
-    if let Ok(entries) = std::fs::read_dir(staging_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_file() {
-                continue;
-            }
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            let lower = name.to_ascii_lowercase();
-            if lower == "gravecord.exe" || is_protected_user_path(Path::new(name)) {
-                continue;
-            }
-            if is_allowed_runtime_dll(&lower) || lower == "license" || lower == "license.txt" {
-                let _ = std::fs::copy(&path, exe_dir.join(name));
+    verify_pe_header(&stage.join("gravecord.exe"))?;
+    let mut files = vec![];
+    let mut dirs = vec![PathBuf::new()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(stage.join(&dir))? {
+            let entry = entry?;
+            let rel = dir.join(entry.file_name());
+            let ty = entry.file_type()?;
+            if ty.is_dir() && !is_protected_user_path(&rel) {
+                dirs.push(rel);
+            } else if ty.is_file()
+                && is_allowed_update_path(&rel)
+                && !rel.to_string_lossy().eq_ignore_ascii_case("gravecord.exe")
+            {
+                files.push(rel);
             }
         }
     }
+    files.push("gravecord.exe".into());
+    let rollback = stage.join(".rollback");
+    std::fs::create_dir(&rollback)?;
+    let mut journal = Vec::new();
+    let result = (|| -> Result<()> {
+        for rel in files {
+            let main = rel == Path::new("gravecord.exe");
+            let dst = if main {
+                exe.to_owned()
+            } else {
+                root.join(&rel)
+            };
+            for parent in dst.ancestors().take_while(|p| *p != root) {
+                if parent.is_symlink() {
+                    bail!("refusing linked update path");
+                }
+            }
+            let src = stage.join(&rel);
+            let backup = if main {
+                exe.with_extension("exe.old")
+            } else {
+                rollback.join(&rel)
+            };
+            std::fs::create_dir_all(dst.parent().unwrap())?;
+            let existed = dst.try_exists()?;
+            if existed {
+                if !dst.is_file() {
+                    bail!("not a runtime file");
+                }
+                if !main && std::fs::read(&src)? == std::fs::read(&dst)? {
+                    continue;
+                }
+                std::fs::create_dir_all(backup.parent().unwrap())?;
+                std::fs::rename(&dst, &backup)?;
+            }
+            journal.push((src.clone(), dst.clone(), existed.then_some(backup)));
+            std::fs::rename(src, dst)?;
+        }
+        launch()
+    })();
+    if let Err(err) = result {
+        let mut failures = Vec::new();
+        for (src, dst, old) in journal.into_iter().rev() {
+            if dst.exists()
+                && let Err(e) = std::fs::rename(&dst, src)
+            {
+                failures.push(e);
+            }
+            if let Some(old) = old
+                && let Err(e) = std::fs::rename(old, dst)
+            {
+                failures.push(e);
+            }
+        }
+        if !failures.is_empty() {
+            bail!("{err:#}; rollback incomplete: {failures:?}");
+        }
+        std::fs::remove_dir_all(rollback)?;
+        return Err(err.context("portable update rolled back"));
+    }
+    let _ = std::fs::remove_dir_all(rollback);
     Ok(())
 }
 
+#[cfg(test)]
+pub(super) fn pe() -> Vec<u8> {
+    let mut b = vec![0; 68];
+    b[..2].copy_from_slice(b"MZ");
+    b[60] = 64;
+    b[64..].copy_from_slice(b"PE\0\0");
+    b
+}
 #[cfg(test)]
 mod tests {
     use super::*;
     use crc32fast::Hasher as Crc32;
 
+    #[test]
+    fn failed_launch_restores_runtime_and_binary() {
+        let root = temp_dir("launch");
+        let stage = staging_dir_for(&root);
+        std::fs::create_dir_all(&stage).unwrap();
+        let exe = root.join("gravecord.exe");
+        std::fs::write(&exe, b"old").unwrap();
+        std::fs::write(root.join("LICENSE"), b"before").unwrap();
+        std::fs::write(stage.join("gravecord.exe"), pe()).unwrap();
+        std::fs::write(stage.join("LICENSE"), b"after").unwrap();
+        assert!(
+            apply_portable_update(&exe, &stage, None, || {
+                assert_eq!(std::fs::read(&exe)?, pe());
+                bail!("launch failed")
+            })
+            .is_err()
+        );
+        assert_eq!(std::fs::read(&exe).unwrap(), b"old");
+        assert_eq!(std::fs::read(root.join("LICENSE")).unwrap(), b"before");
+        assert!(verify_pe_header(&exe).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn bom_and_dist_prefix() {
+        assert_eq!(
+            parse_sha256sums(
+                &format!("\u{feff}{}  *./dist\\a file.zip\r\n", "ab".repeat(32)),
+                "a file.zip"
+            ),
+            Some([0xab; 32])
+        );
+    }
     fn make_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut out = Vec::new();
         let mut cd = Vec::new();
@@ -743,11 +790,13 @@ mod tests {
             "session.dat",
             ".env",
             "local_cosmetics_cache/abc.png",
+            "private_soundboard/clip.mp3",
             "banners/user.gif",
             "logs/app.log",
             "app/assets/gravecord.exe",
             "app/assets/nested/stale.exe",
             "app/assets/storage.json",
+            "app/assets/private_soundboard/clip.mp3",
             "evil.dll",
             "notes.txt",
             "custom_user_file.json",
@@ -789,7 +838,7 @@ mod tests {
         let zip_path = dir.join("update.zip");
         let staging = staging_dir_for(&dir);
         let zip = make_zip(&[
-            ("Gravecord/gravecord.exe", b"MZ_NEW_EXE"),
+            ("Gravecord/gravecord.exe", &pe()),
             ("Gravecord/LICENSE", b"MIT"),
             ("Gravecord/vcruntime140.dll", b"CRT"),
             ("Gravecord/app/assets/icon.svg", b"<svg/>"),
@@ -841,7 +890,7 @@ mod tests {
         std::fs::write(&unknown, b"DO NOT DELETE").unwrap();
 
         std::fs::create_dir_all(staging.join("app/assets")).unwrap();
-        std::fs::write(staging.join("gravecord.exe"), b"MZ_NEW").unwrap();
+        std::fs::write(staging.join("gravecord.exe"), pe()).unwrap();
         std::fs::write(staging.join("LICENSE"), b"NEW_LIC").unwrap();
         std::fs::write(staging.join("vcruntime140.dll"), b"NEW_CRT").unwrap();
         std::fs::write(staging.join("evil.dll"), b"BAD").unwrap();
@@ -849,9 +898,9 @@ mod tests {
         std::fs::write(staging.join("app/assets/ui.svg"), b"<svg/>").unwrap();
         std::fs::write(staging.join("app/assets/gravecord.exe"), b"MZ_STALE").unwrap();
 
-        apply_portable_update_with_storage(&exe, &staging, Some(&storage)).unwrap();
+        apply_portable_update(&exe, &staging, Some(&storage), || Ok(())).unwrap();
 
-        assert_eq!(std::fs::read(&exe).unwrap(), b"MZ_NEW");
+        assert_eq!(std::fs::read(&exe).unwrap(), pe());
         assert_eq!(std::fs::read(&storage).unwrap(), br#"{"keep":true}"#);
         assert_eq!(
             std::fs::read(dir.join("storage.json.bak")).unwrap(),
@@ -881,6 +930,42 @@ mod tests {
     }
 
     #[test]
+    fn apply_swap_preserves_private_soundboard_directory() {
+        let dir = temp_dir("preserve-private-sb");
+        let exe = dir.join("gravecord.exe");
+        let storage = dir.join("storage.json");
+        let sb_dir = dir.join("private_soundboard");
+        let staging = staging_dir_for(&dir);
+
+        std::fs::write(&exe, b"MZ_OLD").unwrap();
+        std::fs::write(&storage, br#"{"soundboard":{"ok":true}}"#).unwrap();
+        std::fs::create_dir_all(&sb_dir).unwrap();
+        std::fs::write(sb_dir.join("clip-1.mp3"), b"ID3_USER_CLIP").unwrap();
+
+        std::fs::create_dir_all(staging.join("private_soundboard")).unwrap();
+        std::fs::write(staging.join("gravecord.exe"), pe()).unwrap();
+        std::fs::write(
+            staging.join("private_soundboard/clip-1.mp3"),
+            b"OVERWRITE_ATTEMPT",
+        )
+        .unwrap();
+
+        apply_portable_update(&exe, &staging, Some(&storage), || Ok(())).unwrap();
+
+        assert_eq!(std::fs::read(&exe).unwrap(), pe());
+        assert_eq!(
+            std::fs::read(sb_dir.join("clip-1.mp3")).unwrap(),
+            b"ID3_USER_CLIP"
+        );
+        cleanup_stale_portable_update(&exe);
+        assert_eq!(
+            std::fs::read(sb_dir.join("clip-1.mp3")).unwrap(),
+            b"ID3_USER_CLIP"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn apply_rollback_restores_exe_and_preserves_user_data() {
         let dir = temp_dir("rollback");
         let exe = dir.join("gravecord.exe");
@@ -890,13 +975,13 @@ mod tests {
         std::fs::write(&exe, b"MZ_OLD").unwrap();
         std::fs::write(&storage, br#"{"safe":1}"#).unwrap();
         std::fs::create_dir_all(staging.join("app/assets")).unwrap();
-        std::fs::write(staging.join("gravecord.exe"), b"MZ_NEW").unwrap();
+        std::fs::write(staging.join("gravecord.exe"), pe()).unwrap();
         // Make target app/assets a regular file so sync_dir_contents fails and triggers rollback.
         std::fs::create_dir_all(dir.join("app")).unwrap();
         std::fs::write(dir.join("app/assets"), b"BLOCK").unwrap();
         std::fs::write(staging.join("app/assets/a.svg"), b"<svg/>").unwrap();
 
-        assert!(apply_portable_update_with_storage(&exe, &staging, Some(&storage)).is_err());
+        assert!(apply_portable_update(&exe, &staging, Some(&storage), || Ok(())).is_err());
         assert_eq!(std::fs::read(&exe).unwrap(), b"MZ_OLD");
         assert_eq!(std::fs::read(&storage).unwrap(), br#"{"safe":1}"#);
         assert_eq!(

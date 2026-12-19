@@ -131,21 +131,46 @@ impl SendPacer {
     }
 
     /// Alone in the call: nothing goes out. The newest frame the gate lets out, for the local speaking indicator.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn idle(&mut self, input: &Receiver<Captured>, now: Instant) -> Option<Frame> {
-        self.behind += self.due(now);
+        self.idle_with_board(input, false, now, &mut Default::default())
+    }
+
+    /// Alone in the call: nothing goes out, but when `allow_board` is true the soundboard mixer still drains on the
+    /// wall/capture clock so progress advances, completion clears telemetry, and the local speaking indicator lights up.
+    pub(crate) fn idle_with_board(
+        &mut self,
+        input: &Receiver<Captured>,
+        allow_board: bool,
+        now: Instant,
+        board: &mut crate::soundboard_tx::SoundboardTx,
+    ) -> Option<Frame> {
+        let due = self.due(now);
+        self.behind += due;
         let mut latest = None;
         for _ in 0..MAX_PER_TICK {
-            let Ok(captured) = input.try_recv() else {
-                break;
+            let mut captured = match input.try_recv() {
+                Ok(c) => c,
+                // Alone without an input device: still drain queued soundboard audio on the wall clock.
+                Err(_) if allow_board && board.queued() && self.behind > 0 => Captured {
+                    frame: [0.; 960],
+                    open: false,
+                },
+                Err(_) => break,
             };
+            if allow_board {
+                board.mix(&mut captured);
+            }
             if captured.open {
                 latest = Some(captured.frame);
             }
+            self.advance(1);
         }
         self.speaking = false;
         self.silence = 0;
         self.empty = 0;
         self.last_voice = None;
+        self.behind = self.behind.max(MAX_AHEAD);
         self.advance(self.behind.max(0));
         latest
     }
@@ -194,7 +219,7 @@ impl SendPacer {
             let mut captured = match input.try_recv() {
                 Ok(c) => c,
                 // A missing input device must not stall the clip. Respect the RTP clock.
-                Err(_) if board.queued() && self.behind > 0 && frames == 0 => Captured {
+                Err(_) if board.queued() && self.behind > 0 => Captured {
                     frame: [0.; 960],
                     open: false,
                 },

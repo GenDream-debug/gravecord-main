@@ -1276,6 +1276,18 @@ impl Root {
         status: &str,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        self.profile_avatar_with_decoration(user, guild, status, None, "profile", cx)
+    }
+
+    pub(super) fn profile_avatar_with_decoration(
+        &self,
+        user: &User,
+        guild: Option<Id>,
+        status: &str,
+        decoration_override: Option<Option<&dc_state::collectibles::AvatarDecoration>>,
+        tile_scope: &'static str,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         self.decorated_avatar_custom_with_hover(
             user,
             AvatarOptions {
@@ -1287,9 +1299,9 @@ impl Root {
                 only_animate_decoration_on_hover: false,
                 typing: false,
                 avatar_override: None,
-                decoration_override: None,
+                decoration_override,
                 speaking_ring: None,
-                tile_scope: "profile",
+                tile_scope,
             },
             None,
             cx,

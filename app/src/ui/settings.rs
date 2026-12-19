@@ -2964,6 +2964,37 @@ impl Root {
                     )
                 })
                 .into_any_element()
+        } else if page == Page::Decorations {
+            let studio_width = (content_width(viewport_width) - 32.).clamp(320., 1180.);
+            div()
+                .relative()
+                .flex_1()
+                .min_h(px(0.))
+                .w_full()
+                .child(
+                    div().size_full().flex().justify_center().px(px(16.)).child(
+                        div()
+                            .w_full()
+                            .max_w(px(1180.))
+                            .h_full()
+                            .min_h(px(0.))
+                            .py(px(16.))
+                            .child(self.decorations_workspace(studio_width, window, cx)),
+                    ),
+                )
+                .when_some(cover, |this, cover| {
+                    this.child(
+                        div()
+                            .id("settings-streamer-cover")
+                            .occlude()
+                            .absolute()
+                            .inset_0()
+                            .when(!full, |this| this.rounded_br(px(11.)))
+                            .bg(client_theme::solid("--background-base-low"))
+                            .child(cover),
+                    )
+                })
+                .into_any_element()
         } else {
             let mut body = match page {
                 Page::Account => match self.settings_extra.panel {
@@ -2975,7 +3006,7 @@ impl Root {
                 Page::Clips => self.clips_page(window, cx),
                 // Not in the pinned client: Experiments (`plugin_hooks/experiments.rs`).
                 Page::Experiments => self.experiments_page(cx),
-                Page::Decorations => self.decorations_page(panel_width, window, cx),
+                Page::Decorations => unreachable!(),
                 Page::Gravecord => match nested_subpage {
                     Some(actions::Subpage::ReportBug) => self.report_bug_page(cx),
                     _ => self.gravecord_page(cx),

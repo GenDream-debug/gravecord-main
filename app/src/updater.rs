@@ -7,8 +7,7 @@
 //! gravecord has no Squirrel and puts no file of its own in a release. As P.T.'s updater does, it asks GitHub's REST API
 //! for the release (`/repos/{owner}/{repo}/releases/latest`; the Nightly channel that tester builds follow reads the
 //! rolling `nightly` pre-release at `/releases/tags/nightly`) and takes its `gravecord-setup.exe` asset with GitHub's
-//! upload digest. The repository is the workspace's unless the build names another (`GRAVECORD_UPDATE_REPOSITORY`;
-//! testers cannot read a private one). The setup is downloaded into the app's data folder, checked against the digest
+//! upload digest. Portable releases use GitHub assets and their available checksums. The setup is downloaded into the app's data folder, checked against the digest
 //! and then against the Ed25519-signed update manifest `cargo xtask package` appends to it (`verify_signed`,
 //! `dc_release`, key in `release_key.rs`), and run silently with the installer's own arguments (`docs/installer.md`).
 //! Settings > Updates shows the state, progress, failures and the channel (`ui/settings/tester.rs`). While a setup is
@@ -44,9 +43,7 @@ use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 
-/// The stable channel's feed for the workspace's repository, as [`Channel::feed`] builds it: `update.json` of the
-/// latest release. `GRAVECORD_UPDATE_FEED` or the `update.feed` storage key replace the channel's feed.
-#[cfg(test)]
+/// Stable REST endpoint for this fork.
 pub const DEFAULT_FEED: &str =
     "https://api.github.com/repos/GenDream-debug/gravecord-main/releases/latest";
 /// The renderer checks again every hour on the stable channel (`HOUR` in module 578152).
@@ -94,10 +91,9 @@ pub fn tester_build() -> bool {
     option_env!("GRAVECORD_CHANNEL") == Some("nightly")
 }
 
-/// The repository whose releases carry the feeds: `GRAVECORD_UPDATE_REPOSITORY` at build time (testers cannot read a
-/// private repository's releases, so a tester build may name a public one), else the workspace's.
+/// Fixed release origin for this fork.
 pub fn repository() -> &'static str {
-    option_env!("GRAVECORD_UPDATE_REPOSITORY").unwrap_or(env!("CARGO_PKG_REPOSITORY"))
+    "https://github.com/GenDream-debug/gravecord-main"
 }
 
 /// Which builds an install follows.
@@ -262,6 +258,16 @@ impl Version {
             bail!("version {trimmed:?} is not a valid build tag");
         }
         let text = trimmed.strip_prefix('v').unwrap_or(trimmed);
+        let text = if let Some((v, meta)) = text.split_once('+') {
+            if meta.split('.').any(|part| {
+                part.is_empty() || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            }) {
+                bail!("invalid build metadata");
+            }
+            v
+        } else {
+            text
+        };
         let (core, pre) = match text.split_once('-') {
             Some((core, pre)) => (core, Some(pre)),
             None => (text, None),
@@ -281,7 +287,10 @@ impl Version {
             Some(pre) => {
                 let identifiers: Vec<String> = pre.split('.').map(str::to_owned).collect();
                 if identifiers.iter().any(|part| {
-                    part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                    part.is_empty()
+                        || !part
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
                 }) {
                     bail!("version {text:?} has a bad pre-release part");
                 }
@@ -523,6 +532,7 @@ impl Manifest {
                 && !lower.contains("source")
                 && !lower.contains("src")
                 && (lower.contains("windows")
+                    || lower.contains("win64")
                     || lower.contains("portable")
                     || lower.contains("gravecord"))
         };
@@ -538,8 +548,15 @@ impl Manifest {
                 Asset::Setup,
             ),
             Asset::PortableZip | Asset::PortableExe => {
-                if let Some(zip_asset) =
-                    assets().find(|a| a["name"].as_str().is_some_and(is_portable_zip))
+                if let Some(zip_asset) = assets()
+                    .filter(|a| a["name"].as_str().is_some_and(is_portable_zip))
+                    .max_by_key(|a| {
+                        a["name"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_ascii_lowercase()
+                            .contains("portable")
+                    })
                 {
                     (zip_asset, Asset::PortableZip)
                 } else if let Some(exe_asset) =
@@ -558,6 +575,9 @@ impl Manifest {
             ),
         };
         let name = asset["name"].as_str().unwrap_or_default().to_owned();
+        if name.contains(['/', '\\', ':']) || name == ".." {
+            bail!("unsafe asset name");
+        }
         let text = |key: &str| {
             asset
                 .get(key)
@@ -592,6 +612,17 @@ impl Manifest {
             let on_feed =
                 host == feed_host && url.port_or_known_default() == feed.port_or_known_default();
             let on_github = feed_host == "api.github.com" && host == "github.com";
+            if feed
+                .as_str()
+                .starts_with("https://api.github.com/repos/GenDream-debug/gravecord-main/releases/")
+                && (!on_github
+                    || !url
+                        .path()
+                        .starts_with("/GenDream-debug/gravecord-main/releases/download/")
+                    || url.port().is_some())
+            {
+                bail!("release asset outside Gravecord repository");
+            }
             if !(on_feed || on_github) {
                 bail!("the setup file is not on the feed's host");
             }
@@ -610,19 +641,34 @@ impl Manifest {
                 if let Some(digest_str) = asset.get("digest").and_then(serde_json::Value::as_str) {
                     let hash = decode_hash(
                         digest_str
+                            .trim()
+                            .trim_start_matches('\u{feff}')
+                            .trim()
                             .strip_prefix("sha256:")
                             .context("the asset's digest is not SHA-256")?,
                     )?;
                     (hash, true, None)
                 } else {
                     let sidecar_name_exact = format!("{name}.sha256").to_ascii_lowercase();
-                    let checksum_asset = assets().find(|a| {
-                        let lower = a["name"].as_str().unwrap_or_default().to_ascii_lowercase();
-                        lower == "sha256sums.txt"
-                            || lower == sidecar_name_exact
-                            || lower.ends_with(".sha256")
-                    });
-                    let checksum_url = checksum_asset.and_then(|a| address(a).ok());
+                    let checksum_asset = assets()
+                        .filter(|a| {
+                            let lower = a["name"].as_str().unwrap_or_default().to_ascii_lowercase();
+                            lower == "sha256sums.txt"
+                                || lower == sidecar_name_exact
+                                || lower
+                                    == format!(
+                                        "{}.sha256",
+                                        name.rsplit_once('.').map_or(name.as_str(), |v| v.0)
+                                    )
+                                    .to_ascii_lowercase()
+                        })
+                        .max_by_key(|a| {
+                            a["name"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .eq_ignore_ascii_case(&sidecar_name_exact)
+                        });
+                    let checksum_url = checksum_asset.map(address).transpose()?;
                     ([0u8; 32], false, checksum_url)
                 }
             }
@@ -753,6 +799,78 @@ pub async fn check_offer(
 
 /// Like [`check_offer`], also returning any parsed [`ReleaseNotes`] from the feed answer (even when no newer update is
 /// offered, so `Settings > Gravecord` can show "New in this version").
+fn newest_public_release(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
+    let releases: Vec<serde_json::Value> = serde_json::from_slice(bytes)?;
+    releases
+        .into_iter()
+        .filter(|r| r["draft"] == false)
+        .max_by(|a, b| a["published_at"].as_str().cmp(&b["published_at"].as_str()))
+        .map(|r| serde_json::to_vec(&r).map_err(Into::into))
+        .transpose()
+}
+
+// REST quota exhausted. Resolve the tag and actual filenames from GitHub's release page.
+async fn web_release(client: &reqwest::Client) -> Result<Vec<u8>> {
+    let root = repository();
+    let resp = client
+        .get(format!("{root}/releases/latest"))
+        .send()
+        .await?
+        .error_for_status()?;
+    let tag = resp
+        .url()
+        .as_str()
+        .strip_prefix(&format!("{root}/releases/tag/"))
+        .context("no latest release tag")?;
+    Version::parse(tag)?;
+    let html = read_limited(
+        client
+            .get(format!("{root}/releases/expanded_assets/{tag}"))
+            .send()
+            .await?
+            .error_for_status()?,
+        2 * 1024 * 1024,
+    )
+    .await?;
+    let prefix = format!("href=\"/GenDream-debug/gravecord-main/releases/download/{tag}/");
+    let mut assets = Vec::new();
+    for chunk in std::str::from_utf8(&html)?.split(&prefix).skip(1) {
+        let Some((name, rest)) = chunk.split_once('"') else {
+            continue;
+        };
+        let lower = name.to_ascii_lowercase();
+        if !(lower.ends_with(".zip")
+            || lower == "gravecord.exe"
+            || lower == "sha256sums.txt"
+            || lower.ends_with(".sha256"))
+            || name.contains(['/', '\\', '?', '#'])
+        {
+            continue;
+        }
+        let url = format!("{root}/releases/download/{tag}/{name}");
+        let size = client
+            .head(&url)
+            .send()
+            .await?
+            .error_for_status()?
+            .headers()
+            .get("content-length")
+            .context("missing release size")?
+            .to_str()?
+            .parse::<u64>()?;
+        let digest = rest
+            .split_once("sha256:")
+            .and_then(|(_, v)| v.get(..64))
+            .map(|d| format!("sha256:{d}"));
+        assets.push(
+            serde_json::json!({"name":name,"browser_download_url":url,"size":size,"digest":digest}),
+        );
+    }
+    Ok(serde_json::to_vec(
+        &serde_json::json!({"tag_name":tag,"assets":assets}),
+    )?)
+}
+
 async fn check_offer_with_notes(
     client: &reqwest::Client,
     feed: &Url,
@@ -760,43 +878,62 @@ async fn check_offer_with_notes(
     kind: Asset,
     accept: &(dyn Fn(&Version) -> bool + Sync),
 ) -> Result<(Check, Option<ReleaseNotes>)> {
-    // GitHub answers an unchanged release with 304, which does not count against the 60 requests an hour an address
-    // may make without signing in.
-    let cached = LAST_FEED
-        .lock()
-        .ok()
-        .and_then(|last| last.clone())
-        .filter(|(url, _, _)| url == feed);
-    let mut request = client
-        .get(feed.clone())
-        .header("Accept", "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", "2022-11-28");
-    if let Some((_, etag, _)) = &cached {
-        request = request.header("If-None-Match", etag.as_str());
-    }
-    let response = request.send().await?;
-    let status = response.status();
-    if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::GONE {
+    let mut endpoint = feed.clone();
+    let body = loop {
+        let cached = LAST_FEED
+            .lock()
+            .ok()
+            .and_then(|last| last.clone())
+            .filter(|(url, _, _)| url == &endpoint);
+        let mut request = client
+            .get(endpoint.clone())
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28");
+        if let Some((_, etag, _)) = &cached {
+            request = request.header("If-None-Match", etag.as_str());
+        }
+        let response = request.send().await?;
+        let status = response.status();
+        if feed.as_str() == DEFAULT_FEED {
+            if matches!(status.as_u16(), 403 | 429) {
+                break web_release(client).await?;
+            }
+            if status.as_u16() == 404 && endpoint == *feed {
+                endpoint = Url::parse(
+                    "https://api.github.com/repos/GenDream-debug/gravecord-main/releases?per_page=5",
+                )?;
+                continue;
+            }
+        }
+        if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::GONE {
+            return Ok((Check::NoUpdate, None));
+        }
+        let body = if status == reqwest::StatusCode::NOT_MODIFIED
+            && let Some((_, _, body)) = cached
+        {
+            body
+        } else {
+            if !status.is_success() {
+                bail!("the update feed answered {status}");
+            }
+            let etag = response
+                .headers()
+                .get(reqwest::header::ETAG)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
+            let body = read_limited(response, MAX_FEED_BYTES).await?;
+            if let (Some(etag), Ok(mut last)) = (etag, LAST_FEED.lock()) {
+                *last = Some((endpoint.clone(), etag, body.clone()));
+            }
+            body
+        };
+        if endpoint == *feed {
+            break body;
+        }
+        if let Some(release) = newest_public_release(&body)? {
+            break release;
+        }
         return Ok((Check::NoUpdate, None));
-    }
-    let body = if status == reqwest::StatusCode::NOT_MODIFIED
-        && let Some((_, _, body)) = cached
-    {
-        body
-    } else {
-        if !status.is_success() {
-            bail!("the update feed answered {status}");
-        }
-        let etag = response
-            .headers()
-            .get(reqwest::header::ETAG)
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned);
-        let body = read_limited(response, MAX_FEED_BYTES).await?;
-        if let (Some(etag), Ok(mut last)) = (etag, LAST_FEED.lock()) {
-            *last = Some((feed.clone(), etag, body.clone()));
-        }
-        body
     };
     let manifest = Manifest::parse_for(&body, feed, policy, kind)?;
     let release_notes = (!manifest.notes.is_empty()).then(|| ReleaseNotes {
@@ -1688,15 +1825,9 @@ fn set_state(state: State) {
     notify_window();
 }
 
-/// The feed address in force: the environment, then the `update.feed` storage key, then the channel's feed.
+/// The feed address in force: restricted to this fork's selected channel.
 pub fn configured_feed() -> Result<Url> {
-    let text = std::env::var("GRAVECORD_UPDATE_FEED")
-        .ok()
-        .or_else(|| {
-            crate::storage::get("update.feed").and_then(|value| value.as_str().map(str::to_owned))
-        })
-        .unwrap_or_else(|| channel().feed(repository()));
-    Policy::STRICT.feed_url(&text)
+    Policy::STRICT.feed_url(&channel().feed(repository()))
 }
 
 /// The title bar button was clicked while "Update Ready!" showed: starts the verified setup file. The caller quits
@@ -1723,14 +1854,9 @@ pub fn quit_and_install() -> Result<()> {
     let exe = std::env::current_exe()?;
     if matches!(ready.manifest.kind, Asset::PortableZip | Asset::PortableExe) {
         let data_storage = crate::storage::data_dir().map(|d| d.join("storage.json"));
-        portable::apply_portable_update_with_storage(&exe, &ready.path, data_storage.as_deref())?;
-        if let Some(exe_dir) = exe.parent() {
-            let local_storage = exe_dir.join("storage.json");
-            if data_storage.as_deref() != Some(local_storage.as_path()) {
-                let _ = portable::backup_storage_file(&local_storage);
-            }
-        }
-        crate::relaunch::start_successor().context("could not relaunch updated gravecord")?;
+        portable::apply_portable_update(&exe, &ready.path, data_storage.as_deref(), || {
+            crate::relaunch::start_successor().context("could not relaunch updated gravecord")
+        })?;
         return Ok(());
     }
     let dir = installed_dir(&exe).context("this copy of gravecord is not installed")?;
@@ -1895,15 +2021,14 @@ async fn cycle() -> Result<()> {
         && !manifest.has_digest
         && let Some(checksum_url) = manifest.checksum_url.clone()
     {
-        if let Ok(resp) = client.get(checksum_url).send().await
-            && resp.status().is_success()
-            && let Ok(bytes) = read_limited(resp, 512 * 1024).await
-            && let Ok(text) = std::str::from_utf8(&bytes)
-            && let Some(hash) = portable::parse_sha256sums(text, &manifest.name)
-        {
-            manifest.sha256 = hash;
-            manifest.has_digest = true;
-        }
+        let bytes = read_limited(
+            client.get(checksum_url).send().await?.error_for_status()?,
+            512 * 1024,
+        )
+        .await?;
+        manifest.sha256 = portable::parse_sha256sums(std::str::from_utf8(&bytes)?, &manifest.name)
+            .context("missing or malformed release checksum")?;
+        manifest.has_digest = true;
     }
 
     let staged_ref = staged.as_ref();

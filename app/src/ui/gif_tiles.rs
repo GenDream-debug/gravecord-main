@@ -1223,6 +1223,7 @@ impl Cache {
                     rounds,
                     emoji_preview: key.starts_with("emoji-preview:"),
                     single_pass: tile.single_pass.is_some(),
+                    anchor_right: is_right_anchored_key(&key),
                     image: tile.image.clone(),
                     size: tile.size,
                     cover: tile.cover,
@@ -1686,6 +1687,7 @@ pub(super) struct StreamJob {
     rounds: Option<u32>,
     emoji_preview: bool,
     single_pass: bool,
+    anchor_right: bool,
     image: Arc<gpui::Image>,
     size: (u32, u32),
     cover: bool,
@@ -1733,13 +1735,14 @@ fn prepared(
     frame: image::Frame,
     size: (u32, u32),
     cover_fit: bool,
+    anchor_right: bool,
     post: Option<&Post>,
 ) -> (Duration, RgbaImage) {
     let (numerator, denominator) = frame.delay().numer_denom_ms();
     let asked = Duration::from_secs_f64(numerator as f64 / denominator.max(1) as f64 / 1000.);
     let raw = frame.into_buffer();
     let mut buffer = if cover_fit {
-        cover(raw, size)
+        cover_aligned(raw, size, anchor_right)
     } else {
         fit(raw, size)
     };
@@ -1758,22 +1761,83 @@ pub(super) fn decoded_frame_count_for_test(image: &Arc<gpui::Image>) -> Option<u
     Some(frames.filter_map(Result::ok).count())
 }
 
+// Preserve all decoded pixels, including transparent edges, on the mock profile.
+fn fills_tile(key: &str, cover: bool) -> bool {
+    cover || key.starts_with("local-tile:fx:")
+}
+#[test]
+fn effect_layers_share_bounds_without_cover_crop() {
+    assert!(fills_tile("local-tile:fx:1", false));
+    assert!(!fills_tile("local-tile:deco:1", false));
+}
+fn is_right_anchored_key(key: &str) -> bool {
+    key.starts_with("local-tile:nameplate:")
+}
+
+/// Computes an aspect-preserving centered destination rectangle `(x_off, y_off, w, h)`
+/// inside `(box_w, box_h)` for an image of natural dimensions `(img_w, img_h)`.
+pub(super) fn contain_rect(box_w: f32, box_h: f32, img_w: u32, img_h: u32) -> (f32, f32, f32, f32) {
+    let bw = box_w.max(0.);
+    let bh = box_h.max(0.);
+    if img_w == 0 || img_h == 0 || bw <= 0. || bh <= 0. {
+        return (0., 0., bw, bh);
+    }
+    let iw = img_w as f32;
+    let ih = img_h as f32;
+    let scale = (bw / iw).min(bh / ih);
+    let draw_w = iw * scale;
+    let draw_h = ih * scale;
+    let x_off = (bw - draw_w) * 0.5;
+    let y_off = (bh - draw_h) * 0.5;
+    (x_off, y_off, draw_w, draw_h)
+}
+
+fn contain_bounds(
+    bounds: gpui::Bounds<gpui::Pixels>,
+    img_size: (u32, u32),
+) -> gpui::Bounds<gpui::Pixels> {
+    let (dx, dy, dw, dh) = contain_rect(
+        f32::from(bounds.size.width),
+        f32::from(bounds.size.height),
+        img_size.0,
+        img_size.1,
+    );
+    gpui::Bounds {
+        origin: gpui::point(bounds.origin.x + px(dx), bounds.origin.y + px(dy)),
+        size: gpui::size(px(dw), px(dh)),
+    }
+}
+
 /// The first frame of an animation, ready for the renderer.
+#[cfg(test)]
 fn poster(
     image: &Arc<gpui::Image>,
     size: (u32, u32),
     cover_fit: bool,
     post: Option<&Post>,
 ) -> Option<RgbaImage> {
-    let frame = frames_of(image)?.find_map(Result::ok)?;
-    Some(prepared(frame, size, cover_fit, post).1)
+    poster_for("", image, size, cover_fit, post)
 }
 
-// Profile banners should continue cycling even for a GIF exported to play once.
+fn poster_for(
+    key: &str,
+    image: &Arc<gpui::Image>,
+    size: (u32, u32),
+    cover_fit: bool,
+    post: Option<&Post>,
+) -> Option<RgbaImage> {
+    let frame = frames_of(image)?.find_map(Result::ok)?;
+    Some(prepared(frame, size, cover_fit, is_right_anchored_key(key), post).1)
+}
+
+// Profile banners, catalog decoration/effect tiles, and streamed profile effect layers should
+// continue cycling infinitely even for APNG/WebP/GIF files exported with a finite play count.
 fn playback_rounds(key: &str, bytes: &[u8]) -> Option<u32> {
     if key.starts_with("local-banner-loop:")
         || key.starts_with("local-pending-banner:")
         || key.starts_with("banners-everywhere-loop:")
+        || key.starts_with("local-tile:")
+        || key.starts_with("pe-stream:")
     {
         None
     } else {
@@ -1849,7 +1913,13 @@ async fn decode(job: StreamJob) {
             };
             consecutive_errors = 0;
             any = true;
-            let (delay, buffer) = prepared(frame, job.size, job.cover, job.post.as_ref());
+            let (delay, buffer) = prepared(
+                frame,
+                job.size,
+                job.cover,
+                job.anchor_right,
+                job.post.as_ref(),
+            );
             if job
                 .sender
                 .send(Decoded::Frame(delay, buffer))
@@ -1922,7 +1992,12 @@ fn fit(image: RgbaImage, size: (u32, u32)) -> RgbaImage {
 }
 
 /// `image` scaled (never up) so it covers `size` and cropped to the proportions of `size`.
+#[cfg(test)]
 fn cover(image: RgbaImage, size: (u32, u32)) -> RgbaImage {
+    cover_aligned(image, size, false)
+}
+
+fn cover_aligned(image: RgbaImage, size: (u32, u32), anchor_right: bool) -> RgbaImage {
     let (width, height) = image.dimensions();
     let (box_width, box_height) = (size.0.max(1) as f32, size.1.max(1) as f32);
     let scale = (box_width / width as f32)
@@ -1943,9 +2018,14 @@ fn cover(image: RgbaImage, size: (u32, u32)) -> RgbaImage {
     if (crop_width, crop_height) == (width, height) {
         return scaled;
     }
+    let crop_x = if anchor_right {
+        width - crop_width
+    } else {
+        (width - crop_width) / 2
+    };
     image::imageops::crop_imm(
         &scaled,
-        (width - crop_width) / 2,
+        crop_x,
         (height - crop_height) / 2,
         crop_width,
         crop_height,
@@ -2047,10 +2127,13 @@ impl super::Root {
             });
         }
         for (key, image, size, cover_fit, post, generation) in work.posters {
+            let poster_key = key.clone();
             cx.spawn(async move |this, cx| {
                 let decoded = cx
                     .background_executor()
-                    .spawn(async move { poster(&image, size, cover_fit, post.as_ref()) })
+                    .spawn(async move {
+                        poster_for(&poster_key, &image, size, cover_fit, post.as_ref())
+                    })
                     .await;
                 let _ = this.update(cx, |this, cx| {
                     let views = this
@@ -2268,9 +2351,18 @@ impl super::Root {
                             losses::bump(&losses::BLANK_PAINTS);
                         }
                         if let Some(image) = frame {
+                            let paint_bounds = if fills_tile(&key, cover_fit) {
+                                bounds
+                            } else {
+                                let sz = image.size(0);
+                                contain_bounds(
+                                    bounds,
+                                    (sz.width.0.max(1) as u32, sz.height.0.max(1) as u32),
+                                )
+                            };
                             let painted = window.paint_image(
-                                bounds,
-                                bounds,
+                                paint_bounds,
+                                paint_bounds,
                                 Corners::all(px(radius)),
                                 image,
                                 0,
@@ -2587,6 +2679,7 @@ mod tests {
                 rounds: None,
                 emoji_preview: true,
                 single_pass: false,
+                anchor_right: false,
                 image: image.clone(),
                 size: (2, 2),
                 cover: false,
@@ -4026,5 +4119,64 @@ mod tests {
                 )
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn playback_rounds_forces_infinite_loop_for_local_tiles_and_effect_streams() {
+        let one_shot_gif = gif(3, 10, None);
+        assert_eq!(plays(&one_shot_gif), Some(1));
+        assert_eq!(playback_rounds("chat:123", &one_shot_gif), Some(1));
+        assert_eq!(playback_rounds("local-tile:fx:42:0:k", &one_shot_gif), None);
+        assert_eq!(
+            playback_rounds("local-tile:nameplate:42:k", &one_shot_gif),
+            None
+        );
+        assert_eq!(
+            playback_rounds("pe-stream:popout:42:0:0", &one_shot_gif),
+            None
+        );
+        assert!(!should_play(false, true, true));
+        assert!(!should_play(true, false, true));
+        assert!(should_play(true, true, true));
+    }
+
+    #[test]
+    fn contain_rect_preserves_aspect_ratio_across_box_shapes() {
+        let close = |a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)| {
+            (a.0 - b.0).abs() < 1e-3
+                && (a.1 - b.1).abs() < 1e-3
+                && (a.2 - b.2).abs() < 1e-3
+                && (a.3 - b.3).abs() < 1e-3
+        };
+        // Wide nameplate (4:1) inside wide box (4:1) fills cleanly.
+        assert!(close(
+            contain_rect(240., 60., 400, 100),
+            (0., 0., 240., 60.)
+        ));
+        // Square avatar deco inside taller container centers vertically without stretching.
+        assert!(close(
+            contain_rect(120., 180., 200, 200),
+            (0., 30., 120., 120.)
+        ));
+        // Tall effect (1:2) inside wider container centers horizontally without stretching.
+        assert!(close(
+            contain_rect(200., 200., 100, 200),
+            (50., 0., 100., 200.)
+        ));
+    }
+
+    #[test]
+    fn right_anchored_cover_keeps_right_edge_for_nameplates() {
+        let mut src = RgbaImage::new(40, 10);
+        for y in 0..10 {
+            for x in 0..40 {
+                let r = if x >= 30 { 255 } else { 0 };
+                src.put_pixel(x, y, image::Rgba([r, 0, 0, 255]));
+            }
+        }
+        let cropped = cover_aligned(src, (20, 10), true);
+        assert_eq!(cropped.dimensions(), (20, 10));
+        assert_eq!(cropped.get_pixel(0, 5).0[0], 0);
+        assert_eq!(cropped.get_pixel(19, 5).0[0], 255);
     }
 }

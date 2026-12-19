@@ -601,4 +601,37 @@ mod tests {
             }
         );
     }
+
+    #[test]
+    fn plugins_default_core_migration_flag_round_trips_in_storage_snapshot() {
+        let dir = std::env::temp_dir().join(format!(
+            "gravecord-storage-plugins-mig-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("storage.json");
+
+        let mut state = crate::plugins::State::from_value(&serde_json::json!({
+            "master": true,
+            "plugins": {
+                "LocalCosmetics": { "enabled": false }
+            }
+        }));
+        assert!(state.migrate_default_core_plugins_v1());
+
+        let mut map = Map::new();
+        map.insert("plugins".to_owned(), state.to_value());
+        write_snapshot(&target, &map);
+
+        let loaded = load_snapshot(&target, &[]);
+        assert!(!loaded.protect_existing);
+        let restored = crate::plugins::State::from_value(&loaded.map["plugins"]);
+        assert!(restored.default_core_plugins_v1_migrated);
+        assert!(restored.enabled("LocalCosmetics"));
+        assert!(restored.enabled("ExternalSoundboard"));
+        assert!(restored.enabled("FakeNitro"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
