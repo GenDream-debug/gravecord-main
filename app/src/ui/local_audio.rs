@@ -362,17 +362,50 @@ fn send_patch(requests: &crate::net::Requests, patch: String) {
     });
 }
 
+#[derive(Default, serde::Deserialize)]
+struct LevelPreferences {
+    #[serde(default)]
+    auto_level: HashSet<Id>,
+}
+
+#[test]
+fn rx_level_preferences_default_off_for_legacy_store() {
+    let old: LevelPreferences = serde_json::from_value(json!({"localVolumes": {}})).unwrap();
+    assert!(old.auto_level.is_empty());
+}
+
 impl super::context_menu::State {
     /// The state a start opens with: the people's mix as the last run left it.
     pub(super) fn restored() -> Self {
         Self {
             mix: mix_from(&storage::get(STORE).unwrap_or(Value::Null)),
+            auto_level: storage::get("gravecord.rx_level")
+                .and_then(|value| serde_json::from_value::<LevelPreferences>(value).ok())
+                .unwrap_or_default()
+                .auto_level,
             ..Self::default()
         }
     }
 }
 
 impl Root {
+    pub(super) fn toggle_auto_level(&mut self, user: Id) {
+        if Some(user) == self.audio_me() {
+            return;
+        }
+        let enabled = self.context.auto_level.insert(user);
+        if !enabled {
+            self.context.auto_level.remove(&user);
+        }
+        storage::set(
+            "gravecord.rx_level",
+            json!({"auto_level": self.context.auto_level}),
+        );
+        if let Some(call) = &self.call {
+            call.controls.set_auto_level(user, enabled);
+        }
+    }
+
     fn audio_me(&self) -> Option<Id> {
         self.stores.current_user.as_ref().map(|user| user.id)
     }
@@ -567,6 +600,11 @@ impl Root {
     /// and `localMutes` when it opens.
     pub(super) fn give_call_the_mix(&self, controls: &dc_voice::Controls) {
         let me = self.audio_me();
+        for &user in &self.context.auto_level {
+            if Some(user) != me {
+                controls.set_auto_level(user, true);
+            }
+        }
         for (user, (volume, muted)) in &self.context.mix {
             if Some(*user) != me {
                 controls.set_user_mix(*user, engine_volume(*volume), *muted);

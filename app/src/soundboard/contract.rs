@@ -650,6 +650,7 @@ pub enum SoundboardUiAction {
     ToggleFavorite(PrivateSoundId),
     ImportFiles(Vec<PathBuf>),
     OpenImportDialog,
+    CleanOrphans,
     Delete(PrivateSoundId),
     Duplicate(PrivateSoundId),
     MoveCategory {

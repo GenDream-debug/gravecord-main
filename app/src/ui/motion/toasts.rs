@@ -56,7 +56,12 @@ fn linear(elapsed: f64) -> f32 {
 /// The toasts to draw this frame, the leaving one first, from the toast that is wanted (its message, kind and
 /// identity). A changed identity retires the shown toast (it plays its leave) and starts the new one, after the
 /// queue delay when one was shown.
+#[cfg(test)]
 pub fn frames(current: Option<(&str, bool, Instant)>) -> Vec<Drawn> {
+    stack_frames(current, false)
+}
+
+pub fn stack_frames(current: Option<(&str, bool, Instant)>, stacked: bool) -> Vec<Drawn> {
     let now = super::now();
     let reduced = super::reduced();
     STATE.with(|state| {
@@ -72,6 +77,11 @@ pub fn frames(current: Option<(&str, bool, Instant)>) -> Vec<Drawn> {
             _ => false,
         };
         if !same {
+            // The previous toast is already visible in its own row.
+            if stacked {
+                state.entry = None;
+                state.leaving = None;
+            }
             let delayed = state.entry.is_some();
             if let Some((held, ..)) = state.entry.take() {
                 state.leaving = Some((held, now));

@@ -16,7 +16,7 @@ use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
     sync::Arc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 type Clip = nameplate_animation::Clip<StoredFrame>;
@@ -708,6 +708,20 @@ pub(super) fn shared_tick(
     )
 }
 
+fn paced_deadline(wake: Option<Instant>, pace: Option<Duration>, now: Instant) -> Option<Instant> {
+    Some(wake?.max(now + pace?))
+}
+
+#[test]
+fn nameplate_wakes_obey_pause_and_unfocused_cap() {
+    let now = Instant::now();
+    let wake = Some(now + Duration::from_millis(16));
+    let slow = Duration::from_millis(67);
+    assert_eq!(paced_deadline(wake, None, now), None);
+    assert_eq!(paced_deadline(wake, Some(slow), now), Some(now + slow));
+    assert_eq!(paced_deadline(wake, Some(Duration::ZERO), now), wake);
+}
+
 /// The memory a decoded clip holds: every frame's pixels.
 fn clip_bytes(clip: &Clip) -> usize {
     clip.frames.iter().map(|frame| frame.resident_bytes()).sum()
@@ -1070,7 +1084,7 @@ impl Root {
                 }
             }
         }
-        let window_active = window.is_window_active();
+        let window_active = super::memory_release::animation_focused(window);
         let window_visible = super::memory_release::window_effectively_visible(window)
             && !super::voice_video::is_fake_unfocused();
         let pace = super::perf::min_frame_interval(window_active, window_visible);
@@ -1096,7 +1110,7 @@ impl Root {
                         || (slot.surface == Surface::Channel
                             && dm_selected_user == Some(slot.user)));
                 should_animate_nameplate(
-                    window_active,
+                    window_active && window_visible,
                     window_visible,
                     reduced,
                     hovered,
@@ -1151,8 +1165,19 @@ impl Root {
             .detach();
         }
         let now = Instant::now();
+        if super::perf::hud_enabled() {
+            let cache = self.nameplates.borrow();
+            let bytes = cache
+                .animations
+                .values()
+                .flatten()
+                .map(|clip| clip_bytes(clip))
+                .sum::<usize>()
+                + cache.composed_bytes();
+            super::perf::set_nameplates_stats(cache.playing.len() as u32, bytes as u64);
+        }
         let coalesced_deadline = super::gif_tiles::coalesce_deadline(
-            preparation.deadline,
+            paced_deadline(preparation.deadline, pace, now),
             self.gif_tiles.borrow().next_deadline(),
             now,
         );

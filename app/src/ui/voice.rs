@@ -1435,6 +1435,13 @@ impl Root {
             .on_hover(lottie_hover(noise_id.clone(), cx))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.toggle_noise_mode();
+                this.show_success_toast(
+                    format!(
+                        "Noise suppression: {}",
+                        super::voice_panel::noise_label(this.noise_mode())
+                    ),
+                    cx,
+                );
                 cx.notify();
             }))
             .on_mouse_down(

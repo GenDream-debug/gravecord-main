@@ -326,6 +326,23 @@ pub(crate) fn effective_shown() -> bool {
     effective_shown_for(SHOWN.get(), OCCLUDED.get())
 }
 
+/// GPUI can briefly lose activation during a native focus transition.
+pub(super) fn animation_focused(window: &Window) -> bool {
+    if window.is_window_active() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        let raw = hwnd_of(window);
+        // SAFETY: compare the foreground HWND without dereferencing either handle.
+        raw != 0
+            && unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as usize
+                == raw
+    }
+    #[cfg(not(windows))]
+    false
+}
+
 /// Whether `window` is both non-hidden and (for the watched main window) not completely occluded.
 /// Secondary/popout windows are unaffected by main-window occlusion.
 pub(crate) fn window_effectively_visible(window: &Window) -> bool {

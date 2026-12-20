@@ -1929,6 +1929,7 @@ impl Root {
         .child(
             div()
                 .size(px(48.))
+                .flex_none()
                 .rounded_full()
                 .overflow_hidden()
                 .children(avatar.map(|image| img(image).size(px(48.)).rounded_full())),
@@ -1938,8 +1939,10 @@ impl Root {
                 .flex()
                 .flex_col()
                 .gap(px(2.))
+                .min_w_0()
                 .child(
                     div()
+                        .truncate()
                         .text_size(px(16.))
                         .line_height(px(20.))
                         .font_weight(FontWeight(500.))
@@ -2250,10 +2253,15 @@ impl Root {
                 && search::page_matches(entry.page, entry.label, &query)
         };
         let visible: Vec<_> = sections()
-            .filter(|(label, entries)| {
-                !(super::plugin_hooks::declutter::hides_billing_settings()
-                    && *label == Some("Billing"))
-                    && entries.iter().any(|entry| kept(&entry))
+            .filter_map(|(label, entries)| {
+                if super::plugin_hooks::declutter::hides_billing_settings()
+                    && *label == Some("Billing")
+                {
+                    return None;
+                }
+                // Reuse the first match so expensive panel searches only run once per entry.
+                let first = entries.iter().position(|entry| kept(&entry))?;
+                Some((*label, &entries[first..]))
             })
             .collect();
         let no_results = visible.is_empty();
@@ -2284,8 +2292,8 @@ impl Root {
                     div().flex().flex_col().gap(px(4.)).children(
                         entries
                             .iter()
-                            // Clips is listed for Nitro only (`sw`, module 734066).
-                            .filter(|entry| kept(entry))
+                            .enumerate()
+                            .filter_map(|(i, entry)| (i == 0 || kept(&entry)).then_some(entry))
                             .map(|entry| self.settings_nav_item(entry, window, cx)),
                     ),
                 )
@@ -3097,7 +3105,7 @@ impl Root {
                 body.insert(0, self.icon_set_picker(cx));
                 body.insert(1, self.desktop_tabs_switch(cx));
                 if !crate::storage::is_capture_run() {
-                    body.push(self.performance_gpu_section(cx));
+                    body.insert(2, self.performance_gpu_section(cx));
                 }
             }
             let drag_spring = content_spring.clone();

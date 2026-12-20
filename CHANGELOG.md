@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.6.7 - 2026-12-20
+
+### Highlights
+- **Per-user Auto-Level Volume**: new **Auto-Level Volume** toggle in user context menus that normalizes incoming voice audio, persists the per-user preference across restarts and applies it to active calls. Gain follows the previous 10 ms block and holds during silence so background noise between words does not raise the level.
+- **Voice channel occupancy pill**: limited voice channels now show a compact tabular `used/limit` pill (zero-padded single digits) in the channel list, hidden while the row action icons are hovered.
+- **Performance HUD and memory tools**: the HUD now shows FPS, frame time in ms, the active GPU, animated tiles and image-cache memory, with a cached label to keep DXGI queries and formatting out of the paint loop. Added a **Clear Image Cache** action that frees images not currently drawn, and a fix for focus transitions so nameplate/animation pacing stays correct while focused. Release profile now builds with `opt-level = 3` and `codegen-units = 8`.
+- **GPU and graphics robustness (GPUI patch)**: adapter selection now prefers the high-performance GPU even when the display is wired to the integrated adapter, with a stable hardware/software ranking; device-lost recovery, render-target/resource setup and shader resource handling were hardened.
+- **Notifications**: app toasts now stack (the previous toast stays visible above the new one), last at least 3.5 seconds, deduplicate repeated messages and clean themselves up.
+- **Quick switcher**: added direct destinations for **Decorations**, **Voice & Video**, **Performance** and **Soundboard** settings, a thin fading scrollbar, an Esc key hint and proper width constraints in the search row.
+- **Soundboard**: imports now accept `.gcsound` bundles directly with a summary toast (added/failed counts) and run off the UI thread; continuous slider changes have a bounded save deadline; orphan cleanup moves unreferenced generated audio into a recovery folder instead of deleting it and adds a **Clean orphan files** action. Online sound searches are cancelled when superseded, and playback/telemetry no longer block the UI on the PCM cache.
+- **Studio and decorations**: search only clones the visible catalog page, hovering no longer re-fetches friends' frames, failed previews show an explicit reason with a Retry action, and sync status shows a working state. Profile-effect layer delays are bounded against malformed network values, and failed layers no longer keep static cards repainting.
+- **Settings and search**: settings search reuses its first match per entry, the Performance/GPU section appears at the top of Appearance, and long labels truncate correctly in the header. Tester and soundboard rows wrap cleanly, and noise suppression toggles report the selected mode via toast.
+
 ## 0.6.6 - 2026-12-19
 
 ### Highlights

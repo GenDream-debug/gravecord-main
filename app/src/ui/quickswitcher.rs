@@ -46,6 +46,26 @@ pub(crate) enum QueryMode {
     GameProfile,
 }
 
+/// Gravecord settings pages reachable from the quick switcher.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SettingTarget {
+    Decorations,
+    VoiceVideo,
+    Performance,
+    Soundboard,
+}
+
+impl SettingTarget {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Decorations => "Decorations",
+            Self::VoiceVideo => dc_intl::tr("Voice & Video"),
+            Self::Performance => dc_intl::tr("Performance"),
+            Self::Soundboard => dc_intl::tr("Soundboard"),
+        }
+    }
+}
+
 /// Built-in destinations of module `997625` (`queryInAppNavigations`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NavTarget {
@@ -53,6 +73,7 @@ pub(crate) enum NavTarget {
     Nitro,
     Quests,
     Settings,
+    Setting(SettingTarget),
 }
 
 impl NavTarget {
@@ -62,6 +83,7 @@ impl NavTarget {
             Self::Nitro => dc_intl::t!("Ipxkog").to_owned(),
             Self::Quests => dc_intl::t!("JALI2K").to_owned(),
             Self::Settings => dc_intl::t!("3D5yo/").to_owned(),
+            Self::Setting(target) => format!("{}: {}", dc_intl::tr("Settings"), target.label()),
         }
     }
 
@@ -70,7 +92,7 @@ impl NavTarget {
             Self::Shop => "shop",
             Self::Nitro => "nitro_wheel",
             Self::Quests => "home_quests",
-            Self::Settings => "settings",
+            Self::Settings | Self::Setting(_) => "settings",
         }
     }
 }
@@ -1255,9 +1277,23 @@ fn build_switcher_rows(ctx: &SwitcherContext<'_>, raw_query: &str) -> Vec<Switch
             NavTarget::Nitro,
             NavTarget::Quests,
             NavTarget::Settings,
+            NavTarget::Setting(SettingTarget::Decorations),
+            NavTarget::Setting(SettingTarget::VoiceVideo),
+            NavTarget::Setting(SettingTarget::Performance),
+            NavTarget::Setting(SettingTarget::Soundboard),
         ] {
+            if matches!(target, NavTarget::Setting(SettingTarget::Decorations))
+                && !crate::plugin_on!("LocalCosmetics")
+            {
+                continue;
+            }
             let label = target.label();
-            let tier = score_string(query, &label);
+            let tier = match target {
+                NavTarget::Setting(setting) => score_string(query, &label)
+                    .max(score_string(query, &format!("Settings: {}", setting.label())))
+                    .max(score_string(query, setting.label())),
+                _ => score_string(query, &label),
+            };
             if tier > 0.0 {
                 nav_matches.push(SwitcherRow::Result {
                     destination: Destination::InAppNavigation(target),
@@ -1896,6 +1932,18 @@ impl Root {
                     NavTarget::Nitro => self.open_nitro(cx),
                     NavTarget::Quests => self.open_quests(cx),
                     NavTarget::Settings => self.open_settings(cx),
+                    NavTarget::Setting(SettingTarget::Decorations) => {
+                        self.open_settings_section("Decorations (Local)", cx)
+                    }
+                    NavTarget::Setting(SettingTarget::Performance) => {
+                        self.open_settings_page("appearance", cx)
+                    }
+                    NavTarget::Setting(SettingTarget::Soundboard)
+                        if crate::plugin_on!("ExternalSoundboard") =>
+                    {
+                        self.open_plugin_settings("ExternalSoundboard", cx)
+                    }
+                    NavTarget::Setting(_) => self.open_settings_page("voice-video", cx),
                 }
                 self.request_images();
             }
@@ -2531,7 +2579,9 @@ impl Root {
                         .children(row_elements),
                 )
                 // `scroller_a1DYes` (`475825.Ei`, `auto_tqapBM`).
-                .child(super::scrollbar::auto_vertical(switcher.scroll.clone()))
+                .child(super::scrollbar::thin_vertical_fade(
+                    switcher.scroll.clone(),
+                ))
                 .into_any_element()
         };
 
@@ -2582,7 +2632,8 @@ impl Root {
                             .flex()
                             .items_center()
                             .text_size(px(22.))
-                            .child(div().flex_1().child(switcher.search.clone())),
+                            .child(div().flex_1().min_w(px(0.)).child(switcher.search.clone()))
+                            .child(symbol(dc_intl::tr("Esc"))),
                     )
                     .child(results_area)
                     .child(
@@ -2644,7 +2695,8 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::{
-        Destination, NavTarget, QueryMode, SwitcherContext, SwitcherRow, build_switcher_rows,
+        Destination, NavTarget, QueryMode, SettingTarget, SwitcherContext, SwitcherRow,
+        build_switcher_rows,
         matched_user_name, parse_query_mode, rotated_svg, score_string, step_selection,
         user_display_nickname,
     };
@@ -2931,6 +2983,18 @@ mod tests {
             known_games: &[],
             now: chrono::Utc::now(),
         };
+
+        for (name, target) in [
+            ("Performance", SettingTarget::Performance),
+            ("Soundboard", SettingTarget::Soundboard),
+            ("Voice & Video", SettingTarget::VoiceVideo),
+        ] {
+            let entries = build_switcher_rows(&ctx, &format!("Settings: {name}"));
+            assert!(
+                entries.iter().any(|r| r.destination()
+                    == Some(Destination::InAppNavigation(NavTarget::Setting(target))))
+            );
+        }
 
         // Current-guild `#general-chat` (101) beats other-guild `#general-chat` (201) via +0.5 boost,
         // and both beat vocal `general-voice` (105) due to general-mode vocal penalty!

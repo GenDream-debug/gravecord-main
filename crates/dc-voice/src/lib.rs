@@ -397,6 +397,11 @@ impl Controls {
     pub fn set_video_gpu_adapter_luid(&self, luid: Option<u64>) {
         self.shared.hub.set_gpu_adapter_luid(luid);
     }
+    /// Gently balance one remote voice on this device only.
+    pub fn set_auto_level(&self, user: u64, enabled: bool) {
+        self.shared.playout.set_auto_level(user, enabled);
+    }
+
     /// Sets how one person sounds to us: a volume factor (1.0 is 100%, up to [`MAX_USER_GAIN`]) and a local mute.
     /// Applies from the next 10 ms block, and holds for the rest of the call.
     pub fn set_user_mix(&self, user: u64, volume: f32, muted: bool) {

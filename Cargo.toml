@@ -160,7 +160,8 @@ opt-level = 3
 opt-level = 3
 
 [profile.release]
-opt-level = "s"
+opt-level = 3
+codegen-units = 8
 lto = "thin"
 strip = "symbols"
 # Required by std::panic::catch_unwind boundaries across app and crates.

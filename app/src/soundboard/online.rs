@@ -1628,6 +1628,7 @@ pub fn fetch_online_sounds(
     query: &str,
     category: &str,
     page: u32,
+    mut cancel: tokio::sync::oneshot::Receiver<()>,
     mut publish: impl FnMut(Vec<OnlineSoundItem>),
 ) -> Result<OnlineSearchResult, String> {
     let p = page.max(1);
@@ -1660,7 +1661,15 @@ pub fn fetch_online_sounds(
         let mut any_succeeded = false;
         let mut last_error: Option<String> = None;
 
-        while let Some(outcome) = pending.next().await {
+        loop {
+            let outcome = tokio::select! {
+                biased;
+                _ = &mut cancel => return Err("Search cancelled".into()),
+                next = pending.next() => match next {
+                    Some(outcome) => outcome,
+                    None => break,
+                }
+            };
             match outcome {
                 Ok(mut output) => {
                     rank_search(&mut output.items, &trimmed_query);
@@ -1751,7 +1760,8 @@ mod tests {
             } else {
                 ("", category)
             };
-            let result = fetch_online_sounds(query, cat, 1, |_| {}).unwrap();
+            let (_cancel, rx) = tokio::sync::oneshot::channel();
+            let result = fetch_online_sounds(query, cat, 1, rx, |_| {}).unwrap();
             if query == "dune" {
                 println!(
                     "dune titles: {:?}",

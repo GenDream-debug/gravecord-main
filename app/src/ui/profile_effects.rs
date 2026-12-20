@@ -514,6 +514,19 @@ fn decode_budgeted(bytes: &[u8], wanted: u32, budget: usize) -> Option<Clip> {
     (!clip.frames.is_empty()).then_some(clip)
 }
 
+fn layer_delay(ms: f64) -> Option<Duration> {
+    ms.is_finite()
+        .then(|| Duration::from_secs_f64(ms.clamp(1., 86_400_000.) / 1000.))
+}
+
+#[test]
+fn layer_delay_bounds_malformed_network_times() {
+    assert_eq!(layer_delay(f64::INFINITY), None);
+    assert_eq!(layer_delay(f64::NAN), None);
+    assert_eq!(layer_delay(f64::MAX), Some(Duration::from_secs(86_400)));
+    assert_eq!(layer_delay(0.), Some(Duration::from_millis(1)));
+}
+
 /// Milliseconds until this layer next appears, disappears or restarts, from `time_ms` on the effect clock.
 fn layer_toggle(layer: &EffectLayer, time_ms: f64) -> Option<f64> {
     if time_ms < layer.start_ms {
@@ -824,10 +837,13 @@ impl Cache {
                 let used = decode_width(info, clip_key.1, available.max(64 * 1024));
                 let height =
                     (f64::from(used) * f64::from(info.height) / f64::from(info.width)) as usize;
-                info.frames as usize * used as usize * height * 4
+                (info.frames as usize)
+                    .saturating_mul(used as usize)
+                    .saturating_mul(height.max(1))
+                    .saturating_mul(4)
             })
             .unwrap_or(0);
-        if available >= 64 * 1024 && self.decoded_bytes() + estimate <= DECODED_BUDGET {
+        if available >= 64 * 1024 && estimate <= available {
             self.decoding.insert(clip_key.clone(), estimate);
             Some((clip_key, bytes, available))
         } else {
@@ -1050,18 +1066,19 @@ impl Root {
             return None;
         }
         let visible = super::memory_release::window_effectively_visible(window);
-        let pace = super::perf::min_frame_interval(window.is_window_active(), visible);
+        let active = super::memory_release::animation_focused(window);
+        let pace = super::perf::min_frame_interval(active, visible);
         let always = (super::plugin_hooks::always_animate_enabled()
             || crate::plugin_on!("LocalCosmetics"))
-            && !super::voice_video::is_fake_unfocused()
-            && pace.is_some();
+            && !super::voice_video::is_fake_unfocused();
         let studio = key.starts_with("studio-hover:");
-        let focused = studio
-            || super::motion::effective_focus(
-                window.is_window_active() || self.profile_effects.borrow().harness.is_some(),
-                visible,
-                always,
-            );
+        let focused = pace.is_some()
+            && (studio
+                || super::motion::effective_focus(
+                    active || self.profile_effects.borrow().harness.is_some(),
+                    visible,
+                    always,
+                ));
         let reduced = crate::ui::motion::reduced() || self.profile_effects.borrow().force_reduced;
         let now = Instant::now();
         let mut retired = Vec::new();
@@ -1328,9 +1345,14 @@ impl Root {
                 });
                 if let Some(bytes) = known {
                     if allow_stream
-                        && let Some(info) = sniff(&bytes)
+                        && let Some(info) = cache
+                            .stream_images
+                            .get(url)
+                            .map(|entry| entry.0)
+                            .or_else(|| sniff(&bytes))
                         && (single_pass || should_stream_layer(info, *width, CLIP_BUDGET))
-                        && super::gif_tiles::animated(&bytes)
+                        && (cache.stream_images.contains_key(url)
+                            || super::gif_tiles::animated(&bytes))
                         && let Some(fmt) = stream_format(&bytes)
                     {
                         let image = if let Some(entry) = cache.stream_images.get_mut(url) {
@@ -1385,9 +1407,9 @@ impl Root {
                             stream_run_index(&effect.layers[*index], clock_ms)
                         };
                         let tile_key = format!("pe-stream:{key}:{sku}:{index}:{run_index}");
-                        if studio && self.gif_tiles.borrow().decode_failed(&tile_key) {
-                            cache.failed.insert(url.clone());
-                            notify_once = true;
+                        if self.gif_tiles.borrow().decode_failed(&tile_key) {
+                            notify_once |= cache.failed.insert(url.clone());
+                            all_ready = false;
                             continue;
                         }
                         let has_frame = self
@@ -1465,7 +1487,7 @@ impl Root {
                 };
                 match wanted_mode {
                     Mode::Hidden => {}
-                    Mode::Still { .. } => painted = Some(still(&clips[&0])),
+                    Mode::Still { .. } => painted = clips.get(&0).map(|clip| still(clip)),
                     Mode::Live => {
                         let start = *instance.live_since.get_or_insert(play_now);
                         let time_ms = instance.frozen_ms.unwrap_or_else(|| {
@@ -1490,6 +1512,11 @@ impl Root {
                                     notify_once |= dm.completed.insert(index);
                                     continue;
                                 }
+                            }
+                            // Failed layers never change until an explicit retry. Their loop
+                            // boundaries must not keep an otherwise static card repainting.
+                            if cache.failed.contains(layer.source(instance.pick)) {
+                                continue;
                             }
                             let toggle_ms = if surface.infinite_loop && !single_pass {
                                 infinite_layer_toggle(&effect, layer, time_ms)
@@ -1602,8 +1629,7 @@ impl Root {
                             }
                         }
                         if instance.frozen_ms.is_none() {
-                            let layer_wake =
-                                wake.map(|ms| Duration::from_secs_f64(ms.max(1.) / 1000.));
+                            let layer_wake = wake.and_then(layer_delay);
                             instance.wake = match (instance.wake, layer_wake) {
                                 (Some(a), Some(b)) => Some(a.min(b)),
                                 (a, b) => a.or(b),
@@ -1631,16 +1657,21 @@ impl Root {
                     painted = None;
                 }
             }
-            if notify_once {
+            if notify_once && pace.is_some() {
                 cx.notify();
             }
             let wake = instance.wake;
             cache.instances.insert(key.to_owned(), instance);
-            let pace = super::perf::min_frame_interval(window.is_window_active(), visible);
             if let Some(wake) = wake
                 && let Some(min_step) = pace
             {
-                let deadline = now + wake.max(min_step);
+                let desired = now + wake.max(min_step);
+                let deadline = super::gif_tiles::coalesce_deadline(
+                    Some(desired),
+                    self.gif_tiles.borrow().next_deadline(),
+                    now,
+                )
+                .unwrap_or(desired);
                 if super::gif_tiles::should_reschedule_deadline(cache.deadline, deadline, now) {
                     cache.generation += 1;
                     cache.deadline = Some(deadline);
@@ -1692,7 +1723,7 @@ impl Root {
                     }
                 }
             }
-            if need_notify {
+            if need_notify && pace.is_some() {
                 cx.notify();
             }
         }
@@ -1842,6 +1873,7 @@ impl Root {
             cache.last_shown = Some(Instant::now());
             cache.art_failures.remove(url);
             cache.failed.remove(url);
+            cache.stream_images.remove(url);
             cache
                 .encoded
                 .insert(url.to_owned(), (Arc::new(bytes), pass));
@@ -1893,7 +1925,7 @@ impl Root {
                 cx.background_executor()
                     .timer(Duration::from_millis(delay_ms))
                     .await;
-                let _ = this.update(cx, |this, cx| {
+                let _ = this.update(cx, |this, _cx| {
                     let should_send = {
                         let cache = this.profile_effects.borrow();
                         cache.requested.contains(&retry_url)
@@ -1905,7 +1937,6 @@ impl Root {
                             key: art_key(&retry_url),
                             url: retry_url,
                         });
-                        cx.notify();
                     }
                 });
             })
@@ -1917,7 +1948,7 @@ impl Root {
 
     /// Called at the start of every render: releases what instances that were not drawn since the last render held
     /// (the profile closed), and remembers the window scale the layers are decoded for.
-    pub(super) fn profile_effects_sweep(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn profile_effects_sweep(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
         let mut cache = self.profile_effects.borrow_mut();
         cache.scale = window.scale_factor();
         if !cache.instances.is_empty() || !cache.clips.is_empty() || !cache.stream_images.is_empty()
@@ -2008,8 +2039,12 @@ impl Root {
         let images = cache.unused_textures(images);
         cache.pass += 1;
         drop(cache);
-        for image in images {
-            cx.drop_image(image, Some(window));
+        if !images.is_empty() {
+            window.on_next_frame(move |window, cx| {
+                for image in images {
+                    cx.drop_image(image, Some(window));
+                }
+            });
         }
     }
 

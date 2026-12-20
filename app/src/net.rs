@@ -922,6 +922,8 @@ pub(crate) fn image_permits_free() -> usize {
 }
 /// Bounded release-safe record of recent Studio preview image errors (`local-preview:` and
 /// `profile-effect-art:`) so the Studio UI can display the real cause (HTTP status, timeout, etc.).
+// Limit the full Studio pipeline, including cache reads, fitting and stale revalidation.
+static STUDIO_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(5);
 const STUDIO_ERROR_CAP: usize = 64;
 const STUDIO_PREVIEW_MAX_SIDE: u32 = 512;
 
@@ -941,7 +943,7 @@ fn short_image_error(error: &str, status: u16) -> String {
         "truncated body".to_owned()
     } else {
         let mut s = error.trim().to_owned();
-        s.truncate(64);
+        s.truncate(s.floor_char_boundary(64));
         if s.is_empty() {
             "network error".to_owned()
         } else {
@@ -1322,7 +1324,7 @@ pub(crate) fn disk_cacheable_raw_image_kind(key: &str, url: &str) -> bool {
         || key.starts_with("avatar-decoration:")
         || key.starts_with("avatar-decoration-anim:")
         || key.starts_with("nameplate:")
-        || key.starts_with(crate::ui::profile_effects::ART_PREFIX)
+        || is_studio_diagnostic_key(key)
         || key.starts_with("gif:")
         || key.starts_with("gif-category:")
         || key.starts_with("gif-col:")
@@ -3217,7 +3219,7 @@ pub(crate) fn nonce() -> String {
         .map_or(0, |elapsed| elapsed.as_millis() as u64);
     let base = now.saturating_sub(pin::SNOWFLAKE_EPOCH_MS) << 22;
     let next = LAST_NONCE
-        .fetch_update(
+        .try_update(
             std::sync::atomic::Ordering::Relaxed,
             std::sync::atomic::Ordering::Relaxed,
             |prev| {
@@ -5804,6 +5806,11 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                         let _ = updates.send(Update::Image { key, bytes });
                         return;
                     }
+                    let _studio_slot = if is_studio_diagnostic_key(&key) {
+                        STUDIO_SLOTS.acquire().await.ok()
+                    } else {
+                        None
+                    };
                     // A Shop or CDN picture kept on disk is drawn at once; a stale one is fetched again behind it.
                     let shop_box = shop_art_box(&key);
                     let cache_raw =
@@ -5930,45 +5937,44 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                         } else {
                             Some(IMAGE_FETCHES_BG.acquire().await)
                         };
-                        let dedup_key = url.clone();
-                        let existing_rx = {
-                            IMAGE_INFLIGHT
-                                .lock()
-                                .ok()
-                                .and_then(|map| map.get(&dedup_key).map(|tx| tx.subscribe()))
-                        };
-                        let waited = if let Some(mut rx) = existing_rx {
-                            rx.recv()
-                                .await
-                                .ok()
-                                .map(|res| res.map(|bytes| (*bytes).clone()))
-                        } else {
-                            None
-                        };
-                        if let Some(res) = waited {
-                            res
-                        } else {
-                            let (tx, _guard) = {
-                                let (tx, _) = tokio::sync::broadcast::channel(8);
-                                let inserted = if let Ok(mut map) = IMAGE_INFLIGHT.lock() {
-                                    map.insert(dedup_key.clone(), tx.clone());
-                                    true
+                        // Register or subscribe atomically. A cancelled leader releases its
+                        // entry, allowing exactly one waiting request to take over.
+                        loop {
+                            let (tx, _) = tokio::sync::broadcast::channel(1);
+                            let mut follower = None;
+                            let guard = if let Ok(mut map) = IMAGE_INFLIGHT.lock() {
+                                if let Some(active) = map.get(&url) {
+                                    follower = Some(active.subscribe());
+                                    None
                                 } else {
-                                    false
-                                };
-                                (tx, inserted.then(|| InFlightUrlGuard { key: dedup_key }))
+                                    map.insert(url.clone(), tx.clone());
+                                    Some(InFlightUrlGuard { key: url.clone() })
+                                }
+                            } else {
+                                None
                             };
+                            if let Some(mut rx) = follower {
+                                match rx.recv().await {
+                                    Ok(result) => break result.map(Arc::unwrap_or_clone),
+                                    Err(_) => continue,
+                                }
+                            }
                             let _slot = IMAGE_FETCHES.acquire().await;
                             #[cfg(feature = "capture")]
                             let checked = download_image(&client, &key, &url, asked).await;
                             #[cfg(not(feature = "capture"))]
                             let checked = download_image(&client, &key, &url).await;
-                            let shared = checked
-                                .as_ref()
-                                .map(|b| Arc::new(b.clone()))
-                                .map_err(Clone::clone);
-                            let _ = tx.send(shared);
-                            checked
+                            // Stop new subscriptions before checking for listeners. Most
+                            // downloads have just one consumer and need no extra byte copy.
+                            drop(guard);
+                            if tx.receiver_count() != 0 {
+                                let shared = checked
+                                    .as_ref()
+                                    .map(|b| Arc::new(b.clone()))
+                                    .map_err(Clone::clone);
+                                let _ = tx.send(shared);
+                            }
+                            break checked;
                         }
                     };
                     if fetched.is_ok() {
@@ -7824,6 +7830,20 @@ mod reaction_request_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn profile_effects_studio_thumbnails_are_cacheable_and_errors_are_utf8_safe() {
+        let url = "https://cdn.discordapp.com/effects/preview.png";
+        assert!(super::disk_cacheable_raw_image_kind(
+            "local-preview:effect",
+            url
+        ));
+        assert!(!super::is_studio_diagnostic_key("avatar:123"));
+        assert_eq!(
+            super::short_image_error(&format!("{}é", "a".repeat(63)), 0),
+            "a".repeat(63)
+        );
+    }
+
     /// A voice message goes out in the official shape: the upload request of `getUploadPayload` (module 122924) and
     /// the message of `em` (module 841817) with the attachment entry of `OW` (module 292348).
     #[test]

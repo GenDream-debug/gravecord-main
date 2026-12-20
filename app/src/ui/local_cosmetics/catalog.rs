@@ -49,6 +49,8 @@ pub(in crate::ui) fn effect_preview_urls(
 #[derive(Default)]
 pub(in crate::ui) struct Catalog {
     pub cards: Vec<Card>,
+    counts: HashMap<i64, usize>,
+    search: Option<(Kind, String, Vec<usize>)>,
     by_sku: HashMap<(i64, Id), usize>,
     pictures: HashMap<(i64, String), usize>,
     pub frames: HashMap<Id, Frame>,
@@ -87,7 +89,42 @@ fn kind(v: &Value) -> Option<Kind> {
     }
 }
 impl Catalog {
+    pub fn count(&self, kind: Kind) -> usize {
+        self.counts
+            .get(&kind.item_kind())
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub fn matching(&mut self, kind: Kind, query: &str) -> impl Iterator<Item = &Card> {
+        if self
+            .search
+            .as_ref()
+            .is_none_or(|(k, q, _)| *k != kind || q != query)
+        {
+            let hits = self
+                .cards
+                .iter()
+                .enumerate()
+                .filter_map(|(i, card)| {
+                    (card.kind == kind
+                        && (query.is_empty()
+                            || card.label.to_lowercase().contains(query)
+                            || card.sku.to_string().contains(query)))
+                    .then_some(i)
+                })
+                .collect();
+            self.search = Some((kind, query.to_owned(), hits));
+        }
+        let cards = &self.cards;
+        self.search
+            .iter()
+            .flat_map(|(_, _, hits)| hits)
+            .filter_map(|&i| cards.get(i))
+    }
+
     pub fn add(&mut self, card: Card) {
+        self.search = None;
         let key = (card.kind.item_kind(), card.sku);
         let picture = card
             .asset
@@ -122,6 +159,7 @@ impl Catalog {
             return;
         }
         self.by_sku.insert(key, self.cards.len());
+        *self.counts.entry(key.0).or_default() += 1;
         self.cards.push(card);
     }
     pub fn get(&self, kind: Kind, id: Id) -> Option<&Card> {
@@ -266,10 +304,10 @@ impl Catalog {
             "skus",
         ] {
             if let Some(child) = v.get(key) {
-                if child.is_object()
+                if let Some(variants) = child.as_object()
                     && matches!(key, "variants" | "purchases" | "collectibles_purchases")
                 {
-                    for variant in child.as_object().unwrap().values() {
+                    for variant in variants.values() {
                         self.walk(variant, v, depth + 1);
                     }
                 } else {
@@ -284,6 +322,18 @@ impl Catalog {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn catalog_search_invalidates_on_ingestion() {
+        let mut catalog = Catalog::default();
+        assert_eq!(catalog.matching(Kind::Decoration, "845").count(), 0);
+        let item = json!({"sku_id":"845","type":0,"asset":"oak"});
+        catalog.ingest(&item);
+        catalog.ingest(&item);
+        assert_eq!(catalog.count(Kind::Decoration), 1);
+        assert_eq!(catalog.matching(Kind::Decoration, "845").count(), 1);
+        assert_eq!(catalog.matching(Kind::Effect, "845").count(), 0);
+    }
+
     #[test]
     fn storefront_variants_bundles_and_purchases() {
         let data = json!({"collections":[{"products":[{"id":"100","type":1,"skus":[

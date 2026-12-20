@@ -158,6 +158,26 @@ pub fn import_audio_file(
         return Err("Selected path is not a valid file.".to_owned());
     }
 
+    if src_path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("gcsound"))
+    {
+        let limit = super::contract::MAX_SHARE_DOWNLOAD_BYTES + 65_536 + 64;
+        let mut bytes = Vec::new();
+        std::fs::File::open(src_path)
+            .and_then(|file| file.take(limit as u64 + 1).read_to_end(&mut bytes))
+            .map_err(|e| format!("Could not read sound bundle: {e}"))?;
+        if bytes.len() > limit {
+            return Err("Sound bundle is too large.".into());
+        }
+        let (payload, audio, ext) = super::share::import_gcsound_bundle(&bytes)?;
+        let mut entry = super::share::payload_to_entry(&payload, None);
+        if let Some(category) = category {
+            entry.category = category.to_owned();
+        }
+        return import_audio_bytes(lib, dir, &audio, ext, entry);
+    }
+
     let mut head = [0u8; 64];
     let head_len = {
         let mut file =
@@ -426,9 +446,52 @@ pub fn save_online_sound_to_library(
     Ok((entry, true))
 }
 
-/// Deletes unreferenced audio files directly inside `dir` whose extensions are in
-/// [`SUPPORTED_AUDIO_EXTENSIONS`]. Never touches subdirectories, non-audio files, or parent paths.
+/// Move old unreferenced app-generated audio to a unique recovery directory.
+/// Never touch recent imports, arbitrary user files or existing recovery folders.
+pub fn archive_orphans(lib: &PrivateSoundLibrary, dir: &Path) -> usize {
+    let recovery = dir.join(format!("recovered-{}", uuid::Uuid::new_v4()));
+    let mut created = false;
+    visit_orphans(lib, dir, |path| {
+        if !path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| uuid::Uuid::parse_str(s).is_ok())
+        {
+            return false;
+        }
+        let Some(age) = path
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|time| time.elapsed().ok())
+        else {
+            return false;
+        };
+        if age.as_secs() < 86_400 {
+            return false;
+        }
+        let Some(name) = path.file_name() else {
+            return false;
+        };
+        if !created {
+            if std::fs::create_dir(&recovery).is_err() {
+                return false;
+            }
+            created = true;
+        }
+        std::fs::rename(path, recovery.join(name)).is_ok()
+    })
+}
+
 pub fn prune_orphan_files(lib: &PrivateSoundLibrary, dir: &Path) -> usize {
+    visit_orphans(lib, dir, |path| std::fs::remove_file(path).is_ok())
+}
+
+fn visit_orphans(
+    lib: &PrivateSoundLibrary,
+    dir: &Path,
+    mut visit: impl FnMut(&Path) -> bool,
+) -> usize {
     let Ok(read_dir) = std::fs::read_dir(dir) else {
         return 0;
     };
@@ -463,7 +526,7 @@ pub fn prune_orphan_files(lib: &PrivateSoundLibrary, dir: &Path) -> usize {
         if !is_supported_ext(ext) {
             continue;
         }
-        if std::fs::remove_file(entry.path()).is_ok() {
+        if visit(&entry.path()) {
             removed += 1;
         }
     }
@@ -612,6 +675,39 @@ mod tests {
         assert!(resolve_sound_path(&dir, &copy).unwrap().exists());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bundle_file_import_preserves_metadata_and_allocates_fresh_id() {
+        let dir = temp_dir("bundle");
+        let original = PrivateSoundEntry {
+            id: "original".to_owned(),
+            name: "Chime".to_owned(),
+            ..Default::default()
+        };
+        let path = dir.join("sound.GCSOUND");
+        let bytes = crate::soundboard::share::export_gcsound_bundle(&original, FAKE_OGG).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        let mut library = PrivateSoundLibrary::default();
+        let added = import_audio_file(&mut library, &dir, &path, None).unwrap();
+        assert_ne!(added.id, original.id);
+        assert_eq!(added.name, original.name);
+        assert_eq!(
+            std::fs::read(dir.join(added.file_rel_path)).unwrap(),
+            FAKE_OGG
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn archive_orphans_preserves_new_imports_and_user_files() {
+        let dir = temp_dir("archive");
+        let recent = dir.join(format!("{}.ogg", uuid::Uuid::new_v4()));
+        std::fs::write(&recent, b"OggS").unwrap();
+        std::fs::write(dir.join("manual.wav"), b"RIFF").unwrap();
+        assert_eq!(archive_orphans(&PrivateSoundLibrary::default(), &dir), 0);
+        assert!(recent.exists() && dir.join("manual.wav").exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

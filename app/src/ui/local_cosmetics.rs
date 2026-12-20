@@ -120,6 +120,7 @@ fn apply_avatar_attachment(item: &mut ShareItem, message: &Message, single: bool
 #[derive(Default)]
 pub(super) struct PublishState {
     generation: u64,
+    debounce: Option<gpui::Task<()>>,
     queue: std::collections::BTreeMap<(Id, Id), bool>,
     active: Option<(String, Id, Id, u64)>,
     last: HashMap<Id, u64>,
@@ -127,6 +128,10 @@ pub(super) struct PublishState {
     pub errors: std::collections::BTreeMap<(Id, Id), String>,
 }
 impl PublishState {
+    pub(super) fn busy(&self) -> bool {
+        self.debounce.is_some() || self.active.is_some() || !self.queue.is_empty()
+    }
+
     fn changed(&mut self) -> u64 {
         self.queue.retain(|_, force| *force);
         self.generation = self.generation.wrapping_add(1);
@@ -146,7 +151,11 @@ impl PublishState {
 #[test]
 fn local_cosmetics_debounce_gate_and_success_dedup() {
     let mut state = PublishState::default();
+    assert!(!state.busy());
+    state.queue.insert((1, 2), false);
+    assert!(state.busy());
     let first = state.changed();
+    assert!(!state.busy());
     let latest = state.changed();
     assert!(!state.due(first, true, true));
     assert!(!state.due(latest, false, true));
@@ -235,6 +244,7 @@ pub(super) struct State {
     outfit_failed: HashSet<String>,
     pub media_by_source: HashMap<String, String>,
     pub media_sources: HashMap<(Id, &'static str), String>,
+    hydration_tasks: HashMap<(Id, &'static str), gpui::Task<()>>,
     pub media_status: HashMap<(Id, &'static str), MediaHydration>,
     pub sync_in_flight: HashSet<Id>,
     pub sync_cooldowns_ms: HashMap<Id, u64>,
@@ -247,6 +257,7 @@ pub(super) struct State {
     pub banner_popover_open: bool,
     pub banner_url_status: Option<(String, bool)>,
     pub banner_url_checking: bool,
+    banner_generation: u64,
     pub reset_menu_open: bool,
     pub channel_picker_open: bool,
     pub advanced_share_open: bool,
@@ -611,7 +622,26 @@ impl Root {
         self.local.hover_preview = next;
         if matches!(old, Some((Kind::Effect, _))) || matches!(next, Some((Kind::Effect, _))) {
             self.local.preview_epoch = self.local.preview_epoch.wrapping_add(1);
-            self.hydrate_equipment();
+            // Hover changes only the preview pin. Do not fetch every friend's frames again.
+            let mut effects = self.profile_effects.borrow_mut();
+            let hovered = next.and_then(|(kind, id)| (kind == Kind::Effect).then_some(id));
+            if let Some(id) = hovered
+                && effects.store.get(id).is_none_or(|fx| fx.layers.is_empty())
+                && let Some(fx) = self
+                    .local
+                    .catalog
+                    .effects
+                    .get(&id)
+                    .filter(|fx| !fx.layers.is_empty())
+            {
+                effects.store.insert_for(id, fx.clone());
+            }
+            effects.pin_locals(
+                self.active_cosmetics_pairs()
+                    .filter_map(|(_, c)| c.profile_effect_sku)
+                    .chain(hovered),
+            );
+            drop(effects);
             if let Some((Kind::Effect, id)) = next
                 && self
                     .profile_effects
@@ -626,7 +656,7 @@ impl Root {
                 );
             }
         }
-        super::regions::invalidate_all(cx);
+        // The Settings pane observes Root. Hover changes do not affect chat or member regions.
         cx.notify();
     }
 
@@ -836,6 +866,10 @@ impl Root {
             cx.notify();
             return;
         }
+        let expected_owner = self.local.owner;
+        self.local.banner_generation = self.local.banner_generation.wrapping_add(1);
+        let generation = self.local.banner_generation;
+        self.local.banner_url_checking = false;
         let picked = super::native_dialog::open_paths(
             gpui::PathPromptOptions {
                 files: true,
@@ -869,22 +903,28 @@ impl Root {
                     })?;
                     let url = assets::file_url(&path_for_read)
                         .ok_or_else(|| "Invalid file path.".to_owned())?;
-                    Ok((url, bytes, info))
+                    Ok((
+                        url,
+                        if info.animated {
+                            bytes
+                        } else {
+                            downscale_static_if_needed(bytes, "banner")
+                        },
+                        info,
+                    ))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 let Some(owner) = this.local.owner else {
                     return;
                 };
+                if expected_owner != Some(owner) || generation != this.local.banner_generation {
+                    return;
+                }
                 match info_res {
-                    Ok((url, bytes, info)) => {
+                    Ok((url, final_bytes, info)) => {
                         let badge = info.shareable_badge_text(true);
                         let key = local_media_key(owner, "banner", &url);
-                        let final_bytes = if info.animated {
-                            bytes
-                        } else {
-                            downscale_static_if_needed(bytes, "banner")
-                        };
                         let bytes_len = final_bytes.len();
                         this.images
                             .insert(key.clone(), image_from_hydrated_bytes(&key, final_bytes));
@@ -935,34 +975,35 @@ impl Root {
             cx.notify();
             return;
         }
+        let expected_owner = self.local.owner;
+        self.local.banner_generation = self.local.banner_generation.wrapping_add(1);
+        let generation = self.local.banner_generation;
         self.local.banner_url_checking = true;
         self.local.banner_url_status = Some(("Checking image link…".to_owned(), true));
         cx.notify();
         let url_for_fetch = normalized.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { assets::read_detailed(&url_for_fetch) });
+        let task = cx.background_executor().spawn(async move {
+            let bytes = assets::read_detailed(&url_for_fetch)?;
+            let info = assets::inspect(&bytes).ok_or(assets::AssetError::UnsupportedFormat)?;
+            let bytes = if info.animated {
+                bytes
+            } else {
+                downscale_static_if_needed(bytes, "banner")
+            };
+            Ok::<_, assets::AssetError>((bytes, info))
+        });
         cx.spawn(async move |this, cx| {
             let res = task.await;
             let _ = this.update(cx, |this, cx| {
+                if expected_owner != this.local.owner || generation != this.local.banner_generation
+                {
+                    return;
+                }
                 this.local.banner_url_checking = false;
                 match res {
-                    Ok(bytes) => {
-                        let Some(info) = assets::inspect(&bytes) else {
-                            this.local.banner_url_status = Some((
-                                "Link did not return a valid GIF, WebP, PNG, or JPEG.".to_owned(),
-                                false,
-                            ));
-                            cx.notify();
-                            return;
-                        };
+                    Ok((final_bytes, info)) => {
                         let badge = info.shareable_badge_text(false);
                         let key = local_media_key(target, "banner", &normalized);
-                        let final_bytes = if info.animated {
-                            bytes
-                        } else {
-                            downscale_static_if_needed(bytes, "banner")
-                        };
                         let bytes_len = final_bytes.len();
                         this.images
                             .insert(key.clone(), image_from_hydrated_bytes(&key, final_bytes));
@@ -1007,6 +1048,8 @@ impl Root {
             self.push_local_undo(c.clone());
         }
         c.banner = None;
+        self.local.banner_generation = self.local.banner_generation.wrapping_add(1);
+        self.local.banner_url_checking = false;
         self.local.banner_url_status = None;
         self.save_local_target(target, c, cx);
     }
@@ -1044,28 +1087,27 @@ impl Root {
         cx.notify();
     }
 
-    fn active_cosmetics_pairs(&self) -> Vec<(Id, UserCosmetics)> {
-        let Some(owner) = self.local.owner else {
-            return Vec::new();
-        };
-        let mut out = vec![(owner, self.local.data.clone())];
-        if self.local.sharing_on || sharing_enabled() {
-            for (&uid, entry) in &self.local.shared.entries {
-                if uid != owner && !entry.muted {
-                    out.push((uid, entry.cosmetics.clone()));
-                }
-            }
-        }
-        out
+    fn active_cosmetics_pairs(&self) -> impl Iterator<Item = (Id, &UserCosmetics)> {
+        let owner = self.local.owner;
+        let shared = owner.is_some() && (self.local.sharing_on || sharing_enabled());
+        owner.into_iter().map(|uid| (uid, &self.local.data)).chain(
+            self.local
+                .shared
+                .entries
+                .iter()
+                .filter_map(move |(&uid, entry)| {
+                    (shared && Some(uid) != owner && !entry.muted)
+                        .then_some((uid, &entry.cosmetics))
+                }),
+        )
     }
 
     fn hydrate_equipment(&mut self) {
-        let pairs = self.active_cosmetics_pairs();
         let mut pinned_effects = Vec::new();
         let mut missing_products = Vec::new();
         let mut frame_layers_to_request = Vec::new();
 
-        for (_, c) in &pairs {
+        for (_, c) in self.active_cosmetics_pairs() {
             if let Some(id) = c.profile_effect_sku {
                 pinned_effects.push(id);
                 if let Some(fx) = self
@@ -1122,7 +1164,10 @@ impl Root {
     pub(super) fn hydrate_all_local(&mut self, cx: &mut Context<Self>) {
         self.local.sharing_on = sharing_enabled();
         self.hydrate_equipment();
-        let pairs = self.active_cosmetics_pairs();
+        let pairs: Vec<_> = self
+            .active_cosmetics_pairs()
+            .map(|(uid, c)| (uid, c.clone()))
+            .collect();
         self.local.plates.clear();
 
         let mut active_slots = HashSet::new();
@@ -1177,6 +1222,9 @@ impl Root {
             }
         }
 
+        self.local
+            .hydration_tasks
+            .retain(|k, _| active_slots.contains(k));
         self.local.media.retain(|k, _| active_slots.contains(k));
         self.local
             .media_sources
@@ -1191,32 +1239,16 @@ impl Root {
             self.local
                 .media_by_source
                 .insert(source.clone(), key.clone());
+            let same = self.local.media.get(&(uid, slot)) == Some(&key);
+            if same && self.local.hydration_tasks.contains_key(&(uid, slot)) {
+                continue;
+            }
+            self.local.hydration_tasks.remove(&(uid, slot));
             self.local.media.insert((uid, slot), key.clone());
             self.local.media_sources.insert((uid, slot), source.clone());
             if let Some(img) = self.images.get(&key) {
                 let anim = assets::animated(img.bytes());
                 let bytes_len = img.bytes().len();
-                self.local.media_status.insert(
-                    (uid, slot),
-                    MediaHydration::Ready {
-                        animated: anim,
-                        bytes_len,
-                    },
-                );
-                continue;
-            }
-            // Instant disk cache check (canonical_cache_key keeps refreshed Discord CDN URLs hitting cache
-            // while guaranteeing any new attachment ID fetches fresh bytes).
-            if let Some(cached) = assets::disk_cache_read(&source) {
-                let anim = assets::animated(&cached);
-                let final_bytes = if anim {
-                    cached
-                } else {
-                    downscale_static_if_needed(cached, slot)
-                };
-                let bytes_len = final_bytes.len();
-                self.images
-                    .insert(key.clone(), image_from_hydrated_bytes(&key, final_bytes));
                 self.local.media_status.insert(
                     (uid, slot),
                     MediaHydration::Ready {
@@ -1244,24 +1276,31 @@ impl Root {
             .insert((uid, slot), MediaHydration::Loading);
         let owner = self.local.owner;
         let source_for_task = source.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { assets::read_detailed(&source_for_task) });
-        cx.spawn(async move |this, cx| {
+        let task = cx.background_executor().spawn(async move {
+            let bytes = if let Some(bytes) = assets::disk_cache_read(&source_for_task) {
+                bytes
+            } else {
+                let bytes = assets::read_detailed(&source_for_task)?;
+                assets::disk_cache_write(&source_for_task, uid, slot, &bytes);
+                bytes
+            };
+            let anim = assets::animated(&bytes);
+            let final_bytes = if anim {
+                bytes
+            } else {
+                downscale_static_if_needed(bytes, slot)
+            };
+            Ok::<_, assets::AssetError>((anim, final_bytes))
+        });
+        let hydration = cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 if this.local.owner != owner || this.local.media.get(&(uid, slot)) != Some(&key) {
                     return;
                 }
+                this.local.hydration_tasks.remove(&(uid,slot));
                 match result {
-                    Ok(bytes) => {
-                        assets::disk_cache_write(&source, uid, slot, &bytes);
-                        let anim = assets::animated(&bytes);
-                        let final_bytes = if anim {
-                            bytes
-                        } else {
-                            downscale_static_if_needed(bytes, slot)
-                        };
+                    Ok((anim, final_bytes)) => {
                         let bytes_len = final_bytes.len();
                         this.images
                             .insert(key.clone(), image_from_hydrated_bytes(&key, final_bytes));
@@ -1312,6 +1351,7 @@ impl Root {
                                 let _ = this.update(cx, |this, cx| {
                                     if this.local.owner == owner
                                         && this.local.media.get(&(uid, slot)) == Some(&retry_key)
+                                        && matches!(this.local.media_status.get(&(uid, slot)), Some(MediaHydration::Failed { attempts, .. }) if *attempts == next_attempt)
                                         && !this.images.has_bytes(&retry_key)
                                     {
                                         this.spawn_media_hydration(
@@ -1332,8 +1372,8 @@ impl Root {
                 super::regions::invalidate_all(cx);
                 cx.notify();
             });
-        })
-        .detach();
+        });
+        self.local.hydration_tasks.insert((uid, slot), hydration);
     }
 
     pub(super) fn retry_local_media(
@@ -2012,11 +2052,16 @@ impl Root {
             return;
         }
         let generation = self.local.publishing.changed();
-        cx.spawn(async move |this, cx| {
+        self.local.publishing.debounce = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(1700))
                 .await;
             let _ = this.update(cx, |this, cx| {
+                if this.local.owner == Some(owner) && generation == this.local.publishing.generation
+                {
+                    this.local.publishing.debounce = None;
+                    cx.notify();
+                }
                 if this.local.owner != Some(owner)
                     || !this.local.publishing.due(
                         generation,
@@ -2036,9 +2081,9 @@ impl Root {
                     }
                 }
                 this.drive_publish(cx);
+                cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 
     pub(super) fn publish_to_sync_channel(
@@ -2186,6 +2231,12 @@ impl Root {
                 self.local.sync.record_my_post(gid, cid, id, now_unix_ms());
                 self.local.sync.save(owner);
                 self.local.publishing.last.insert(cid, hash);
+                if self.local.publishing.queue.is_empty()
+                    && self.local.publishing.debounce.is_none()
+                    && self.local.publishing.errors.is_empty()
+                {
+                    self.put_app_toast("Look synced".into(), true, cx);
+                }
                 self.local.publishing.errors.remove(&(gid, cid));
                 self.local.publishing.status = "Synced ✓".into();
             } else {
@@ -2266,6 +2317,7 @@ impl Root {
         };
         self.push_local_undo(self.local.data.clone());
         self.save_local(cosmetics, cx);
+        self.put_app_toast("Outfit equipped".into(), true, cx);
     }
 
     pub(super) fn apply_and_share_preset(&mut self, preset_id: &str, cx: &mut Context<Self>) {

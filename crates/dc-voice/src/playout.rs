@@ -61,6 +61,10 @@ enum PlayoutControl {
         volume: f32,
         muted: bool,
     },
+    SetAutoLevel {
+        user: u64,
+        enabled: bool,
+    },
     SetUserClips {
         user: u64,
         allow: bool,
@@ -153,6 +157,7 @@ impl PlayoutIngress {
 /// Non-RT roster shadow kept in sync with `voice_mixer` so `session` can map SSRC -> user synchronously.
 #[derive(Default)]
 struct RosterShadow {
+    auto_level: std::collections::HashSet<u64>,
     ssrc_to_user: HashMap<u32, u64>,
     user_to_ssrc: HashMap<u64, u32>,
     session_gen: u64,
@@ -267,6 +272,9 @@ impl PlayoutCore {
                 muted,
             } => {
                 self.voice_mixer.set_user_mix(user, volume, muted);
+            }
+            PlayoutControl::SetAutoLevel { user, enabled } => {
+                self.voice_mixer.set_auto_level(user, enabled);
             }
             PlayoutControl::SetUserClips { user, allow } => {
                 self.voice_mixer.set_user_clips(user, allow);
@@ -710,6 +718,12 @@ impl CallPlayout {
             ssrc,
             decoder,
         });
+        if roster.auto_level.contains(&user) {
+            ing.push_control(PlayoutControl::SetAutoLevel {
+                user,
+                enabled: true,
+            });
+        }
         if let Some((volume, muted)) = saved_mix {
             ing.push_control(PlayoutControl::SetUserMix {
                 user,
@@ -790,6 +804,7 @@ impl CallPlayout {
                     | PlayoutControl::RemoveVoice { .. }
                     | PlayoutControl::ClearVoices
                     | PlayoutControl::ResetVoices
+                    | PlayoutControl::SetAutoLevel { .. }
                     | PlayoutControl::SetUserClips { .. }
             )
         });
@@ -818,6 +833,21 @@ impl CallPlayout {
         }
         self.reset_voices_locked(&mut roster);
         true
+    }
+
+    pub(crate) fn set_auto_level(&self, user: u64, enabled: bool) {
+        let mut roster = self.roster.lock().unwrap_or_else(|e| e.into_inner());
+        if enabled {
+            roster.auto_level.insert(user);
+        } else {
+            roster.auto_level.remove(&user);
+        }
+        if roster.user_to_ssrc.contains_key(&user) {
+            self.ingress
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push_control(PlayoutControl::SetAutoLevel { user, enabled });
+        }
     }
 
     pub(crate) fn set_user_mix(&self, user: u64, volume: f32, muted: bool) {

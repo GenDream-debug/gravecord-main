@@ -72,6 +72,7 @@ static BUDGET: AtomicU8 = AtomicU8::new(TextureBudget::Balanced as u8);
 static PERF_HUD: AtomicBool = AtomicBool::new(false);
 
 static PAINT_FPS: AtomicU32 = AtomicU32::new(0);
+static FRAME_US: AtomicU64 = AtomicU64::new(0);
 static PAINT_COUNT: AtomicU32 = AtomicU32::new(0);
 static GIF_TILES_ACTIVE: AtomicU32 = AtomicU32::new(0);
 static GIF_TILES_BYTES: AtomicU64 = AtomicU64::new(0);
@@ -92,7 +93,14 @@ fn apply_atomics(s: PerfSettings) {
     FPS_CAP.store(s.fps_cap as u8, Ordering::Relaxed);
     UNFOCUSED.store(s.unfocused as u8, Ordering::Relaxed);
     BUDGET.store(s.budget as u8, Ordering::Relaxed);
-    PERF_HUD.store(s.perf_hud, Ordering::Relaxed);
+    if PERF_HUD.swap(s.perf_hud, Ordering::Relaxed) != s.perf_hud {
+        PAINT_COUNT.store(0, Ordering::Relaxed);
+        PAINT_FPS.store(0, Ordering::Relaxed);
+        FRAME_US.store(0, Ordering::Relaxed);
+        if let Ok(mut start) = PAINT_WINDOW.lock() {
+            *start = None;
+        }
+    }
 }
 
 pub(super) fn current() -> PerfSettings {
@@ -172,7 +180,7 @@ pub(super) fn record_paint_frame() {
     if !hud_enabled() {
         return;
     }
-    let count = PAINT_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+
     let now = Instant::now();
     if let Ok(mut guard) = PAINT_WINDOW.try_lock() {
         match *guard {
@@ -180,10 +188,17 @@ pub(super) fn record_paint_frame() {
                 *guard = Some(now);
             }
             Some(start) => {
+                let count = PAINT_COUNT
+                    .fetch_add(1, Ordering::Relaxed)
+                    .saturating_add(1);
                 let elapsed = now.saturating_duration_since(start);
                 if elapsed >= Duration::from_secs(1) {
                     let fps = ((count as f64) / elapsed.as_secs_f64()).round() as u32;
                     PAINT_FPS.store(fps, Ordering::Relaxed);
+                    FRAME_US.store(
+                        (elapsed.as_micros() / u128::from(count)) as u64,
+                        Ordering::Relaxed,
+                    );
                     PAINT_COUNT.store(0, Ordering::Relaxed);
                     *guard = Some(now);
                 }
@@ -266,13 +281,40 @@ mod tests {
 }
 
 impl super::Root {
-    pub(super) fn perf_hud_layer(&self) -> Option<gpui::AnyElement> {
+    pub(super) fn perf_hud_layer(&self, window: &gpui::Window) -> Option<gpui::AnyElement> {
         use gpui::{InteractiveElement, IntoElement, ParentElement, Styled, div, px, rgba};
         if !hud_enabled() || crate::storage::is_capture_run() {
             return None;
         }
         record_paint_frame();
         let snap = hud_snapshot();
+        // Keep DXGI device queries and string formatting out of the paint loop.
+        thread_local! {
+            static LABEL: std::cell::RefCell<Option<(u64, Instant, gpui::SharedString)>> = const { std::cell::RefCell::new(None) };
+        }
+        let label = LABEL.with_borrow_mut(|cached| {
+            let id = window.window_handle().window_id().as_u64();
+            if let Some((last, at, label)) = cached.as_ref()
+                && *last == id
+                && at.elapsed() < Duration::from_millis(500)
+            {
+                return label.clone();
+            }
+            let device = window
+                .gpu_specs()
+                .map(|gpu| gpu.device_name)
+                .unwrap_or_else(|| "GPU unavailable".into());
+            let label = gpui::SharedString::from(format!(
+                "{} FPS  ·  {:.1} ms  ·  {}  ·  {} anim  ·  {:.1} MB cache",
+                snap.fps,
+                FRAME_US.load(Ordering::Relaxed) as f64 / 1000.,
+                device,
+                snap.active_animations,
+                snap.texture_mb
+            ));
+            *cached = Some((id, Instant::now(), label.clone()));
+            label
+        });
         Some(
             div()
                 .id("perf-hud-pill")
@@ -281,17 +323,15 @@ impl super::Root {
                 .left(px(80.))
                 .px(px(10.))
                 .py(px(4.))
-                .rounded(px(6.))
+                .rounded(px(12.))
+                .whitespace_nowrap()
                 .bg(rgba(0x111214cc))
                 .border_1()
                 .border_color(rgba(0xffffff22))
                 .text_size(px(11.))
                 .font_weight(gpui::FontWeight(600.))
                 .text_color(rgba(0xdbe0e8ff))
-                .child(format!(
-                    "{} FPS · {} anim · {:.1} MB tex",
-                    snap.fps, snap.active_animations, snap.texture_mb
-                ))
+                .child(label)
                 .into_any_element(),
         )
     }
@@ -302,6 +342,16 @@ impl super::Root {
             StatefulInteractiveElement, Styled, div, px,
         };
         let s = current();
+        let hud_switch = super::settings::render::plain_switch(
+            "perf-hud-switch".into(),
+            s.perf_hud,
+            |_, on| {
+                let mut next = current();
+                next.perf_hud = on;
+                set(next);
+            },
+            cx,
+        );
         let pill = |id: &'static str,
                     label: &'static str,
                     active: bool,
@@ -332,6 +382,7 @@ impl super::Root {
                 } else {
                     super::color("--text-strong")
                 })
+                .whitespace_nowrap()
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     on_click(this, cx);
@@ -361,6 +412,7 @@ impl super::Root {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .flex_wrap()
                     .gap(px(12.))
                     .child(
                         div()
@@ -422,6 +474,7 @@ impl super::Root {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .flex_wrap()
                     .gap(px(12.))
                     .child(
                         div()
@@ -483,6 +536,7 @@ impl super::Root {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .flex_wrap()
                     .gap(px(12.))
                     .child(
                         div()
@@ -534,6 +588,7 @@ impl super::Root {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .flex_wrap()
                     .gap(px(12.))
                     .child(
                         div()
@@ -551,22 +606,20 @@ impl super::Root {
                                 div()
                                     .text_size(px(12.))
                                     .text_color(super::color("--text-subtle"))
-                                    .child("Show live paint FPS, active animated tiles, and texture cache MB."),
+                                    .child("See frame rate, frame time, graphics card, animated tiles and image memory."),
                             ),
                     )
                     .child(
-                        super::settings::render::plain_switch(
-                            "perf-hud-switch".into(),
-                            s.perf_hud,
-                            |_, on| {
-                                let mut next = current();
-                                next.perf_hud = on;
-                                set(next);
-                            },
-                            cx,
-                        ),
+                        hud_switch,
                     ),
             )
+            .child(div().flex().flex_wrap().items_center().justify_between().gap(px(12.))
+                .child(div().text_size(px(12.)).text_color(super::color("--text-subtle"))
+                    .child("Free memory used by images that are off screen. Visible images stay loaded."))
+                .child(pill("perf-clear-cache", "Clear Image Cache", false, Box::new(|this, cx| {
+                    let bytes = super::image_cache::clear_unused(cx);
+                    this.put_app_toast(format!("Image cache cleared. {:.2} MB freed.", bytes as f64 / 1048576.), true, cx);
+                }))))
             .into_any_element()
     }
 }

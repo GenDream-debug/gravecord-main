@@ -247,7 +247,17 @@ struct WriterState {
     dirty_gen: u64,
     flushed_gen: u64,
     deadline: Option<Instant>,
+    latest: Option<Instant>,
     force_flush: bool,
+}
+
+impl WriterState {
+    fn schedule(&mut self, now: Instant) {
+        // Continuous slider input must not postpone persistence indefinitely.
+        let bound = *self.latest.get_or_insert(now + Duration::from_secs(1));
+        self.deadline = Some((now + WRITE_DEBOUNCE).min(bound));
+        self.dirty_gen = self.dirty_gen.saturating_add(1);
+    }
 }
 
 struct WriterSync {
@@ -269,19 +279,19 @@ fn writer_sync() -> &'static WriterSync {
     })
 }
 
-fn write_snapshot(path: &Path, map: &Map<String, Value>) {
+fn write_snapshot(path: &Path, map: &Map<String, Value>) -> bool {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    if !cfg!(test)
-        && !SESSION_BACKUP_DONE.swap(true, Ordering::AcqRel)
-        && path.is_file()
-        && let Err(error) = crate::updater::portable::backup_storage_file(path)
-    {
-        tracing::warn!(path = %path.display(), %error, "failed to create storage.json.bak");
+    if !cfg!(test) && !SESSION_BACKUP_DONE.load(Ordering::Acquire) && path.is_file() {
+        if let Err(error) = crate::updater::portable::backup_storage_file(path) {
+            tracing::warn!(path = %path.display(), %error, "failed to create storage.json.bak");
+            return false;
+        }
+        SESSION_BACKUP_DONE.store(true, Ordering::Release);
     }
     let Ok(bytes) = serde_json::to_vec_pretty(map) else {
-        return;
+        return false;
     };
     // Write beside, flush to disk, and rename so a crash or power loss never leaves half a file.
     let temporary = path.with_extension("json.tmp");
@@ -294,12 +304,14 @@ fn write_snapshot(path: &Path, map: &Map<String, Value>) {
     if let Err(error) = written {
         let _ = std::fs::remove_file(&temporary);
         tracing::warn!(path = %path.display(), %error, "failed to write storage.json.tmp");
-        return;
+        return false;
     }
     if let Err(error) = retry_io(&IO_RETRY_DELAYS, || std::fs::rename(&temporary, path)) {
         let _ = std::fs::remove_file(&temporary);
         tracing::warn!(path = %path.display(), %error, "failed to replace storage.json");
+        return false;
     }
+    true
 }
 
 fn writer_loop() {
@@ -334,17 +346,22 @@ fn writer_loop() {
                     Err(_) => return,
                 };
             }
+            state.latest = None;
             state.force_flush = false;
             state.dirty_gen
         };
-        if let Some(path) = path()
-            && let Ok(map) = cell().lock().map(|guard| guard.clone())
-        {
-            write_snapshot(&path, &map);
-        }
+        let saved = path().is_some_and(|path| {
+            let Ok(snapshot) = cell().lock().map(|guard| guard.clone()) else {
+                return false;
+            };
+            write_snapshot(&path, &snapshot)
+        });
         if let Ok(mut state) = sync.state.lock() {
-            if target_gen > state.flushed_gen {
-                state.flushed_gen = target_gen;
+            if saved {
+                state.flushed_gen = state.flushed_gen.max(target_gen);
+            } else if state.dirty_gen == target_gen {
+                // A failed replace is still dirty. Avoid a tight loop on a read-only disk.
+                state.deadline = Some(Instant::now() + Duration::from_secs(5));
             }
             sync.cv.notify_all();
         }
@@ -391,9 +408,11 @@ fn schedule_write() {
     }
     let sync = writer_sync();
     if let Ok(mut state) = sync.state.lock() {
-        state.dirty_gen = state.dirty_gen.saturating_add(1);
-        state.deadline = Some(Instant::now() + WRITE_DEBOUNCE);
-        sync.cv.notify_all();
+        let wake = state.dirty_gen == state.flushed_gen || state.latest.is_none();
+        state.schedule(Instant::now());
+        if wake {
+            sync.cv.notify_all();
+        }
     }
 }
 
@@ -437,6 +456,17 @@ pub fn flush() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn continuous_slider_updates_have_a_bounded_write_deadline() {
+        let now = Instant::now();
+        let mut state = WriterState::default();
+        for ms in (0..1000).step_by(50) {
+            state.schedule(now + Duration::from_millis(ms));
+        }
+        assert_eq!(state.deadline, Some(now + Duration::from_secs(1)));
+        assert_eq!(state.dirty_gen, 20);
+    }
 
     #[test]
     fn a_harness_run_keeps_its_changes_in_memory_unless_it_asks() {
@@ -487,7 +517,7 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("gravecord-storage-test-{}", std::process::id()));
         let target = dir.join("storage.json");
-        write_snapshot(&target, &map);
+        assert!(write_snapshot(&target, &map));
         let read: Value = serde_json::from_slice(&std::fs::read(&target).unwrap()).unwrap();
         assert_eq!(read["theme"], "dark");
         assert!(!target.with_extension("json.tmp").exists());
@@ -547,7 +577,7 @@ mod tests {
             "audio.push_to_talk_shortcut".to_owned(),
             serde_json::json!([[0, 20, 1]]),
         );
-        write_snapshot(&target, &map);
+        assert!(write_snapshot(&target, &map));
         let loaded = load_snapshot(&target, &[]);
         assert!(!loaded.protect_existing);
         assert_eq!(
@@ -622,7 +652,7 @@ mod tests {
 
         let mut map = Map::new();
         map.insert("plugins".to_owned(), state.to_value());
-        write_snapshot(&target, &map);
+        assert!(write_snapshot(&target, &map));
 
         let loaded = load_snapshot(&target, &[]);
         assert!(!loaded.protect_existing);

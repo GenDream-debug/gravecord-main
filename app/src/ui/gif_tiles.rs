@@ -2103,20 +2103,16 @@ impl super::Root {
         // visible unfocused windows keep advancing and pause only when truly hidden.
         // The harness's `gifs still` holds every tile on its first frame, clearing loops as a hard stop.
         let visible = super::memory_release::window_effectively_visible(window);
-        let win_focused =
-            !super::voice_video::client_unfocused(cx) && !super::voice_video::is_fake_unfocused();
-        let pace = super::perf::min_frame_interval(win_focused, visible);
-        let always = (super::plugin_hooks::always_animate_enabled()
-            || crate::plugin_on!("LocalCosmetics"))
-            && pace.is_some();
         let fake_unfocused = super::voice_video::is_fake_unfocused();
+        let win_focused = !fake_unfocused
+            && (super::memory_release::animation_focused(window)
+                || !super::voice_video::client_unfocused(cx));
+        let pace = super::perf::min_frame_interval(win_focused, visible);
+        let always =
+            super::plugin_hooks::always_animate_enabled() || crate::plugin_on!("LocalCosmetics");
         let still = held_still();
         let focused = pace.is_some()
-            && super::motion::effective_focus(
-                !super::voice_video::client_unfocused(cx),
-                visible,
-                always && !fake_unfocused,
-            )
+            && super::motion::effective_focus(win_focused, visible, always && !fake_unfocused)
             && !still;
         let keep_frame = always && !visible && !still && !fake_unfocused;
         let reused = super::regions::reused();
@@ -2181,7 +2177,7 @@ impl super::Root {
         } else {
             None
         };
-        {
+        if super::perf::hud_enabled() {
             let cache = self.gif_tiles.borrow();
             super::perf::set_gif_tiles_stats(
                 cache.playing_count() as u32,

@@ -526,6 +526,7 @@ mod voice_badge;
 mod voice_blocked;
 mod voice_invite;
 mod voice_invite_suggestions;
+mod voice_limit;
 mod voice_marks;
 mod voice_panel;
 pub(crate) use plugin_hooks::{
@@ -2278,6 +2279,7 @@ pub struct Root {
     speaking_message: Option<Id>,
     toast: Option<saved::Toast>,
     app_toast: Option<saved::AppToast>,
+    recent_toasts: Vec<saved::AppToast>,
     /// The open submenu of the message menu: the row it hangs off.
     submenu: Option<menu::Submenu>,
     custom_reminder: Option<reminder_modal::CustomReminder>,
@@ -3089,6 +3091,7 @@ impl Root {
             speaking_message: None,
             toast: None,
             app_toast: None,
+            recent_toasts: Vec::new(),
             submenu: None,
             custom_reminder: None,
             lightbox: None,
@@ -11217,6 +11220,22 @@ impl Root {
                         // Not in the pinned client: TypingIndicator (`plugin_hooks/typing_indicator.rs`).
                         .children(self.typing_indicator(channel.id, self.guild, cx))
                         .children(self.channel_badges_for_channel(channel, cx))
+                        .children(
+                            (voice
+                                && channel.user_limit > 0
+                                && !has_channel_info
+                                && !has_primary_badge)
+                                .then(|| {
+                                    let count = self
+                                        .guild
+                                        .and_then(|g| self.stores.voice_states.get(&g))
+                                        .map_or(0, |states| {
+                                            states.iter().filter(|s| s.channel_id == target).count()
+                                        });
+                                    voice_limit::pill(count, channel.user_limit)
+                                        .group_hover(pill_group.clone(), |style| style.opacity(0.))
+                                }),
+                        )
                         // `channelInfo_Wx6SnQ` with the primary badge (module 616740 `isNewChannel` or mention count): right edge of the
                         // row's content, hidden while the row is hovered for the action icons (stage-ann/ann-view).
                         .children(primary_badge.map(|badge| {
@@ -20079,7 +20098,7 @@ impl Render for Root {
             motion::cached_system_preference(),
         ));
         let window_visible = memory_release::window_effectively_visible(window);
-        motion::set_window_active(window.is_window_active());
+        motion::set_window_active(memory_release::animation_focused(window));
         motion::set_window_visible(window_visible);
         self.sync_gravecord_memory_timer(window_visible, cx);
         dc_http::set_focused(window.is_window_active());
@@ -22717,7 +22736,7 @@ impl Render for Root {
             .children(self.activity_dialog_layer(cx))
             .children(self.update_dialog_layer(cx))
             .children(self.update_banner_layer(cx))
-            .children(self.perf_hud_layer())
+            .children(self.perf_hud_layer(window))
             .children(self.oauth_layer(window, cx))
             .children(self.frame_activity_stage_layer(cx))
             .children(self.activity_pip_layer(window, cx))
@@ -23011,12 +23030,16 @@ fn bar_button(id: &'static str, name: &'static str, selected: bool) -> gpui::Sta
         .id(id)
         .group(group.clone())
         .size(px(24.))
-        .rounded(px(6.))
+        .rounded(px(theme_radii().sm_or(6.)))
         .cursor_pointer()
         .flex()
         .items_center()
         .justify_center()
-        .hover(|style| style.bg(color("--background-mod-normal")))
+        .when(selected, |this| {
+            this.bg(color("--interactive-background-selected"))
+        })
+        .hover(|style| style.bg(color("--interactive-background-hover")))
+        .active(|style| style.bg(color("--interactive-background-active")))
         .child(
             svg()
                 .path(format!("icons/{name}.svg"))

@@ -26,7 +26,7 @@ pub(crate) struct Toast {
     pub until: Instant,
 }
 
-/// The app-wide toast (`toast_W6gbBa`): top centre, three seconds.
+/// The app-wide toast (`toast_W6gbBa`): top centre, at least 3.5 seconds.
 pub(crate) struct AppToast {
     pub message: String,
     /// The icon (asset path, colour token) a toast names (`P0({icon, iconColor})`), instead of the forward arrow.
@@ -106,7 +106,7 @@ pub(crate) fn reminder_choices(
 }
 
 fn clamped_toast_duration_ms(raw_ms: u64) -> u64 {
-    raw_ms.clamp(3000, 20_000)
+    raw_ms.clamp(3500, 20_000)
 }
 
 fn should_clear_toast(current_until: Instant, expected_until: Instant, now: Instant) -> bool {
@@ -230,10 +230,22 @@ impl Root {
         success: bool,
         cx: &mut Context<Self>,
     ) {
-        // `minToastDurationMs` (Accessibility, Notification Duration) lengthens the toast; never below the 3s default.
+        // `minToastDurationMs` (Accessibility, Notification Duration) lengthens the toast; never below the 3.5s default.
         let duration =
             std::time::Duration::from_millis(clamped_toast_duration_ms(self.toast_duration_ms()));
         let until = Instant::now() + duration;
+        let now = Instant::now();
+        self.recent_toasts
+            .retain(|t| t.until > now && t.message != message);
+        if let Some(previous) = self.app_toast.take()
+            && previous.until > now
+            && previous.message != message
+        {
+            if self.recent_toasts.len() >= 2 {
+                self.recent_toasts.remove(0);
+            }
+            self.recent_toasts.push(previous);
+        }
         self.app_toast = Some(AppToast {
             message,
             icon: None,
@@ -245,12 +257,18 @@ impl Root {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(duration).await;
             let _ = this.update(cx, |this, cx| {
+                let count = this.recent_toasts.len();
+                let now = Instant::now();
+                this.recent_toasts
+                    .retain(|t| !should_clear_toast(t.until, until, now));
                 if this
                     .app_toast
                     .as_ref()
                     .is_some_and(|toast| should_clear_toast(toast.until, until, Instant::now()))
                 {
                     this.app_toast = None;
+                    cx.notify();
+                } else if count != this.recent_toasts.len() {
                     cx.notify();
                 }
             });
@@ -264,34 +282,51 @@ impl Root {
     pub(super) fn app_toast_layer(&self) -> Vec<AnyElement> {
         let now = Instant::now();
         let active = self.app_toast.as_ref().filter(|toast| toast.until > now);
-        crate::ui::motion::toasts::frames(
+        let stacked = !self.recent_toasts.is_empty();
+        let latest = crate::ui::motion::toasts::stack_frames(
             active.map(|toast| (toast.message.as_str(), toast.success, toast.until)),
+            stacked,
         )
         .into_iter()
-        .map(|(message, success, opacity, offset)| {
-            let icon = active.and_then(|toast| toast.icon);
-            let critical = active.is_some_and(|toast| toast.critical);
-            let at_top = active.is_some_and(|toast| toast.at_top);
-            // A name with emoji in it ("Switched to ...") shows Discord's pictures (`.emoji`, 1.375em of 16px).
-            let message = match self.emoji_text(
-                &message,
-                (16., 400., 22.),
-                20.,
-                super::hsla("--text-strong"),
-            ) {
-                Some(line) => line.into_any_element(),
-                None => message.into_any_element(),
-            };
-            let variant = if critical {
-                ToastVariant::Critical
-            } else if success {
-                ToastVariant::Success
-            } else {
-                ToastVariant::Default
-            };
-            toast_view(message, variant, at_top, icon, opacity, offset)
-        })
-        .collect()
+        .map(|frame| (active, frame));
+        let older = self
+            .recent_toasts
+            .iter()
+            .rev()
+            .filter(|t| t.until > now)
+            .enumerate()
+            .map(|(i, t)| {
+                (
+                    Some(t),
+                    (t.message.clone(), t.success, 1., 54. * (i + 1) as f32),
+                )
+            });
+        latest
+            .chain(older)
+            .map(|(active, (message, success, opacity, offset))| {
+                let icon = active.and_then(|toast| toast.icon);
+                let critical = active.is_some_and(|toast| toast.critical);
+                let at_top = stacked || active.is_some_and(|toast| toast.at_top);
+                // A name with emoji in it ("Switched to ...") shows Discord's pictures (`.emoji`, 1.375em of 16px).
+                let message = match self.emoji_text(
+                    &message,
+                    (16., 400., 22.),
+                    20.,
+                    super::hsla("--text-strong"),
+                ) {
+                    Some(line) => line.into_any_element(),
+                    None => message.into_any_element(),
+                };
+                let variant = if critical {
+                    ToastVariant::Critical
+                } else if success {
+                    ToastVariant::Success
+                } else {
+                    ToastVariant::Default
+                };
+                toast_view(message, variant, at_top, icon, opacity, offset)
+            })
+            .collect()
     }
 }
 
@@ -764,7 +799,7 @@ mod tests {
         use super::{clamped_toast_duration_ms, should_clear_toast};
         use std::time::{Duration, Instant};
 
-        assert_eq!(clamped_toast_duration_ms(0), 3000);
+        assert_eq!(clamped_toast_duration_ms(0), 3500);
         assert_eq!(clamped_toast_duration_ms(5000), 5000);
         assert_eq!(clamped_toast_duration_ms(99_000), 20_000);
 

@@ -9607,10 +9607,10 @@ index 622c1cb..5e58981 100644
 +    }
  }
 diff --git a/crates/gpui_windows/src/directx_devices.rs b/crates/gpui_windows/src/directx_devices.rs
-index 8e65e6e..c087949 100644
+index 8e65e6e..673f094 100644
 --- a/crates/gpui_windows/src/directx_devices.rs
 +++ b/crates/gpui_windows/src/directx_devices.rs
-@@ -10,6 +10,7 @@ use windows::Win32::{
+@@ -10,16 +10,17 @@ use windows::Win32::{
          },
          Direct3D11::{
              D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_DEBUG,
@@ -9618,6 +9618,18 @@ index 8e65e6e..c087949 100644
              D3D11_FEATURE_D3D10_X_HARDWARE_OPTIONS, D3D11_FEATURE_DATA_D3D10_X_HARDWARE_OPTIONS,
              D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext,
          },
+         Dxgi::{
+-            CreateDXGIFactory2, DXGI_CREATE_FACTORY_DEBUG, DXGI_CREATE_FACTORY_FLAGS,
++            CreateDXGIFactory2, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_CREATE_FACTORY_DEBUG,
++            DXGI_CREATE_FACTORY_FLAGS, DXGI_ERROR_NOT_FOUND, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+             IDXGIAdapter1, IDXGIFactory6,
+         },
+     },
+ };
+-use windows::core::Interface;
+ 
+ pub(crate) fn try_to_recover_from_device_lost<T>(mut f: impl FnMut() -> Result<T>) -> Result<T> {
+     (0..5)
 @@ -35,6 +36,12 @@ pub(crate) fn try_to_recover_from_device_lost<T>(mut f: impl FnMut() -> Result<T
          .context("DirectXRenderer failed to recover from lost device after multiple attempts")
  }
@@ -9631,7 +9643,107 @@ index 8e65e6e..c087949 100644
  #[derive(Clone)]
  pub(crate) struct DirectXDevices {
      pub(crate) adapter: IDXGIAdapter1,
-@@ -147,11 +154,16 @@ fn get_device(
+@@ -112,13 +119,51 @@ fn get_adapter(
+     ID3D11DeviceContext,
+     D3D_FEATURE_LEVEL,
+ )> {
+-    for adapter_index in 0.. {
+-        let adapter: IDXGIAdapter1 = unsafe { dxgi_factory.EnumAdapters(adapter_index)?.cast()? };
+-        if let Ok(desc) = unsafe { adapter.GetDesc1() } {
+-            let gpu_name = String::from_utf16_lossy(&desc.Description)
+-                .trim_matches(char::from(0))
+-                .to_string();
+-            log::info!("Using GPU: {}", gpu_name);
++    // DXGI preference follows the high-performance GPU even when the primary
++    // display is wired to the integrated adapter. Older drivers can reject it.
++    let mut candidates = Vec::new();
++    for preferred in [true, false] {
++        for index in 0.. {
++            let result: windows::core::Result<IDXGIAdapter1> = unsafe {
++                if preferred {
++                    dxgi_factory
++                        .EnumAdapterByGpuPreference(index, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE)
++                } else {
++                    dxgi_factory.EnumAdapters1(index)
++                }
++            };
++            let adapter = match result {
++                Ok(adapter) => adapter,
++                Err(e) if e.code() == DXGI_ERROR_NOT_FOUND => break,
++                Err(e) if preferred => {
++                    log::warn!(
++                        "High-performance GPU enumeration failed: {e}. Ranking hardware by dedicated memory."
++                    );
++                    candidates.clear();
++                    break;
++                }
++                Err(e) => return Err(e.into()),
++            };
++            let Some(desc) = (unsafe { adapter.GetDesc1() })
++                .context("Reading adapter description")
++                .log_err()
++            else {
++                continue;
++            };
++            let software = desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0;
++            let rank = adapter_rank(software, preferred, desc.DedicatedVideoMemory);
++            candidates.push((rank, adapter, desc.Description));
++        }
++        if !candidates.is_empty() {
++            break;
++        }
++    }
++    candidates.sort_by_key(|(rank, _, _)| *rank);
++    for ((software, _), adapter, description) in candidates {
++        let gpu_name = String::from_utf16_lossy(&description);
++        let gpu_name = gpu_name.trim_end_matches(char::from(0));
++        if software {
++            log::warn!("No usable hardware GPU, trying software adapter {gpu_name}");
+         }
+         // Check to see whether the adapter supports Direct3D 11 and create
+         // the device if it does.
+@@ -130,13 +175,38 @@ fn get_adapter(
+             Some(&mut feature_level),
+             debug_layer_available,
+         )
++        .with_context(|| format!("Creating device on {gpu_name}"))
+         .log_err()
++            && let Some(context) = context
+         {
+-            return Ok((adapter, device, context.unwrap(), feature_level));
++            log::info!("Using GPU: {gpu_name}");
++            return Ok((adapter, device, context, feature_level));
+         }
++        log::warn!("Could not use {gpu_name}, trying next adapter");
+     }
++    anyhow::bail!("No compatible Direct3D adapter available")
++}
++
++// A stable sort preserves DXGI's preferred order among hardware devices.
++fn adapter_rank(
++    software: bool,
++    preferred: bool,
++    dedicated: usize,
++) -> (bool, std::cmp::Reverse<usize>) {
++    (
++        software,
++        std::cmp::Reverse(if preferred { 0 } else { dedicated }),
++    )
++}
+ 
+-    unreachable!()
++#[test]
++fn hardware_precedes_software_and_legacy_prefers_dedicated_memory() {
++    assert!(adapter_rank(false, true, 0) < adapter_rank(true, true, usize::MAX));
++    assert!(adapter_rank(false, false, 16 << 30) < adapter_rank(false, false, 128 << 20));
++    assert_eq!(
++        adapter_rank(false, true, 0),
++        adapter_rank(false, true, 16 << 30)
++    );
+ }
+ 
+ #[inline]
+@@ -147,11 +217,16 @@ fn get_device(
      debug_layer_available: bool,
  ) -> Result<ID3D11Device> {
      let mut device: Option<ID3D11Device> = None;
@@ -9649,8 +9761,17 @@ index 8e65e6e..c087949 100644
      unsafe {
          D3D11CreateDevice(
              adapter,
+@@ -170,7 +245,7 @@ fn get_device(
+             context,
+         )?;
+     }
+-    let device = device.unwrap();
++    let device = device.context("D3D11CreateDevice returned no device")?;
+     let mut data = D3D11_FEATURE_DATA_D3D10_X_HARDWARE_OPTIONS::default();
+     unsafe {
+         device
 diff --git a/crates/gpui_windows/src/directx_renderer.rs b/crates/gpui_windows/src/directx_renderer.rs
-index 4cce3e0..b8b90cd 100644
+index 4cce3e0..c5a6077 100644
 --- a/crates/gpui_windows/src/directx_renderer.rs
 +++ b/crates/gpui_windows/src/directx_renderer.rs
 @@ -1,4 +1,5 @@
@@ -10249,7 +10370,7 @@ index 4cce3e0..b8b90cd 100644
                      scene.quads.len(),
                      scene.underlines.len(),
                      scene.monochrome_sprites.len(),
-@@ -490,31 +889,66 @@ impl DirectXRenderer {
+@@ -490,31 +889,64 @@ impl DirectXRenderer {
          }
          self.width = width;
          self.height = height;
@@ -10264,17 +10385,16 @@ index 4cce3e0..b8b90cd 100644
 +        // `DXGI_ERROR_INVALID_CALL` during fullscreen video transitions and triggers a
 +        // multi-second device-lost recovery cascade).
          let devices = self.devices.as_ref().context("devices missing")?;
-         unsafe { devices.device_context.OMSetRenderTargets(None, None) };
+-        unsafe { devices.device_context.OMSetRenderTargets(None, None) };
          let resources = self.resources.as_mut().context("resources missing")?;
          resources.render_target.take();
          resources.render_target_view.take();
 +        resources.path_intermediate = None;
 +        resources.path_intermediate_msaa = None;
 +        resources.blur = None;
-+        unsafe {
-+            devices.device_context.ClearState();
-+            devices.device_context.Flush();
-+        }
++        // ClearState also unbinds render targets. Reserve Flush for the retry
++        // below when the driver really does defer releasing buffer references.
++        unsafe { devices.device_context.ClearState() };
  
          // Resizing the swap chain requires a call to the underlying DXGI adapter, which can return the device removed error.
          // The app might have moved to a monitor that's attached to a different graphics device.
@@ -10328,7 +10448,7 @@ index 4cce3e0..b8b90cd 100644
          resources.recreate_resources(devices, width, height)?;
  
          unsafe {
-@@ -596,6 +1030,224 @@ impl DirectXRenderer {
+@@ -596,6 +1028,224 @@ impl DirectXRenderer {
          )
      }
  
@@ -10553,7 +10673,7 @@ index 4cce3e0..b8b90cd 100644
      fn draw_quads(&mut self, start: usize, len: usize) -> Result<()> {
          if len == 0 {
              return Ok(());
-@@ -618,18 +1270,26 @@ impl DirectXRenderer {
+@@ -618,18 +1268,26 @@ impl DirectXRenderer {
          }
  
          let devices = self.devices.as_ref().context("devices missing")?;
@@ -10589,7 +10709,7 @@ index 4cce3e0..b8b90cd 100644
          }
  
          // Collect all vertices and sprites for a single draw call
-@@ -660,9 +1320,9 @@ impl DirectXRenderer {
+@@ -660,9 +1318,9 @@ impl DirectXRenderer {
          // Resolve MSAA to non-MSAA intermediate texture
          unsafe {
              devices.device_context.ResolveSubresource(
@@ -10601,7 +10721,7 @@ index 4cce3e0..b8b90cd 100644
                  0,
                  RENDER_TARGET_FORMAT,
              );
-@@ -704,6 +1364,10 @@ impl DirectXRenderer {
+@@ -704,6 +1362,10 @@ impl DirectXRenderer {
  
          let devices = self.devices.as_ref().context("devices missing")?;
          let resources = self.resources.as_ref().context("resources missing")?;
@@ -10612,7 +10732,7 @@ index 4cce3e0..b8b90cd 100644
          self.pipelines.path_sprite_pipeline.update_buffer(
              &devices.device,
              &devices.device_context,
-@@ -713,7 +1377,7 @@ impl DirectXRenderer {
+@@ -713,7 +1375,7 @@ impl DirectXRenderer {
          // Draw the sprites with the path texture
          self.pipelines.path_sprite_pipeline.draw_with_texture(
              &devices.device_context,
@@ -10621,7 +10741,7 @@ index 4cce3e0..b8b90cd 100644
              slice::from_ref(&self.globals.sampler),
              sprites.len() as u32,
          )
-@@ -813,13 +1477,453 @@ impl DirectXRenderer {
+@@ -813,13 +1475,453 @@ impl DirectXRenderer {
          )
      }
  
@@ -11075,7 +11195,7 @@ index 4cce3e0..b8b90cd 100644
      pub(crate) fn gpu_specs(&self) -> Result<GpuSpecs> {
          let devices = self.devices.as_ref().context("devices missing")?;
          let desc = unsafe { devices.adapter.GetDesc1() }?;
-@@ -857,8 +1961,14 @@ impl DirectXRenderer {
+@@ -857,8 +1959,14 @@ impl DirectXRenderer {
              let render_params: IDWriteRenderingParams1 =
                  factory.CreateRenderingParams().unwrap().cast().unwrap();
              FontInfo {
@@ -11092,7 +11212,7 @@ index 4cce3e0..b8b90cd 100644
                  subpixel_enhanced_contrast: render_params.GetEnhancedContrast(),
                  is_bgr: render_params.GetPixelGeometry() == DWRITE_PIXEL_GEOMETRY_BGR,
              }
-@@ -866,7 +1976,10 @@ impl DirectXRenderer {
+@@ -866,7 +1974,10 @@ impl DirectXRenderer {
      }
  
      pub(crate) fn mark_drawable(&mut self) {
@@ -11104,7 +11224,7 @@ index 4cce3e0..b8b90cd 100644
      }
  }
  
-@@ -889,29 +2002,53 @@ impl DirectXResources {
+@@ -889,29 +2000,53 @@ impl DirectXResources {
              )?
          };
  
@@ -11171,7 +11291,7 @@ index 4cce3e0..b8b90cd 100644
      #[inline]
      fn recreate_resources(
          &mut self,
-@@ -919,21 +2056,13 @@ impl DirectXResources {
+@@ -919,21 +2054,13 @@ impl DirectXResources {
          width: u32,
          height: u32,
      ) -> Result<()> {
@@ -11198,7 +11318,7 @@ index 4cce3e0..b8b90cd 100644
          self.viewport = viewport;
          Ok(())
      }
-@@ -948,6 +2077,13 @@ impl DirectXRenderPipelines {
+@@ -948,6 +2075,13 @@ impl DirectXRenderPipelines {
              4,
              create_blend_state(device)?,
          )?;
@@ -11212,7 +11332,7 @@ index 4cce3e0..b8b90cd 100644
          let quad_pipeline = PipelineState::new(
              device,
              "quad_pipeline",
-@@ -998,8 +2134,18 @@ impl DirectXRenderPipelines {
+@@ -998,8 +2132,18 @@ impl DirectXRenderPipelines {
              create_blend_state(device)?,
          )?;
  
@@ -11231,7 +11351,7 @@ index 4cce3e0..b8b90cd 100644
              quad_pipeline,
              path_rasterization_pipeline,
              path_sprite_pipeline,
-@@ -1032,6 +2178,14 @@ impl DirectComposition {
+@@ -1032,6 +2176,14 @@ impl DirectComposition {
          }
          Ok(())
      }
@@ -11246,7 +11366,7 @@ index 4cce3e0..b8b90cd 100644
  }
  
  impl DirectXGlobalElements {
-@@ -1057,10 +2211,29 @@ impl DirectXGlobalElements {
+@@ -1057,10 +2209,29 @@ impl DirectXGlobalElements {
              output
          };
  
@@ -11276,7 +11396,7 @@ index 4cce3e0..b8b90cd 100644
          })
      }
  }
-@@ -1281,6 +2454,23 @@ struct PathSprite {
+@@ -1281,6 +2452,23 @@ struct PathSprite {
      bounds: Bounds<ScaledPixels>,
  }
  
@@ -11300,7 +11420,7 @@ index 4cce3e0..b8b90cd 100644
  impl Drop for DirectXRenderer {
      fn drop(&mut self) {
          #[cfg(debug_assertions)]
-@@ -1359,20 +2549,12 @@ fn create_resources(
+@@ -1359,20 +2547,12 @@ fn create_resources(
      width: u32,
      height: u32,
  ) -> Result<(
@@ -11321,7 +11441,7 @@ index 4cce3e0..b8b90cd 100644
      let viewport = D3D11_VIEWPORT {
          TopLeftX: 0.0,
          TopLeftY: 0.0,
-@@ -1381,15 +2563,7 @@ fn create_resources(
+@@ -1381,15 +2561,7 @@ fn create_resources(
          MinDepth: 0.0,
          MaxDepth: 1.0,
      };
@@ -11338,7 +11458,7 @@ index 4cce3e0..b8b90cd 100644
  }
  
  #[inline]
-@@ -1403,6 +2577,16 @@ fn create_render_target_and_its_view(
+@@ -1403,6 +2575,16 @@ fn create_render_target_and_its_view(
      Ok((render_target, render_target_view))
  }
  
@@ -11355,7 +11475,7 @@ index 4cce3e0..b8b90cd 100644
  #[inline]
  fn create_path_intermediate_texture(
      device: &ID3D11Device,
-@@ -1436,6 +2620,20 @@ fn create_path_intermediate_texture(
+@@ -1436,6 +2618,20 @@ fn create_path_intermediate_texture(
      Ok((texture, Some(shader_resource_view.unwrap())))
  }
  
@@ -11376,7 +11496,7 @@ index 4cce3e0..b8b90cd 100644
  #[inline]
  fn create_path_intermediate_msaa_texture_and_view(
      device: &ID3D11Device,
-@@ -1490,6 +2688,18 @@ fn set_rasterizer_state(device: &ID3D11Device, device_context: &ID3D11DeviceCont
+@@ -1490,6 +2686,18 @@ fn set_rasterizer_state(device: &ID3D11Device, device_context: &ID3D11DeviceCont
      Ok(())
  }
  
@@ -11395,7 +11515,7 @@ index 4cce3e0..b8b90cd 100644
  // https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ns-d3d11-d3d11_blend_desc
  #[inline]
  fn create_blend_state(device: &ID3D11Device) -> Result<ID3D11BlendState> {
-@@ -1692,7 +2902,7 @@ fn report_live_objects(device: &ID3D11Device) -> Result<()> {
+@@ -1692,7 +2900,7 @@ fn report_live_objects(device: &ID3D11Device) -> Result<()> {
      Ok(())
  }
  
@@ -11404,7 +11524,7 @@ index 4cce3e0..b8b90cd 100644
  
  pub(crate) mod shader_resources {
      use anyhow::Result;
-@@ -1710,12 +2920,14 @@ pub(crate) mod shader_resources {
+@@ -1710,12 +2918,14 @@ pub(crate) mod shader_resources {
      pub(crate) enum ShaderModule {
          Quad,
          Shadow,
@@ -11419,7 +11539,7 @@ index 4cce3e0..b8b90cd 100644
      }
  
      #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-@@ -1765,6 +2977,10 @@ pub(crate) mod shader_resources {
+@@ -1765,6 +2975,10 @@ pub(crate) mod shader_resources {
                      ShaderTarget::Vertex => SHADOW_VERTEX_BYTES,
                      ShaderTarget::Fragment => SHADOW_FRAGMENT_BYTES,
                  },
@@ -11430,7 +11550,7 @@ index 4cce3e0..b8b90cd 100644
                  ShaderModule::Underline => match target {
                      ShaderTarget::Vertex => UNDERLINE_VERTEX_BYTES,
                      ShaderTarget::Fragment => UNDERLINE_FRAGMENT_BYTES,
-@@ -1789,6 +3005,10 @@ pub(crate) mod shader_resources {
+@@ -1789,6 +3003,10 @@ pub(crate) mod shader_resources {
                      ShaderTarget::Vertex => POLYCHROME_SPRITE_VERTEX_BYTES,
                      ShaderTarget::Fragment => POLYCHROME_SPRITE_FRAGMENT_BYTES,
                  },
@@ -11441,7 +11561,7 @@ index 4cce3e0..b8b90cd 100644
              };
              Self { inner: bytes }
          }
-@@ -1863,12 +3083,14 @@ pub(crate) mod shader_resources {
+@@ -1863,12 +3081,14 @@ pub(crate) mod shader_resources {
              match self {
                  ShaderModule::Quad => "quad",
                  ShaderModule::Shadow => "shadow",
@@ -11456,7 +11576,7 @@ index 4cce3e0..b8b90cd 100644
              }
          }
      }
-@@ -2056,3 +3278,295 @@ mod dxgi {
+@@ -2056,3 +3276,295 @@ mod dxgi {
          ))
      }
  }

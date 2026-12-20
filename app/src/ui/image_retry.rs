@@ -262,6 +262,7 @@ impl Retries {
     }
 
     /// Number of keys starting with `prefix` currently resting after failure.
+    #[cfg(test)]
     pub(super) fn resting_count_with_prefix(&self, prefix: &str) -> usize {
         self.resting
             .iter()

@@ -24,6 +24,18 @@ use gpui::{
     linear_color_stop, linear_gradient, prelude::*, px, rgba,
 };
 
+fn preview_missing(ready: bool, pending: bool) -> bool {
+    !ready && !pending
+}
+
+#[test]
+fn fallback_preview_only_reports_exhausted_chains() {
+    assert!(!preview_missing(true, false));
+    assert!(!preview_missing(false, true));
+    assert!(!preview_missing(true, true));
+    assert!(preview_missing(false, false));
+}
+
 fn outfit_width(width: f32) -> f32 {
     let columns = ((width + 10.) / 230.).floor().max(1.);
     ((width + 10.) / columns - 10.).floor().clamp(1., 260.)
@@ -219,6 +231,7 @@ fn pill_button(
     let mut el = div()
         .id(id.into())
         .flex_none()
+        .whitespace_nowrap()
         .rounded(px(7.))
         .px(px(11.))
         .py(px(7.))
@@ -684,8 +697,34 @@ impl Root {
     fn publish_feedback(&self, cx: &mut Context<Self>) -> AnyElement {
         let state = &self.local.publishing;
         let mut feedback = div().flex().flex_col().text_size(px(12.));
-        if !state.status.is_empty() {
-            feedback = feedback.child(state.status.clone());
+        let busy = state.busy();
+        if busy || (!state.status.is_empty() && state.errors.is_empty()) {
+            let tint = if busy {
+                rgba(0xa6b1ffff)
+            } else {
+                rgba(0x71dfa9ff)
+            };
+            feedback = feedback.child(
+                row().child(
+                    div()
+                        .flex_none()
+                        .rounded_full()
+                        .px(px(9.))
+                        .py(px(4.))
+                        .bg(if busy {
+                            rgba(0x5865f222)
+                        } else {
+                            rgba(0x23a55922)
+                        })
+                        .text_color(tint)
+                        .font_weight(FontWeight(600.))
+                        .child(if busy {
+                            "Syncing…".to_owned()
+                        } else {
+                            state.status.clone()
+                        }),
+                ),
+            );
         }
         if let Some((&(gid, cid), error)) = state.errors.first_key_value() {
             feedback = feedback.child(error.clone()).child(button(
@@ -1815,28 +1854,18 @@ impl Root {
         }
         let catalog_failed = self.local.catalog_failures.values().any(|&v| v > 2);
         let pinned_failed = self.profile_effects.borrow().pinned_failed();
-        let preview_failed = self
-            .images
-            .retries
-            .resting_count_with_prefix("local-preview:");
-        let tile_failed = {
-            let tiles = self.gif_tiles.borrow();
-            tiles.failed_count_with_prefix("local-tile:")
-                + tiles.failed_count_with_prefix("pe-stream:studio-hover:")
-        };
-        if catalog_failed || pinned_failed || preview_failed > 0 || tile_failed > 0 {
-            let (err_count, primary_reason) = crate::net::studio_image_error_summary();
-            let total_failed =
-                preview_failed + tile_failed + usize::from(pinned_failed && preview_failed == 0);
-            let detail = if let Some(reason) = primary_reason {
-                let shown = total_failed.max(err_count).max(1);
-                format!("Failed to load {shown} preview image(s): {reason}")
-            } else if tile_failed > 0 {
-                format!("Failed to decode {tile_failed} preview image(s): decode error")
-            } else if catalog_failed {
-                "Some catalog metadata failed to load".to_owned()
+        // A failed candidate is not a failed preview. The grid reports exhausted chains.
+        let tile_failed = self
+            .gif_tiles
+            .borrow()
+            .failed_count_with_prefix("pe-stream:studio-hover:");
+        if catalog_failed || pinned_failed || tile_failed > 0 {
+            let detail = if tile_failed > 0 {
+                "This effect could not be decoded."
+            } else if pinned_failed {
+                "Some profile artwork is unavailable."
             } else {
-                format!("Failed to load {} preview image(s)", total_failed.max(1))
+                "Some catalog details could not be loaded."
             };
             col = col.child(
                 div()
@@ -1912,13 +1941,7 @@ impl Root {
             .bg(color("--background-base-lower"))
             .p(px(3.));
         for (tab, label) in TABS {
-            let count = self
-                .local
-                .catalog
-                .cards
-                .iter()
-                .filter(|c| c.kind == tab)
-                .count();
+            let count = self.local.catalog.count(tab);
             let active = tab == kind;
             tabs = tabs.child(
                 div()
@@ -2082,71 +2105,47 @@ impl Root {
             });
         col = col.child(filter_row);
 
-        // Compute filtered catalog list.
-        let recent_order: Vec<Id> = self
-            .local
-            .qol
-            .recents
-            .iter()
-            .filter_map(|k| {
-                let (k_id, sku_s) = k.split_once(':')?;
-                (k_id.parse::<i64>().ok() == Some(kind.item_kind()))
-                    .then(|| sku_s.parse::<Id>().ok())
-                    .flatten()
-            })
-            .collect();
-
-        let filtered: Vec<catalog::Card> = match active_filter {
-            CatalogFilter::Recent => recent_order
+        // Keep only indices for the last query. Clone card payloads only for the visible page.
+        let catalog = &mut self.local.catalog;
+        let qol = &self.local.qol;
+        let filtered: Vec<&catalog::Card> = match active_filter {
+            CatalogFilter::Recent => qol
+                .recents
                 .iter()
-                .filter_map(|sku| self.local.catalog.get(kind, *sku).cloned())
+                .filter_map(|k| {
+                    let (ty, sku) = k.split_once(':')?;
+                    if ty.parse::<i64>().ok()? != kind.item_kind() {
+                        return None;
+                    }
+                    catalog.get(kind, sku.parse().ok()?)
+                })
                 .filter(|card| {
                     query.is_empty()
                         || card.label.to_lowercase().contains(&query)
                         || card.sku.to_string().contains(&query)
                 })
                 .collect(),
-            CatalogFilter::Favorites => self
-                .local
-                .catalog
-                .cards
-                .iter()
-                .filter(|card| {
-                    card.kind == kind
-                        && self.local.qol.is_favorite(kind.item_kind(), card.sku)
-                        && (query.is_empty()
-                            || card.label.to_lowercase().contains(&query)
-                            || card.sku.to_string().contains(&query))
-                })
-                .cloned()
+            CatalogFilter::Equipped => catalog
+                .matching(kind, "")
+                .filter(|card| selected == Some(card.sku))
                 .collect(),
-            CatalogFilter::Equipped => self
-                .local
-                .catalog
-                .cards
-                .iter()
-                .filter(|card| card.kind == kind && selected == Some(card.sku))
-                .cloned()
-                .collect(),
-            CatalogFilter::All => self
-                .local
-                .catalog
-                .cards
-                .iter()
+            CatalogFilter::All | CatalogFilter::Favorites => catalog
+                .matching(kind, &query)
                 .filter(|card| {
-                    card.kind == kind
-                        && (query.is_empty()
-                            || card.label.to_lowercase().contains(&query)
-                            || card.sku.to_string().contains(&query))
+                    active_filter == CatalogFilter::All
+                        || qol.is_favorite(kind.item_kind(), card.sku)
                 })
-                .cloned()
                 .collect(),
         };
-
         let total = filtered.len();
         let pages = total.div_ceil(PAGE).max(1);
         let index = self.local.page.min(pages - 1);
-        let cards: Vec<_> = filtered.into_iter().skip(index * PAGE).take(PAGE).collect();
+        let cards: Vec<_> = filtered
+            .into_iter()
+            .skip(index * PAGE)
+            .take(PAGE)
+            .cloned()
+            .collect();
 
         if pages > 1 {
             col = col.child(
@@ -2222,7 +2221,7 @@ impl Root {
                     .gap(px(6.))
                     .p(px(6.))
                     .rounded(px(10.))
-                    .border_2()
+                    .border_1()
                     .border_color(if is_none {
                         rgba(0x5865f2ff).into()
                     } else {
@@ -2256,6 +2255,7 @@ impl Root {
             );
         }
 
+        let mut missing = 0usize;
         for card in cards {
             let id = card.sku;
             let is_fav = self.local.qol.is_favorite(kind.item_kind(), id);
@@ -2270,7 +2270,7 @@ impl Root {
                 .p(px(6.))
                 .rounded(px(10.))
                 .overflow_hidden()
-                .border_2()
+                .border_1()
                 .border_color(if is_equipped {
                     rgba(0x5865f2ff).into()
                 } else {
@@ -2308,6 +2308,7 @@ impl Root {
                     .unwrap_or(0x1f2230);
 
                     let mut art = None;
+                    let mut pending = false;
                     for url in [
                         animate.then(|| catalog::art(id, true)),
                         Some(card.picture.clone()),
@@ -2332,8 +2333,10 @@ impl Root {
                             }
                             continue;
                         }
+                        pending |= !self.image_has_failed(&key);
                         self.request_image(key, url);
                     }
+                    missing += usize::from(preview_missing(art.is_some(), pending));
 
                     let mut strip = div()
                         .w_full()
@@ -2447,6 +2450,7 @@ impl Root {
                                 "https://cdn.discordapp.com/avatar-decoration-presets/{a}.png?size=160&passthrough={animate}"
                             )
                         });
+                    let mut pending = false;
                     for url in [motion, preset, Some(card.picture.clone())]
                         .into_iter()
                         .flatten()
@@ -2468,8 +2472,10 @@ impl Root {
                             }
                             continue;
                         }
+                        pending |= !self.image_has_failed(&key);
                         self.request_image(key, url);
                     }
+                    missing += usize::from(preview_missing(art.is_some(), pending));
                     if let Some((key, image)) = art {
                         box_el = box_el.child(if animate && assets::animated(image.bytes()) {
                             let tile_key = format!("local-tile:deco:{id}:{key}");
@@ -2551,6 +2557,7 @@ impl Root {
                     let fx_px_w = (visual_w * scale).round().max(1.) as u32;
                     let fx_px_h = (visual_h * scale).round().max(1.) as u32;
                     let mut preview_el: Option<AnyElement> = None;
+                    let mut pending = false;
                     for url in candidates {
                         let key = format!("local-preview:{url}");
                         self.local.pins.insert(key.clone());
@@ -2587,9 +2594,11 @@ impl Root {
                         if self.image_has_failed(&key) {
                             continue;
                         }
+                        pending = true;
                         self.request_image(key, url);
                         break;
                     }
+                    missing += usize::from(preview_missing(preview_el.is_some(), pending));
                     if let Some(el) = preview_el {
                         box_el = box_el.child(el);
                     }
@@ -2724,6 +2733,32 @@ impl Root {
                         .text_color(color("--text-muted"))
                         .child(empty_msg),
                 ),
+            );
+        }
+        if missing > 0 {
+            let (_, reason) = crate::net::studio_image_error_summary();
+            let message = if missing == 1 {
+                "1 preview unavailable".into()
+            } else {
+                format!("{missing} previews unavailable")
+            };
+            let detail = reason.map_or_else(|| message.clone(), |why| format!("{message}. {why}"));
+            col = col.child(
+                row()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_size(px(12.))
+                            .text_color(color("--text-subtle"))
+                            .child(detail),
+                    )
+                    .child(button(
+                        "studio-preview-retry",
+                        "Retry",
+                        false,
+                        |this, cx| this.retry_studio_art(cx),
+                        cx,
+                    )),
             );
         }
         col = col.child(grid);
@@ -3271,7 +3306,9 @@ impl Root {
                     div()
                         .text_size(px(13.))
                         .text_color(color("--text-muted"))
-                        .child("No saved outfits yet. Customize your look in Studio and save it above to swap anytime with 1 click!"),
+                        .child(
+                            "Save your first look above. Select an outfit here to wear it again.",
+                        ),
                 ),
             );
             return col.into_any_element();
@@ -3314,7 +3351,7 @@ impl Root {
                 .rounded(px(10.))
                 .overflow_hidden()
                 .bg(color("--background-base-lower"))
-                .border_2()
+                .border_1()
                 .border_color(if is_active {
                     rgba(0x23a559ff).into()
                 } else {

@@ -80,6 +80,7 @@ pub(in crate::ui) struct OnlineTabState {
     pub error: Option<String>,
     pub initial_loaded: bool,
     fresh_until: Option<std::time::Instant>,
+    cancel: Option<tokio::sync::oneshot::Sender<()>>,
     pub request_gen: u64,
     pub search_gen: u64,
     pub search: Option<(Entity<Editor>, Subscription)>,
@@ -92,6 +93,7 @@ pub(in crate::ui) struct OnlineTabState {
 
 impl OnlineTabState {
     fn invalidate_results(&mut self) {
+        self.cancel.take();
         self.search_gen = self.search_gen.wrapping_add(1);
         self.items.clear();
         self.has_more = false;
@@ -113,7 +115,13 @@ impl OnlineTabState {
 fn soundboard_rejects_stale_progress_during_debounce() {
     let mut tab = OnlineTabState::default();
     tab.query = " Dune ".into();
+    let (cancel, mut rx) = tokio::sync::oneshot::channel();
+    tab.cancel = Some(cancel);
     tab.invalidate_results();
+    assert_eq!(
+        rx.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+    );
     assert!(!tab.accepts(0, 0, "", "Trending"));
     assert!(!tab.accepts(1, 0, "dune", "New"));
     assert!(tab.accepts(1, 0, "dune", "Trending"));
@@ -134,6 +142,7 @@ impl Default for OnlineTabState {
             error: None,
             initial_loaded: false,
             fresh_until: None,
+            cancel: None,
             request_gen: 0,
             search_gen: 0,
             search: None,
@@ -148,8 +157,8 @@ impl Default for OnlineTabState {
 
 const AUDIO_FILE_FILTERS: &[crate::ui::native_dialog::FileFilter] = &[
     crate::ui::native_dialog::FileFilter {
-        name: "Audio files",
-        spec: "*.mp3;*.wav;*.ogg;*.opus;*.flac;*.m4a;*.aac;*.webm",
+        name: "Audio files and Gravecord sounds",
+        spec: "*.mp3;*.wav;*.ogg;*.opus;*.flac;*.m4a;*.aac;*.webm;*.gcsound",
     },
     crate::ui::native_dialog::FileFilter {
         name: "All files",
@@ -186,9 +195,10 @@ fn is_supported_audio_path(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|ext| {
-            SUPPORTED_AUDIO_EXTENSIONS
-                .iter()
-                .any(|known| known.eq_ignore_ascii_case(ext))
+            ext.eq_ignore_ascii_case("gcsound")
+                || SUPPORTED_AUDIO_EXTENSIONS
+                    .iter()
+                    .any(|known| known.eq_ignore_ascii_case(ext))
         })
 }
 
@@ -434,7 +444,9 @@ impl Root {
             }
             let include = local.is_loading
                 || local.has_local_monitor
-                || (local.tx_submitted && local.started_at.elapsed() < Duration::from_millis(300));
+                || (local.tx_submitted
+                    && local.started_at.elapsed() < Duration::from_millis(300)
+                    && (local.looping || local.duration_ms == 0 || local.progress() < 1.));
             if !include {
                 continue;
             }
@@ -713,7 +725,7 @@ impl Root {
             .soundboard
             .private
             .pcm_cache
-            .lock()
+            .try_lock()
             .ok()
             .and_then(|mut c| c.get(&entry.id));
         if is_tx {
@@ -1020,6 +1032,8 @@ impl Root {
         self.soundboard.private.online.loading = !append;
         self.soundboard.private.online.loading_more = append;
         self.soundboard.private.online.error = None;
+        let (cancel, cancelled) = tokio::sync::oneshot::channel();
+        self.soundboard.private.online.cancel = Some(cancel);
         let generation = self.soundboard.private.online.search_gen;
         let query = self.soundboard.private.online.query.trim().to_lowercase();
         let category = self.soundboard.private.online.category.clone();
@@ -1029,7 +1043,7 @@ impl Root {
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
             let params = (query.clone(), category.clone());
             let task = cx.background_executor().spawn(async move {
-                online::fetch_online_sounds(&params.0, &params.1, page, |items| {
+                online::fetch_online_sounds(&params.0, &params.1, page, cancelled, |items| {
                     let _ = tx.send(items);
                 })
             });
@@ -1554,7 +1568,7 @@ impl Root {
             .soundboard
             .private
             .pcm_cache
-            .lock()
+            .try_lock()
             .ok()
             .and_then(|mut c| c.get(id));
         if let Some(pcm) = cached {
@@ -1696,7 +1710,7 @@ impl Root {
             .soundboard
             .private
             .pcm_cache
-            .lock()
+            .try_lock()
             .ok()
             .and_then(|mut c| c.get(&entry.id));
         if tx_gain > 0.0 {
@@ -1840,25 +1854,52 @@ impl Root {
         };
         let category = (self.soundboard.private.selected_category != "All")
             .then(|| self.soundboard.private.selected_category.clone());
-        let mut imported = 0usize;
-        for src in paths {
-            if !is_supported_audio_path(&src) {
-                continue;
-            }
-            match store::import_audio_file(
-                &mut self.soundboard.private.library,
-                &dir,
-                &src,
-                category.as_deref(),
-            ) {
-                Ok(entry) => {
-                    imported += 1;
+        let mut staging = crate::soundboard::contract::PrivateSoundLibrary {
+            categories: self.soundboard.private.library.categories.clone(),
+            ..Default::default()
+        };
+        let offset = self.soundboard.private.library.sounds.len();
+        cx.spawn(async move |this, cx| {
+            let (entries, failed) = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut failed = 0usize;
+                    for src in paths {
+                        if !is_supported_audio_path(&src) {
+                            continue;
+                        }
+                        if let Err(err) =
+                            store::import_audio_file(&mut staging, &dir, &src, category.as_deref())
+                        {
+                            warn!(path = %src.display(), "failed to import private sound: {err}");
+                            failed += 1;
+                        } else if !src
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("gcsound"))
+                        {
+                            let index = offset + staging.sounds.len() - 1;
+                            if let Some(entry) = staging.sounds.last_mut() {
+                                let palette = crate::soundboard::contract::ACCENT_PALETTE;
+                                entry.accent_color = palette[index % palette.len()];
+                            }
+                        }
+                    }
+                    (staging.sounds, failed)
+                })
+                .await;
+            let _ = this.update(cx, |root, cx| {
+                let imported = entries.len();
+                let Some(dir) = store::private_soundboard_dir() else {
+                    return;
+                };
+                for entry in entries {
+                    root.soundboard.private.library.sounds.push(entry.clone());
                     if let Some(dest) = store::resolve_sound_path(&dir, &entry) {
-                        let updates = self.updates.clone();
+                        let updates = root.updates.clone();
                         audio_io::spawn_background_analysis(
                             entry.id,
                             dest,
-                            self.soundboard.private.pcm_cache.clone(),
+                            root.soundboard.private.pcm_cache.clone(),
                             move |sound_id, res| {
                                 let mapped =
                                     res.map(|a| (a.duration_ms, a.waveform_peaks, a.norm_gain));
@@ -1870,25 +1911,21 @@ impl Root {
                         );
                     }
                 }
-                Err(err) => {
-                    warn!(path = %src.display(), "failed to import private sound: {err}");
+                if imported > 0 {
+                    root.save_private_library();
+                    root.sync_private_hotkeys();
                 }
-            }
-        }
-        if imported > 0 {
-            self.save_private_library();
-            self.sync_private_hotkeys();
-            self.show_toast(
-                if imported == 1 {
-                    "Added 1 sound to My Sounds".to_owned()
-                } else {
-                    format!("Added {imported} sounds to My Sounds")
-                },
-                ToastIcon::Bookmark,
-                cx,
-            );
-            cx.notify();
-        }
+                let message = match (imported, failed) {
+                    (0, _) => "No sounds added. Choose audio or a valid .gcsound file.".to_owned(),
+                    (1, 0) => "Added 1 sound to My Sounds".to_owned(),
+                    (_, 0) => format!("Added {imported} sounds to My Sounds"),
+                    _ => format!("Added {imported} · Failed {failed}"),
+                };
+                root.show_toast(message, ToastIcon::Bookmark, cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn open_private_import_dialog(&mut self, cx: &mut Context<Self>) {
@@ -2424,6 +2461,36 @@ impl Root {
                 }
             }
             SoundboardUiAction::ImportFiles(paths) => self.import_private_files(paths, cx),
+            SoundboardUiAction::CleanOrphans => {
+                let Some(dir) = store::private_soundboard_dir() else {
+                    return;
+                };
+                if crate::storage::settings_writes_blocked()
+                    || self.soundboard.private.library.sounds.is_empty()
+                {
+                    self.show_toast(
+                        "Library unavailable or empty. No files moved.",
+                        ToastIcon::Bookmark,
+                        cx,
+                    );
+                    return;
+                }
+                let library = self.soundboard.private.library.clone();
+                cx.spawn(async move |this, cx| {
+                    let count = cx
+                        .background_executor()
+                        .spawn(async move { store::archive_orphans(&library, &dir) })
+                        .await;
+                    let _ = this.update(cx, |root, cx| {
+                        root.show_toast(
+                            format!("Moved {count} unused files to recovery"),
+                            ToastIcon::Bookmark,
+                            cx,
+                        );
+                    });
+                })
+                .detach();
+            }
             SoundboardUiAction::OpenImportDialog => self.open_private_import_dialog(cx),
             SoundboardUiAction::Delete(id) => {
                 if let Some(dir) = store::private_soundboard_dir() {
@@ -2552,6 +2619,14 @@ impl Root {
                 cx.notify();
             }
             SoundboardUiAction::SelectTab(tab) => {
+                let online = &mut self.soundboard.private.online;
+                if tab != SoundboardPopoutTab::Online && (online.loading || online.loading_more) {
+                    online.cancel.take();
+                    online.search_gen = online.search_gen.wrapping_add(1);
+                    online.initial_loaded = !online.loading;
+                    online.loading = false;
+                    online.loading_more = false;
+                }
                 self.soundboard.private.active_tab = tab;
                 self.soundboard.private.library.last_tab = tab;
                 self.save_private_library();
@@ -2973,7 +3048,7 @@ impl Root {
                                 }))
                                 .child(format!(
                                     "{} {}",
-                                    s.emoji_name.as_deref().unwrap_or("🔊"),
+                                    s.emoji_name.as_deref().unwrap_or("ðŸ”Š"),
                                     s.name
                                 ))
                         })),

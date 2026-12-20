@@ -8,7 +8,36 @@ use crate::Frame;
 use crate::dave::MAX_PARTICIPANTS;
 use crate::neteq::{NetEq, OUTPUT_SIZE, Stats};
 
+/// Gain follows the previous 10 ms block. Silence holds the gain so background
+/// noise between words doesn't raise the level.
+#[derive(Clone, Copy)]
+struct AutoLevel(f32);
+
+impl AutoLevel {
+    fn update(&mut self, rms: f32) {
+        if rms.is_finite() && rms > 0.006 {
+            let target = (0.12 / rms).clamp(0.35, 2.5);
+            let rate = if target < self.0 { 0.15 } else { 0.015 };
+            self.0 += (target - self.0) * rate;
+        }
+    }
+
+    fn apply(self, sample: f32) -> f32 {
+        let scaled = sample * self.0;
+        if !scaled.is_finite() {
+            return 0.;
+        }
+        let excess = scaled.abs() - 0.8;
+        if excess <= 0. {
+            scaled
+        } else {
+            (1. - 0.04 / (0.2 + excess)).copysign(scaled)
+        }
+    }
+}
+
 struct Speaker {
+    level: Option<AutoLevel>,
     user: u64,
     ssrc: u32,
     slot: u8,
@@ -181,6 +210,14 @@ impl Mixer {
             speaker.gain = gain_for(&self.mix, speaker.user);
         }
     }
+    pub(crate) fn set_auto_level(&mut self, user: u64, enabled: bool) {
+        for speaker in &mut self.speakers {
+            if speaker.user == user {
+                speaker.level = enabled.then_some(AutoLevel(1.));
+            }
+        }
+    }
+
     /// Updates a single user's volume and mute without heap allocation once preallocated.
     pub fn set_user_mix(&mut self, user: u64, volume: f32, muted: bool) {
         if let Some(entry) = self.mix.iter_mut().find(|(u, _, _)| *u == user) {
@@ -290,6 +327,7 @@ impl Mixer {
             ssrc,
             slot,
             gain,
+            level: None,
             allow_clips,
             neteq,
             activity: 0,
@@ -528,7 +566,8 @@ impl Mixer {
                 }
                 for (i, (mixed, sample)) in output.iter_mut().zip(block.iter()).enumerate() {
                     if sample.is_finite() {
-                        let weighted = *sample * gain;
+                        let raw = *sample * gain;
+                        let weighted = speaker.level.map_or(raw, |level| level.apply(raw));
                         *mixed += weighted;
                         if let Some(clips) = clip_slot.as_deref_mut()
                             && let Some(clip) = clips.get_mut(i)
@@ -548,6 +587,9 @@ impl Mixer {
                     on_user_clip(speaker.user, &speaker.clips_buf);
                 }
                 speaker.clips_active_half = false;
+            }
+            if let Some(level) = &mut speaker.level {
+                level.update((energy / OUTPUT_SIZE as f32).sqrt());
             }
             if speaker.half_ready {
                 let energy_20ms = speaker.half_energy + energy;
@@ -592,6 +634,28 @@ impl Mixer {
         }
         active
     }
+}
+
+#[test]
+fn rx_level_holds_silence_bounds_peaks_and_preserves_mute() {
+    let mut level = AutoLevel(1.);
+    for _ in 0..500 {
+        level.update(0.02);
+    }
+    assert!(level.0 > 2. && level.0 <= 2.5);
+    let held = level.0;
+    for rms in [0., f32::NAN, f32::INFINITY] {
+        level.update(rms);
+        assert_eq!(level.0, held);
+    }
+    for _ in 0..100 {
+        level.update(0.7);
+    }
+    assert!(level.0 < 0.5);
+    assert_eq!(level.apply(0.), 0.);
+    assert_eq!(level.apply(f32::NAN), 0.);
+    assert!(level.apply(100.) <= 1.);
+    assert_eq!(level.apply(-100.), -level.apply(100.));
 }
 
 fn gain_for(mix: &[(u64, f32, bool)], user: u64) -> f32 {

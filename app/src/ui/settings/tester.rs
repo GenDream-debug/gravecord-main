@@ -374,7 +374,14 @@ fn row(
                     this.child(subtle(description))
                 }),
         )
-        .child(div().flex_none().flex().gap(px(8.)).children(controls))
+        .child(
+            div()
+                .max_w_full()
+                .flex()
+                .flex_wrap()
+                .gap(px(8.))
+                .children(controls),
+        )
         .into_any_element()
 }
 
@@ -915,6 +922,11 @@ impl Root {
                 .flex()
                 .flex_col()
                 .gap(px(20.))
+                .p(px(14.))
+                .rounded(px(12.))
+                .border_1()
+                .border_color(color("--border-subtle"))
+                .bg(color("--background-surface-high"))
                 .child(channel_row)
                 .child(auto_check_row)
                 .child(auto_download_row)

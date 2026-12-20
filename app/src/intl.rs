@@ -576,6 +576,12 @@ mod guard {
         ),
         // A plugin's row keeps the English label of the original plugin.
         ("ui/context_menu.rs", "Remix", "RemixRevived plugin row"),
+        // Gravecord's own incoming-audio normalisation toggle.
+        (
+            "ui/context_menu.rs",
+            "Auto-Level Volume",
+            "Gravecord's own label, English in the original",
+        ),
         // Module 338659 `getStats` writes the unknown resolution in English.
         (
             "ui/video_player.rs",

@@ -134,9 +134,11 @@ impl Default for BoardChannel {
 impl BoardChannel {
     pub(crate) fn new() -> Self {
         Self {
-            queue: Mutex::new(VecDeque::new()),
+            queue: Mutex::new(VecDeque::with_capacity(MAX_LAYERS * 2)),
             stop_gen: AtomicU64::new(0),
-            telemetry: Mutex::new(SoundboardTelemetry::default()),
+            telemetry: Mutex::new(SoundboardTelemetry {
+                active: Vec::with_capacity(MAX_LAYERS),
+            }),
         }
     }
 
@@ -145,9 +147,10 @@ impl BoardChannel {
         q.push_back(cmd);
     }
 
-    pub(crate) fn drain_into(&self, out: &mut Vec<BoardCmd>) {
+    pub(crate) fn drain_into(&self, out: &mut VecDeque<BoardCmd>) {
         let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-        out.extend(q.drain(..));
+        debug_assert!(out.is_empty());
+        std::mem::swap(out, &mut *q);
     }
 
     pub(crate) fn bump_stop_gen(&self) {
@@ -156,10 +159,6 @@ impl BoardChannel {
 
     pub(crate) fn stop_gen(&self) -> u64 {
         self.stop_gen.load(Ordering::Acquire)
-    }
-
-    pub(crate) fn set_telemetry(&self, telemetry: SoundboardTelemetry) {
-        *self.telemetry.lock().unwrap_or_else(|e| e.into_inner()) = telemetry;
     }
 
     pub(crate) fn clear_telemetry(&self) {
@@ -382,10 +381,18 @@ impl ActiveLayer {
     }
 }
 
-#[derive(Default)]
 pub(crate) struct SoundboardTx {
     layers: Vec<ActiveLayer>,
-    cmds: Vec<BoardCmd>,
+    cmds: VecDeque<BoardCmd>,
+}
+
+impl Default for SoundboardTx {
+    fn default() -> Self {
+        Self {
+            layers: Vec::with_capacity(MAX_LAYERS * 2 + 1),
+            cmds: VecDeque::with_capacity(MAX_LAYERS * 2),
+        }
+    }
 }
 
 impl SoundboardTx {
@@ -483,7 +490,7 @@ impl SoundboardTx {
         }
         self.cmds = cmds;
         self.layers.retain(|l| !l.is_done());
-        board.set_telemetry(self.telemetry());
+        self.publish_telemetry(board);
     }
 
     pub fn queued(&self) -> bool {
@@ -497,30 +504,36 @@ impl SoundboardTx {
         }
     }
 
-    pub fn telemetry(&self) -> SoundboardTelemetry {
-        let mut active: Vec<ActiveSoundInfo> = Vec::new();
-        for l in self
+    /// Reuse the snapshot across frames. The mixer already enforces a single
+    /// non-fading instance per ID. Skip a busy UI reader for one tick.
+    pub fn publish_telemetry(&self, board: &BoardChannel) {
+        let mut snapshot = match board.telemetry.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(err)) => err.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return,
+        };
+        let mut count = 0;
+        for layer in self
             .layers
             .iter()
             .filter(|l| !l.is_done() && l.fade_stop.is_none())
         {
-            let len = l.end_idx.saturating_sub(l.start_idx).max(1);
-            let info = ActiveSoundInfo {
-                sound_id: l.sound_id.clone(),
-                name: l.name.clone(),
-                progress: (l.cursor as f32 / len as f32).clamp(0.0, 1.0),
-                looping: l.loop_enabled,
-            };
-            if let Some(pos) = active.iter().position(|a| a.sound_id == info.sound_id) {
-                active.remove(pos);
+            let len = layer.end_idx.saturating_sub(layer.start_idx).max(1);
+            if snapshot.active.len() == count {
+                snapshot.active.push(ActiveSoundInfo::default());
             }
-            active.push(info);
+            let info = &mut snapshot.active[count];
+            if info.sound_id != layer.sound_id {
+                info.sound_id.clone_from(&layer.sound_id);
+            }
+            if info.name != layer.name {
+                info.name.clone_from(&layer.name);
+            }
+            info.progress = (layer.cursor as f32 / len as f32).clamp(0.0, 1.0);
+            info.looping = layer.loop_enabled;
+            count += 1;
         }
-        SoundboardTelemetry { active }
-    }
-
-    pub fn publish_telemetry(&self, board: &BoardChannel) {
-        board.set_telemetry(self.telemetry());
+        snapshot.active.truncate(count);
     }
 
     pub fn mix(&mut self, captured: &mut Captured) {

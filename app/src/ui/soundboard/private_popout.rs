@@ -492,7 +492,7 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
                             on_add(this, SoundboardUiAction::OpenImportDialog, window, cx);
                         }))
                         .child(icon("sb_plus", 13., "--white"))
-                        .child("Add"),
+                        .child("Import"),
                 )
             });
 
@@ -586,6 +586,30 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
                             .child("+"),
                     )
                 })
+                .when(
+                    !is_favorites && !adding_category && !lib.sounds.is_empty(),
+                    |this| {
+                        let clean = on_action.clone();
+                        this.child(
+                            div()
+                                .id("psb-clean-orphans")
+                                .px(px(9.))
+                                .py(px(4.))
+                                .rounded(px(12.))
+                                .cursor_pointer()
+                                .whitespace_nowrap()
+                                .border_1()
+                                .border_color(rgba(0xFFFF_FF12))
+                                .hover(|style| style.bg(color("--interactive-background-hover")))
+                                .text_size(px(11.))
+                                .text_color(color("--text-muted"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    clean(this, SoundboardUiAction::CleanOrphans, window, cx);
+                                }))
+                                .child("Clean orphan files"),
+                        )
+                    },
+                )
                 .when(!is_favorites && adding_category, |this| {
                     if let Some(editor) = new_category_editor.clone() {
                         let on_cat_add = on_action.clone();

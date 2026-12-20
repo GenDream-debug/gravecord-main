@@ -437,6 +437,16 @@ pub(super) fn release_not_drawn(cx: &mut App) {
     drop_pictures(dropped, cx);
 }
 
+/// Clear only unprotected decoded images. Return tracked bytes removed, leaving all window pins intact.
+pub(super) fn clear_unused(cx: &mut App) -> usize {
+    sync_painted();
+    let before = used_bytes();
+    release_not_drawn(cx);
+    let after = used_bytes();
+    super::perf::set_image_cache_bytes(after as u64);
+    before.saturating_sub(after)
+}
+
 /// Drops the decoded copies of every picture, those on screen too: a window draws them again from their encoded
 /// bytes, which stay.
 pub(super) fn release_all(cx: &mut App) {
@@ -910,6 +920,16 @@ mod tests {
 
     fn at(base: Instant, seconds: u64) -> Instant {
         base + Duration::from_secs(seconds)
+    }
+
+    #[test]
+    fn clear_unused_keeps_pictures_in_other_windows() {
+        let (mut cache, now) = tracker();
+        cache.painted(1, [(1, 1, 20), (2, 2, 10)], now);
+        cache.painted(2, [(2, 2, 10)], now);
+        cache.painted(1, [(3, 3, 30)], now);
+        assert_eq!(cache.evict_idle(now, Duration::ZERO), vec![1]);
+        assert_eq!(cache.used(), 40);
     }
 
     /// Released pictures go at once, before their idle time, unless a window still shows them.

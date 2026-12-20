@@ -102,42 +102,70 @@ fn terms_of(key: &str) -> &'static [&'static str] {
 }
 
 fn node_matches(node: &Node, query: &str) -> bool {
-    let mut titles: Vec<&str> = Vec::new();
-    let children: &[Node] = match node {
+    let (hit, children): (bool, &[Node]) = match node {
         Node::Category {
             title,
             group,
             legend,
             children,
             ..
-        } => {
-            titles.extend(title.iter().chain(group).chain(legend));
-            children
-        }
+        } => (
+            title
+                .iter()
+                .chain(group)
+                .chain(legend)
+                .any(|s| fuzzy(query, &s.to_lowercase())),
+            children,
+        ),
         Node::Accordion {
             label, children, ..
-        } => {
-            titles.push(label);
-            children
-        }
+        } => (fuzzy(query, &label.to_lowercase()), children),
         Node::Switch { label, .. }
         | Node::Slider { label, .. }
         | Node::Radio { label, .. }
         | Node::Select { label, .. }
-        | Node::Control { label, .. } => {
-            titles.push(label);
-            &[]
-        }
-        _ => &[],
+        | Node::Control { label, .. } => (fuzzy(query, &label.to_lowercase()), &[]),
+        _ => (false, &[]),
     };
-    matches_any(query, &titles)
-        || matches_any(query, terms_of(node.key()))
+    hit || matches_any(query, terms_of(node.key()))
         || children.iter().any(|child| node_matches(child, query))
 }
 
 /// Whether the sidebar item of `page`, titled `label`, survives a search for `query`.
 pub(super) fn page_matches(page: Page, label: &str, query: &str) -> bool {
     if query.is_empty() || fuzzy(query, &label.to_lowercase()) {
+        return true;
+    }
+    let aliases: &[&str] = match page {
+        Page::Appearance => &[
+            "FPS",
+            "Performance",
+            "GPU",
+            "Frame rate",
+            "Desktop Tabs",
+            "Clear Image Cache",
+            "Unfocused Window Behavior",
+            "HUD",
+        ],
+        Page::VoiceVideo => &[
+            "Noise Suppression",
+            "RNNoise",
+            "DeepFilterNet",
+            "Hybrid Adaptive",
+            "Mic Test",
+            "Soundboard",
+        ],
+        Page::Decorations => &[
+            "Studio",
+            "Outfits",
+            "Profile Effects",
+            "Auto-sync",
+            "Friends & Sync",
+        ],
+        Page::Plugins => &["ExternalSoundboard", "LocalCosmetics"],
+        _ => &[],
+    };
+    if matches_any(query, aliases) {
         return true;
     }
     if page == Page::Account {
@@ -294,5 +322,19 @@ mod tests {
             "Gravecord",
             "backup & restore"
         ));
+    }
+}
+
+#[test]
+fn fork_controls_are_searchable() {
+    for (page, query) in [
+        (Page::Appearance, "fps"),
+        (Page::Appearance, "tabs"),
+        (Page::VoiceVideo, "noise suppression"),
+        (Page::Plugins, "soundboard"),
+        (Page::Decorations, "outfits"),
+        (Page::Gravecord, "updates"),
+    ] {
+        assert!(page_matches(page, "", query), "{query}");
     }
 }
