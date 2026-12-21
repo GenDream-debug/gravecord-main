@@ -266,7 +266,8 @@ pub(in crate::ui) use message_logger::{
 };
 mod message_logger_enhanced;
 pub(in crate::ui) use message_logger_enhanced::{
-    IMAGE_PREFIX as MLE_IMAGE_PREFIX, message_logger_enhanced_on, message_logger_enhanced_view_open,
+    IMAGE_PREFIX as MLE_IMAGE_PREFIX, flush as message_logger_enhanced_flush,
+    message_logger_enhanced_on, message_logger_enhanced_view_open,
 };
 mod message_peek;
 pub(in crate::ui) mod message_pronouns;

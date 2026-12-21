@@ -677,7 +677,13 @@ pub(super) fn cached_palette(key: &str, image: &gpui::Image) -> Vec<[u8; 3]> {
     let palette = image::load_from_memory(image.bytes())
         .map(|decoded| crate::palette::avatar_palette(decoded.to_rgba8().as_raw()))
         .unwrap_or_default();
-    PALETTES.with(|cache| cache.borrow_mut().insert(id, palette.clone()));
+    PALETTES.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= 512 {
+            cache.clear();
+        }
+        cache.insert(id, palette.clone());
+    });
     palette
 }
 

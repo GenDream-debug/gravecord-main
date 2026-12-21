@@ -2934,6 +2934,8 @@ pub struct Stores {
     /// True when `READY` for the same account carried an empty `private_channels` list while cached/prior DMs
     /// remained loaded, so `READY_SUPPLEMENTAL` replaces them cleanly without a blank flash.
     cached_private_channels_pending: bool,
+    /// True after a `READY` whose `private_channels` list was empty until `READY_SUPPLEMENTAL` arrives.
+    awaiting_private_channels: bool,
     /// Per guild, the last `unread::guild_counts` answer; cleared by every event that can change one.
     counts_cache: std::sync::Mutex<HashMap<Id, unread::CountsEntry>>,
     /// Monotonic access sequence for channel LRU eviction in [`Self::enforce_budget`].
@@ -2945,6 +2947,11 @@ pub struct Stores {
 }
 
 impl Stores {
+    /// True while a live `READY` omitted `private_channels` and `READY_SUPPLEMENTAL` has not yet arrived.
+    pub fn private_channels_pending(&self) -> bool {
+        self.cached_private_channels_pending || self.awaiting_private_channels
+    }
+
     /// Whether `SilenceUsers` suppresses `@mention` pings and mention badge counts from `author`.
     pub fn is_silenced_author(&self, author: Id) -> bool {
         self.silenced_author.is_some_and(|check| check(author))
@@ -3031,6 +3038,7 @@ impl Stores {
                         self.private_channels.clear();
                         self.cached_private_channels_pending = false;
                     }
+                    self.awaiting_private_channels = false;
                     for channel in lazy {
                         self.add_private_channel(channel);
                         for recipient in channel["recipients"].as_array().into_iter().flatten() {
@@ -4460,8 +4468,10 @@ impl Stores {
             // Live READY omits `private_channels` for user accounts until `READY_SUPPLEMENTAL`:
             // retain prior/cached DMs in the meantime so the sidebar does not flicker empty.
             self.cached_private_channels_pending = true;
+            self.awaiting_private_channels = true;
         } else {
             self.cached_private_channels_pending = false;
+            self.awaiting_private_channels = incoming_private.is_empty();
             self.private_channels = incoming_private;
             // Most recent conversation first, as the official list is.
             self.private_channels

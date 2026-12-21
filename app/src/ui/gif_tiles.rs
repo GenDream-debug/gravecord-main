@@ -190,13 +190,16 @@ fn webp_animated(bytes: &[u8]) -> bool {
             break;
         }
     }
+    if walk_valid {
+        return false;
+    }
     if image::codecs::webp::WebPDecoder::new(Cursor::new(bytes))
         .ok()
         .is_some_and(|decoder| decoder.has_animation())
     {
         return true;
     }
-    !walk_valid && bytes.windows(4).take(4096).any(|window| window == b"ANIM")
+    bytes.windows(4).take(4096).any(|window| window == b"ANIM")
 }
 
 /// Whether `bytes` is a picture with more than one frame: an animated WebP, a multi-frame GIF,
@@ -1861,6 +1864,7 @@ fn playback_rounds(key: &str, bytes: &[u8]) -> Option<u32> {
     if key.starts_with("local-banner-loop:")
         || key.starts_with("local-pending-banner:")
         || key.starts_with("banners-everywhere-loop:")
+        || key.starts_with("call-banner-loop:")
         || key.starts_with("local-tile:")
         || key.starts_with("pe-stream:")
     {
@@ -2788,6 +2792,11 @@ mod tests {
         let bytes = gif(2, 5, None);
         assert_eq!(playback_rounds("local-banner-loop:1", &bytes), None);
         assert_eq!(playback_rounds("local-pending-banner:1", &bytes), None);
+        assert_eq!(
+            playback_rounds("call-banner-loop:vtile:1:462x260", &bytes),
+            None
+        );
+        assert!(!keeps_poster_off_screen("call-banner-loop:vtile:1:462x260"));
         assert_eq!(playback_rounds("attachment:1", &bytes), Some(1));
     }
 

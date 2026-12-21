@@ -2098,7 +2098,8 @@ mod voice_tests {
             assert!(names.insert(noise_label(mode)));
             assert!(!noise_description(mode).is_empty());
         }
-        assert_eq!(names.len(), 9);
+        assert_eq!(names.len(), 10);
+        assert!(names.contains("Hybrid — Adaptive"));
     }
 
     /// gravecord's switch sits right after Echo Cancellation, off unless turned on.

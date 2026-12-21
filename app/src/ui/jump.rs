@@ -240,6 +240,12 @@ pub(super) struct JumpUi {
     edge_recheck_frames: u8,
 }
 
+impl JumpUi {
+    pub(super) fn clear_pending(&mut self) {
+        self.pending = None;
+    }
+}
+
 struct Pending {
     channel: Id,
     message: Id,
@@ -374,9 +380,10 @@ impl Root {
             .get(&channel)
             .is_some_and(|window| window.loading_more || window.ready)
         {
-            if let Some(window) = self.stores.windows.get_mut(&channel) {
-                window.error = false;
-            }
+            let window = self.stores.windows.entry(channel).or_default();
+            window.error = false;
+            window.loading_more = true;
+            self.messages_retry_attempts.remove(&channel);
             super::plugin_hooks::message_fetch_timer::begin_fetch(channel);
             let _ = self.requests.send(Request::LoadMessages { channel });
         } else if self.channel == Some(channel) {

@@ -166,6 +166,12 @@ impl WarmPages {
         let Some(index) = self.position(channel) else {
             return Claim::Fetch;
         };
+        let is_stale_inflight = matches!(self.entries[index].state, State::InFlight { .. })
+            && self.entries[index].stale;
+        if is_stale_inflight {
+            self.remove(index);
+            return Claim::Fetch;
+        }
         if let State::InFlight { claimed } = &mut self.entries[index].state {
             *claimed = true;
             return Claim::Wait;
@@ -188,19 +194,20 @@ impl WarmPages {
         }
     }
 
-    /// The answer of request `seq` came in: the page to deliver now when an open waits for it; otherwise it is held.
-    /// The answer of a request cancelled or cleared meanwhile is dropped.
+    /// The answer of request `seq` came in: returns `Some(Ok(page))` to deliver now when an open waited for a
+    /// fresh page, `Some(Err(()))` when an open waited for a page that became stale while in flight (so caller
+    /// refetches), or `None` when the page is held / dropped.
     pub(crate) fn arrived(
         &mut self,
         seq: u64,
         page: Value,
         started_ms: u64,
         now: Instant,
-    ) -> Option<Value> {
+    ) -> Option<Result<Value, ()>> {
         let index = self.entries.iter().position(|entry| entry.seq == seq)?;
         if matches!(self.entries[index].state, State::InFlight { claimed: true }) {
-            self.remove(index);
-            return Some(page);
+            let entry = self.remove(index);
+            return Some(if entry.stale { Err(()) } else { Ok(page) });
         }
         self.entries[index].state = State::Held {
             page,
@@ -297,7 +304,7 @@ mod tests {
         // The open waits for the request on its way instead of sending a second one.
         assert_eq!(warm.claim(7, now), Claim::Wait);
         assert_eq!(warm.claim(7, now), Claim::Wait);
-        assert_eq!(warm.arrived(1, page("1"), 5, now), Some(page("1")));
+        assert_eq!(warm.arrived(1, page("1"), 5, now), Some(Ok(page("1"))));
         assert_eq!(warm.len(), 0);
         // Delivered once: the next open asks the server.
         assert_eq!(warm.claim(7, now), Claim::Fetch);
@@ -494,5 +501,22 @@ mod tests {
         assert!(!makes_page_stale("MESSAGE_CREATE"));
         assert!(!makes_page_stale("MESSAGE_ACK"));
         assert!(!makes_page_stale("TYPING_START"));
+    }
+
+    #[test]
+    fn stale_inflight_entry_is_rejected_on_claim_and_arrived() {
+        let now = Instant::now();
+        let mut warm = WarmPages::default();
+        assert!(matches!(warm.warm(10, now), Warm::Start { .. }));
+        warm.all_stale();
+        assert_eq!(warm.claim(10, now), Claim::Fetch);
+
+        let Warm::Start { seq } = warm.warm(20, now) else {
+            panic!("expected start");
+        };
+        assert_eq!(warm.claim(20, now), Claim::Wait);
+        warm.stale(20);
+        let arrived = warm.arrived(seq, serde_json::json!([]), 0, now);
+        assert_eq!(arrived, Some(Err(())));
     }
 }

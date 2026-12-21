@@ -194,6 +194,15 @@ impl Sim {
         self.inner.peer_leave(name)
     }
 
+    pub fn peer_disabled_cameras(&self, name: &str, users: &[u64]) -> String {
+        let world = self.inner.lock();
+        let Some(peer) = world.peers.get(name) else {
+            return format!("no participant {name}");
+        };
+        peer.controls.set_disabled_cameras(users.iter().copied());
+        format!("{name}: disabled cameras {users:?}")
+    }
+
     pub fn peer_camera(&self, name: &str, on: bool) -> String {
         self.inner.peer_camera(name, on)
     }

@@ -768,40 +768,78 @@ fn compose(source: &RgbaImage, spec: Spec) -> RgbaImage {
 
 /// The plate from a picture already at the plate's height: placed at the right, masked and over its tint.
 fn compose_scaled(picture: &RgbaImage, spec: Spec) -> RgbaImage {
+    // Still and animated frames share this compositor. Only voice rows can be narrower
+    // than the whole motif. Fit both axes and keep the unused area tinted.
+    let voice = matches!(spec.placement, Placement::VoiceRow);
+    let fitted;
+    let picture = if voice && picture.width() > spec.width && spec.width > 0 {
+        let h = (picture.height() as f32 * spec.width as f32 / picture.width() as f32)
+            .round()
+            .max(1.) as u32;
+        fitted = image::imageops::resize(
+            picture,
+            spec.width,
+            h,
+            image::imageops::FilterType::Triangle,
+        );
+        &fitted
+    } else {
+        picture
+    };
+    let top = spec.height.saturating_sub(picture.height()) / 2;
     let picture_width = picture.width();
     let left = spec.width as i64 - picture_width as i64;
     let start = f32::from_bits(spec.mask_start);
     let transition = 50. * f32::from_bits(spec.scale);
-    let tint = spec.tint.unwrap_or(0);
+    let (start, transition) = if voice {
+        let fade = transition.min(spec.width as f32 * 0.3);
+        (start.min(spec.width as f32 - fade), fade.max(1.))
+    } else {
+        (start, transition)
+    };
+    let tint = spec.tint.unwrap_or(if voice { 0x666879 } else { 0 });
     let tint_rgb = [(tint >> 16) & 255, (tint >> 8) & 255, tint & 255];
+    let has_tint = voice || spec.tint.is_some();
+    let apply_mask = has_tint && !matches!(spec.placement, Placement::Account { .. });
+    let opacity = match spec.placement {
+        Placement::Account { .. } => 0.4,
+        _ if spec.selected => 0.9,
+        _ => 0.6,
+    };
+    let width = spec.width as usize;
+    let col_lut: Vec<(f32, f32)> = (0..width)
+        .map(|x| {
+            let mask = if apply_mask {
+                0.3 + 0.7 * ((x as f32 + 0.5 - start) / transition).clamp(0., 1.)
+            } else {
+                1.
+            };
+            let backdrop = if has_tint {
+                gradient_alpha(
+                    (x as f32 + 0.5) / spec.width as f32,
+                    spec.hovered,
+                    spec.selected,
+                    spec.placement,
+                )
+            } else {
+                0.
+            };
+            (mask * opacity, backdrop)
+        })
+        .collect();
     RgbaImage::from_fn(spec.width, spec.height, |x, y| {
         let source_x = x as i64 - left;
-        let pixel = if source_x >= 0 && source_x < picture_width as i64 {
-            *picture.get_pixel(source_x as u32, y)
+        let pixel = if source_x >= 0
+            && source_x < picture_width as i64
+            && y >= top
+            && y - top < picture.height()
+        {
+            *picture.get_pixel(source_x as u32, y - top)
         } else {
             Rgba([0; 4])
         };
-        let mask = if spec.tint.is_some() && !matches!(spec.placement, Placement::Account { .. }) {
-            0.3 + 0.7 * ((x as f32 + 0.5 - start) / transition).clamp(0., 1.)
-        } else {
-            1.
-        };
-        let opacity = match spec.placement {
-            Placement::Account { .. } => 0.4,
-            _ if spec.selected => 0.9,
-            _ => 0.6,
-        };
-        let image_alpha = pixel[3] as f32 / 255. * mask * opacity;
-        let backdrop = if spec.tint.is_some() {
-            gradient_alpha(
-                (x as f32 + 0.5) / spec.width as f32,
-                spec.hovered,
-                spec.selected,
-                spec.placement,
-            )
-        } else {
-            0.
-        };
+        let (mask_opacity, backdrop) = col_lut[x as usize];
+        let image_alpha = pixel[3] as f32 / 255. * mask_opacity;
         let alpha = image_alpha + backdrop * (1. - image_alpha);
         if alpha == 0. {
             return Rgba([0; 4]);
@@ -2055,6 +2093,35 @@ mod tests {
             },
         );
         assert!(selected.get_pixel(120, 10)[3] > image.get_pixel(120, 10)[3]);
+    }
+
+    #[test]
+    fn voice_regression_motif_fits_and_mask_reaches_the_right_edge() {
+        let art = RgbaImage::from_pixel(160, 32, Rgba([255, 0, 0, 255]));
+        for width in [80, 320] {
+            let spec = Spec {
+                width,
+                height: 32,
+                mask_start: 150f32.to_bits(),
+                scale: 1f32.to_bits(),
+                tint: Some(0x0000ff),
+                hovered: false,
+                selected: false,
+                placement: Placement::VoiceRow,
+            };
+            let out = compose_scaled(&art, spec);
+            assert_eq!(out, compose(&art, spec));
+            assert!(out.get_pixel(width - 1, 16)[0] > 200);
+            assert!(out.get_pixel(10, 16)[3] > 0);
+            if width == 80 {
+                assert_eq!(out.get_pixel(79, 7)[0], 0);
+                assert!(out.get_pixel(0, 8)[0] > 0);
+                assert_eq!(out.get_pixel(79, 24)[0], 0);
+            } else {
+                assert_eq!(out.get_pixel(159, 16)[0], 0);
+                assert!(out.get_pixel(160, 16)[0] > 0);
+            }
+        }
     }
 
     #[test]

@@ -545,6 +545,7 @@ impl Root {
         self.local_image_pins(&mut protected);
         protected.extend(self.gif_tiles.borrow().active_image_ids());
         protected.extend(self.member_avatars.borrow().active_image_ids());
+        protected.extend(self.active_call_banner_image_ids());
         for sku in self.nameplates.borrow().active_skus() {
             if let Some(image_id) = self.images.peek_id(&format!("nameplate:{sku}")) {
                 protected.insert(image_id);
@@ -1095,6 +1096,22 @@ impl Root {
                 .and_then(|channel| self.stores.dm_recipient(channel))
                 .map(|user| user.id),
         );
+        if let Some(call) = self.call.as_ref() {
+            for state in self.stores.voice_members(call.guild, call.channel) {
+                keep.insert(state.user_id);
+            }
+            if call.guild == 0
+                && let Some(dm_call) = self.stores.calls.get_call(call.channel)
+            {
+                keep.extend(dm_call.ringing.iter().copied());
+            }
+        }
+        let (shown_guild, shown_channel) = self.vv.shown_call;
+        if shown_channel != 0 {
+            for state in self.stores.voice_members(shown_guild, shown_channel) {
+                keep.insert(state.user_id);
+            }
+        }
         let chat_profile_plugin = super::plugin_hooks::message_pronouns::on()
             || super::plugin_hooks::show_badges_in_chat::on();
         let banners_plugin = super::plugin_hooks::banners_everywhere::config().is_some();

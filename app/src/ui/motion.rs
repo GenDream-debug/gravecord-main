@@ -2189,11 +2189,9 @@ pub fn driver() -> AnyElement {
                     // Only the main view's own drawing moves: its regions keep their frames.
                     RootWake::Main => paced(window, cx, wait, super::regions::wake_main),
                     // The main view's notify redraws every region (they observe it).
-                    RootWake::Root => paced(window, cx, now, super::regions::notify_root),
-                    RootWake::Everywhere => paced(window, cx, now, |cx| {
-                        super::regions::notify_root(cx);
-                        super::regions::notify_all(cx);
-                    }),
+                    RootWake::Root | RootWake::Everywhere => {
+                        paced(window, cx, now, super::regions::notify_root)
+                    }
                 }
             },
         )
@@ -2236,15 +2234,54 @@ fn paced(
     after: std::time::Duration,
     wake: impl FnOnce(&mut gpui::App) + 'static,
 ) {
+    thread_local! {
+        /// Deduplicates `paced()` timers per view so overlapping renders do not stack cascading wakes.
+        static PACED_PENDING: RefCell<HashMap<gpui::EntityId, Instant>> = RefCell::new(HashMap::new());
+    }
+    let visible = super::memory_release::window_effectively_visible(window);
+    if !cfg!(feature = "capture") && !visible {
+        return;
+    }
+    let min_interval = if cfg!(feature = "capture") {
+        Some(std::time::Duration::ZERO)
+    } else {
+        super::perf::min_frame_interval(window.is_window_active(), visible)
+    };
+    let Some(min_interval) = min_interval else {
+        return;
+    };
+    let after = after.max(min_interval);
+    let now = Instant::now();
     let wait = after
         + until_tick(
             window.refresh_interval(cx),
             super::gif_tiles::shared_epoch(),
-            Instant::now() + after,
+            now + after,
         );
+    let view = window.current_view();
+    let due = now + wait;
+    let should_spawn = PACED_PENDING.with(|pending| {
+        let mut pending = pending.borrow_mut();
+        match pending.get(&view) {
+            Some(&existing) if existing > now && existing <= due => false,
+            _ => {
+                pending.insert(view, due);
+                true
+            }
+        }
+    });
+    if !should_spawn {
+        return;
+    }
     window
         .spawn(cx, async move |cx| {
             cx.background_executor().timer(wait).await;
+            PACED_PENDING.with(|pending| {
+                let mut pending = pending.borrow_mut();
+                if pending.get(&view) == Some(&due) {
+                    pending.remove(&view);
+                }
+            });
             crate::latency::trigger(crate::latency::Trigger::Timer);
             let _ = cx.update(|_, cx| wake(cx));
         })

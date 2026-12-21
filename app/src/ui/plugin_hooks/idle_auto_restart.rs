@@ -51,8 +51,7 @@ impl Root {
         {
             return;
         }
-        if let Ok(exe) = std::env::current_exe() {
-            let _ = std::process::Command::new(exe).spawn();
+        if crate::relaunch::start_successor().is_ok() {
             cx.quit();
         }
     }

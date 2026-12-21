@@ -6,10 +6,22 @@
 use super::Root;
 use crate::net::Request;
 use dc_state::Id;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// 917445: a profile read is stale a minute after it ended (`6e4`).
 const STALE_MS: u64 = 60_000;
+/// Minimum spacing between automatic lazy banner profile fetches for call participants.
+const CALL_BANNER_GAP_MS: u64 = 450;
+
+pub(super) fn call_banner_route(user: Id, guild: Option<Id>) -> String {
+    let mut route = format!(
+        "/users/{user}/profile?type=popout&with_mutual_guilds=false&with_mutual_friends=false&with_mutual_friends_count=false"
+    );
+    if let Some(guild) = guild {
+        route.push_str(&format!("&guild_id={guild}"));
+    }
+    route
+}
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -31,6 +43,10 @@ struct Read {
 #[derive(Debug, Default)]
 pub(super) struct ProfileFetches {
     reads: HashMap<String, Read>,
+    call_banner_attempted: HashSet<(Id, Option<Id>)>,
+    call_banner_last_ms: u64,
+    call_banner_backoff_until_ms: u64,
+    call_banner_timer_armed: bool,
 }
 
 impl ProfileFetches {
@@ -64,6 +80,11 @@ impl ProfileFetches {
     /// `USER_PROFILE_FETCH_SUCCESS` / `_FAILURE`: the reads of `user` under way have ended, with `status` (0 for a
     /// success).
     fn ended(&mut self, user: Id, status: u16, now_ms: u64) {
+        if status == 429 {
+            self.call_banner_backoff_until_ms = self
+                .call_banner_backoff_until_ms
+                .max(now_ms.saturating_add(STALE_MS));
+        }
         for read in self.reads.values_mut() {
             if read.user == user && read.in_flight {
                 read.in_flight = false;
@@ -72,9 +93,159 @@ impl ProfileFetches {
             }
         }
     }
+
+    pub(super) fn needs_call_banner_fetch(
+        &self,
+        user: Id,
+        guild: Option<Id>,
+        has_local_banner: bool,
+        cached_profile: Option<&serde_json::Value>,
+    ) -> bool {
+        if user == 0 || has_local_banner || self.call_banner_attempted.contains(&(user, guild)) {
+            return false;
+        }
+        if let Some(body) = cached_profile
+            && body["fetch_failed"] != true
+        {
+            match guild {
+                None => return false,
+                Some(g) => {
+                    let cached_guild = body["guild_member_profile"]["guild_id"]
+                        .as_str()
+                        .and_then(|s| s.parse::<Id>().ok());
+                    if cached_guild == Some(g) {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    pub(super) fn take_due_call_banner(
+        &mut self,
+        queue: &[(Id, Option<Id>)],
+        now_ms: u64,
+        has_local: impl Fn(Id) -> bool,
+        needs_fetch: impl Fn(Id, Option<Id>) -> bool,
+    ) -> (Option<(Id, Option<Id>, String)>, Option<u64>) {
+        let mut pending: Vec<(Id, Option<Id>)> = Vec::new();
+        for &(user, guild) in queue {
+            if user == 0
+                || has_local(user)
+                || self.call_banner_attempted.contains(&(user, guild))
+                || !needs_fetch(user, guild)
+                || pending.contains(&(user, guild))
+            {
+                continue;
+            }
+            pending.push((user, guild));
+        }
+        let Some(&(user, guild)) = pending.first() else {
+            return (None, None);
+        };
+        if now_ms < self.call_banner_backoff_until_ms {
+            return (None, Some(self.call_banner_backoff_until_ms - now_ms));
+        }
+        let elapsed = now_ms.saturating_sub(self.call_banner_last_ms);
+        if self.call_banner_last_ms > 0 && elapsed < CALL_BANNER_GAP_MS {
+            return (None, Some(CALL_BANNER_GAP_MS - elapsed));
+        }
+        self.call_banner_attempted.insert((user, guild));
+        self.call_banner_last_ms = now_ms;
+        let next_wait = (pending.len() > 1).then_some(CALL_BANNER_GAP_MS);
+        (
+            Some((user, guild, call_banner_route(user, guild))),
+            next_wait,
+        )
+    }
 }
 
 impl Root {
+    /// Queues a lazy, deduplicated profile fetch for a call participant whose banner metadata is not cached yet.
+    pub(super) fn want_call_banner_profile(&self, user: Id, guild: Option<Id>) {
+        let has_local_banner = self.local_media(user, "banner").is_some();
+        let cached = self.fetched.get(&format!("profile:{user}"));
+        if !self
+            .profile_fetches
+            .needs_call_banner_fetch(user, guild, has_local_banner, cached)
+        {
+            return;
+        }
+        let mut wants = self.call_profile_wants.borrow_mut();
+        if !wants.contains(&(user, guild)) {
+            wants.push((user, guild));
+        }
+    }
+
+    /// Dispatches at most one queued call-banner profile fetch per tick with gentle rate limiting.
+    pub(super) fn flush_call_banner_profiles(&mut self, cx: &mut gpui::Context<Self>) {
+        let queue = std::mem::take(&mut *self.call_profile_wants.borrow_mut());
+        if queue.is_empty() {
+            return;
+        }
+        let now = now_ms();
+        let (due, next_wait) = {
+            let local = &self.local;
+            let images = &self.images;
+            let fetched = &self.fetched;
+            let owner = local.owner;
+            let sharing = crate::plugins::local_cosmetics::sharing_enabled();
+            let plugin_on = crate::plugin_on!("LocalCosmetics");
+            let has_local = |uid: Id| {
+                if !plugin_on {
+                    return false;
+                }
+                let allowed = owner == Some(uid)
+                    || (sharing && local.shared.entries.get(&uid).is_some_and(|e| !e.muted));
+                allowed
+                    && local
+                        .media
+                        .get(&(uid, "banner"))
+                        .is_some_and(|k| images.get(k).is_some())
+            };
+            let needs_fetch = |uid: Id, guild: Option<Id>| {
+                let body = fetched.get(&format!("profile:{uid}"));
+                if let Some(body) = body
+                    && body["fetch_failed"] != true
+                {
+                    match guild {
+                        None => return false,
+                        Some(g) => {
+                            let cached_guild = body["guild_member_profile"]["guild_id"]
+                                .as_str()
+                                .and_then(|s| s.parse::<Id>().ok());
+                            if cached_guild == Some(g) {
+                                return false;
+                            }
+                        }
+                    }
+                }
+                true
+            };
+            self.profile_fetches
+                .take_due_call_banner(&queue, now, has_local, needs_fetch)
+        };
+        if let Some((user, _guild, route)) = due {
+            self.fetch_user_profile(user, route);
+        }
+        if let Some(wait_ms) = next_wait
+            && !self.profile_fetches.call_banner_timer_armed
+        {
+            self.profile_fetches.call_banner_timer_armed = true;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(wait_ms.max(50)))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.profile_fetches.call_banner_timer_armed = false;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
     /// Reads `user`'s profile with `route` into `profile:<user>`, as `fetchProfile` decides.
     pub(super) fn fetch_user_profile(&mut self, user: Id, route: String) {
         let key = format!("profile:{user}");
@@ -141,5 +312,47 @@ mod tests {
         assert!(reads.start(7, ROUTE, false, 62_000));
         reads.ended(7, 500, 63_000);
         assert!(reads.start(7, ROUTE, false, 64_000));
+    }
+
+    #[test]
+    fn call_banner_hydration_deduplicates_skips_cached_and_rate_limits() {
+        let mut reads = ProfileFetches::default();
+        let no_banner = serde_json::json!({"user_profile": {"banner": null}});
+        assert!(!reads.needs_call_banner_fetch(7, None, true, None));
+        assert!(!reads.needs_call_banner_fetch(7, None, false, Some(&no_banner)));
+        assert!(reads.needs_call_banner_fetch(7, Some(99), false, Some(&no_banner)));
+
+        let guild_cached = serde_json::json!({
+            "user_profile": {"banner": null},
+            "guild_member_profile": {"guild_id": "99", "banner": null}
+        });
+        assert!(!reads.needs_call_banner_fetch(7, Some(99), false, Some(&guild_cached)));
+
+        let queue = [(1, None), (1, None), (2, Some(99))];
+        let (first, wait) = reads.take_due_call_banner(&queue, 1_000, |_| false, |_, _| true);
+        assert_eq!(first.map(|(u, _, _)| u), Some(1));
+        assert_eq!(wait, Some(CALL_BANNER_GAP_MS));
+
+        // Too soon for user 2.
+        let (second, wait) = reads.take_due_call_banner(&queue, 1_100, |_| false, |_, _| true);
+        assert!(second.is_none());
+        assert_eq!(wait, Some(CALL_BANNER_GAP_MS - 100));
+
+        // After gap, user 2 dispatches and queue is now exhausted.
+        let (third, wait) = reads.take_due_call_banner(&queue, 1_500, |_| false, |_, _| true);
+        assert_eq!(third.map(|(u, g, _)| (u, g)), Some((2, Some(99))));
+        assert_eq!(wait, None);
+
+        // User 1 and 2 are never re-requested even if passed again.
+        let (fourth, wait) = reads.take_due_call_banner(&queue, 99_000, |_| false, |_, _| true);
+        assert!(fourth.is_none());
+        assert_eq!(wait, None);
+
+        // 429 triggers backoff.
+        reads.ended(2, 429, 2_000);
+        let (blocked, wait) =
+            reads.take_due_call_banner(&[(3, None)], 5_000, |_| false, |_, _| true);
+        assert!(blocked.is_none());
+        assert_eq!(wait, Some(STALE_MS - 3_000));
     }
 }

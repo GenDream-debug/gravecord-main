@@ -175,18 +175,33 @@ fn writes() -> bool {
             || std::env::var("GRAVECORD_STORAGE_WRITE").as_deref() == Ok("1"))
 }
 
+static LOG_LOAD_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static LOG_BACKUP_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static LOG_WRITER: Mutex<()> = Mutex::new(());
+
+/// Blocks until any in-flight `messages.json` write finishes.
+pub(crate) fn flush() {
+    let _guard = LOG_WRITER.lock();
+}
+
 /// Writes a file beside and renames it over, off the UI thread; the newest content wins.
 fn write_file(path: PathBuf, bytes: Vec<u8>) {
     static PENDING: Mutex<Option<(PathBuf, Vec<u8>)>> = Mutex::new(None);
-    static WRITER: Mutex<()> = Mutex::new(());
     if !writes() {
+        return;
+    }
+    if LOG_LOAD_FAILED.load(std::sync::atomic::Ordering::Relaxed)
+        && path
+            .file_name()
+            .is_some_and(|name| name == std::ffi::OsStr::new(LOG_FILE))
+    {
         return;
     }
     if let Ok(mut pending) = PENDING.lock() {
         *pending = Some((path, bytes));
     }
     std::thread::spawn(|| {
-        let Ok(_writing) = WRITER.lock() else {
+        let Ok(_writing) = LOG_WRITER.lock() else {
             return;
         };
         let Some((path, bytes)) = PENDING.lock().ok().and_then(|mut pending| pending.take()) else {
@@ -195,9 +210,37 @@ fn write_file(path: PathBuf, bytes: Vec<u8>) {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
+        if path.exists()
+            && path
+                .file_name()
+                .is_some_and(|name| name == std::ffi::OsStr::new(LOG_FILE))
+            && !LOG_BACKUP_DONE.swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            let _ = std::fs::copy(&path, path.with_extension("json.bak"));
+        }
         let temporary = path.with_extension("json.tmp");
-        if std::fs::write(&temporary, bytes).is_ok() {
-            let _ = std::fs::rename(&temporary, &path);
+        let wrote = (|| -> std::io::Result<()> {
+            let mut file = std::fs::File::create(&temporary)?;
+            std::io::Write::write_all(&mut file, &bytes)?;
+            let _ = file.sync_all();
+            Ok(())
+        })();
+        if wrote.is_ok() {
+            let mut renamed = false;
+            for delay_ms in [0u64, 15, 40, 100] {
+                if delay_ms > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                }
+                if std::fs::rename(&temporary, &path).is_ok() {
+                    renamed = true;
+                    break;
+                }
+            }
+            if !renamed {
+                let _ = std::fs::remove_file(&temporary);
+            }
+        } else {
+            let _ = std::fs::remove_file(&temporary);
         }
     });
 }
@@ -269,11 +312,37 @@ fn with_records<R>(run: impl FnOnce(&mut HashMap<Id, Record>) -> R) -> R {
                 }
                 return HashMap::new();
             }
-            data_dir()
-                .and_then(|dir| std::fs::read(dir.join(LOG_FILE)).ok())
-                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-                .map(|value| read_records(&value))
-                .unwrap_or_default()
+            let Some(dir) = data_dir() else {
+                return HashMap::new();
+            };
+            let path = dir.join(LOG_FILE);
+            if !path.exists() {
+                return HashMap::new();
+            }
+            let mut read = None;
+            for delay_ms in [0u64, 15, 40, 100] {
+                if delay_ms > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                }
+                match std::fs::read(&path) {
+                    Ok(bytes) => {
+                        read = Some(bytes);
+                        break;
+                    }
+                    Err(_) => continue,
+                }
+            }
+            let Some(bytes) = read else {
+                LOG_LOAD_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+                return HashMap::new();
+            };
+            match serde_json::from_slice::<Value>(&bytes) {
+                Ok(value) => read_records(&value),
+                Err(_) => {
+                    LOG_LOAD_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+                    HashMap::new()
+                }
+            }
         });
         run(records)
     })

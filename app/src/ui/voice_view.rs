@@ -3,6 +3,12 @@
 //! `timeout: 2e3`), the More Options and tile Options menus, the disconnected state and the docked chat.
 //! Geometry is measured in `design/dom/channel/voice-view-*-darker-cozy.json`; the grid sizing is module 511205.
 
+mod chrome;
+pub(super) mod contract;
+pub(super) mod data_provider;
+mod focused;
+mod showcase;
+
 use super::lottie_icon::{self, Anim};
 use super::motion::{PopKind, PopSide, Popout as _};
 use super::tooltip::{Body, Side, Tip};
@@ -393,6 +399,8 @@ pub(super) enum StreamTilePhase {
     Loading,
     /// Frames.
     Picture,
+    Ended,
+    Failed,
 }
 
 /// The phase of a stream tile from what [`Root::stream_watch_progress`] says (`None` while not watched, else whether
@@ -404,6 +412,23 @@ pub(super) fn stream_tile_phase(progress: Option<bool>, picture: bool) -> Stream
         Some(_) if picture => StreamTilePhase::Picture,
         Some(false) => StreamTilePhase::Connecting,
         Some(true) => StreamTilePhase::Loading,
+    }
+}
+
+fn stream_phase(
+    progress: Option<bool>,
+    picture: bool,
+    ended: bool,
+    failed: bool,
+) -> StreamTilePhase {
+    if ended {
+        if failed {
+            StreamTilePhase::Failed
+        } else {
+            StreamTilePhase::Ended
+        }
+    } else {
+        stream_tile_phase(progress, picture)
     }
 }
 
@@ -436,6 +461,7 @@ fn stream_loading(width: f32, height: f32) -> AnyElement {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Menu {
     More,
+    Compact,
     /// The chevron of the tray's red button: the watched streams of others, each with Stop Watching.
     Watched,
     /// "Disconnect Actions" (module 984624 `exit-options`): End Event.
@@ -490,6 +516,9 @@ pub(super) struct State {
     pub activity_mini_timer: u64,
     /// The focused tile, if any (`selectedParticipant`).
     pub focus: video_tiles::Focus,
+    switcher: focused::Strip,
+    strip_state: chrome::StripState,
+    showcase_state: showcase::ShowcaseState,
     strip: video_tiles::FocusStrip,
     /// Full Screen: the call fills the window and the window fills the screen.
     pub fullscreen: bool,
@@ -535,6 +564,8 @@ pub(super) struct State {
     /// The tip was drawn last frame: it holds the call's idle off (`preventIdle("popup")`, module 246356).
     pub soundboard_nux_up: std::cell::Cell<bool>,
     pub(super) background: super::call_background::State,
+    focused_cache: data_provider::FocusedDataCache,
+    focused_fetcher: data_provider::FocusedProfileFetcher,
 }
 
 impl Default for State {
@@ -554,6 +585,9 @@ impl Default for State {
             activity_mini: false,
             activity_mini_timer: 0,
             focus: Default::default(),
+            switcher: Default::default(),
+            strip_state: Default::default(),
+            showcase_state: Default::default(),
             strip: video_tiles::FocusStrip::default(),
             fullscreen: false,
             members_hidden: false,
@@ -576,6 +610,8 @@ impl Default for State {
             soundboard_nux_timer: std::cell::Cell::new(false),
             soundboard_nux_up: std::cell::Cell::new(false),
             background: Default::default(),
+            focused_cache: Default::default(),
+            focused_fetcher: Default::default(),
             hovered_controls: HashSet::new(),
         }
     }
@@ -818,6 +854,158 @@ pub(super) fn grid_layout(count: usize, width: f32, height: f32) -> GridLayout {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct SplitCallGridLayout {
+    pub live_grid: Option<GridLayout>,
+    pub voice_grid: Option<GridLayout>,
+    pub mixed: bool,
+}
+
+pub(super) fn is_live_call_tile(person: &Participant) -> bool {
+    matches!(person.tile.kind, TileKind::Stream) || video_tiles::shows_video(&person.tile)
+}
+
+fn compact_card_grid(count: usize, width: f32, height: f32, max_w: f32, min_w: f32) -> GridLayout {
+    let n = count.max(1) as f32;
+    let available_w = (width - 16.).max(1.);
+    let available_h = (height - GRID_PAD * 2.).max(96.);
+    let base = grid_layout(count.max(1), width, height);
+    let tile_w = base
+        .tile_width
+        .clamp(min_w, max_w)
+        .min(available_w)
+        .floor()
+        .max(1.);
+    let tile_h = (tile_w * 0.64).clamp(118., 200.).round();
+    let columns = columns_for(tile_w, available_w).max(1.);
+    let rows = (n / columns).ceil();
+    let row_height = tile_h + TILE_GAP;
+    let centre = f32::max(0., available_h - row_height * rows) / 2.;
+    GridLayout {
+        columns: columns as usize,
+        rows: rows as usize,
+        tile_width: tile_w.round(),
+        tile_height: tile_h,
+        pad_top: GRID_PAD + centre,
+        pad_bottom: (GRID_PAD + centre - TILE_GAP).max(0.),
+    }
+}
+
+/// Tiered layout giving active live streams / webcams dominant space and keeping non-live
+/// voice-only participants as compact profile cards (never giant 16:9 billboards).
+pub(super) fn split_call_grid_layout(
+    live_count: usize,
+    voice_count: usize,
+    width: f32,
+    height: f32,
+) -> SplitCallGridLayout {
+    if live_count > 0 && voice_count > 0 {
+        let voice_h = (height * 0.24).clamp(108., 128.).round();
+        let strip_h = voice_h + 24.;
+        let live_h = (height - strip_h).max(180.);
+        let live_grid = grid_layout(live_count, width, live_h);
+        let available_w = (width - 32.).max(140.);
+        let voice_w = ((available_w - TILE_GAP * (voice_count.saturating_sub(1) as f32))
+            / voice_count as f32)
+            .clamp(148., 216.)
+            .round();
+        let columns = columns_for(voice_w, (width - 16.).max(voice_w)).max(1.) as usize;
+        let rows = voice_count.div_ceil(columns);
+        let voice_grid = GridLayout {
+            columns,
+            rows,
+            tile_width: voice_w,
+            tile_height: voice_h,
+            pad_top: 8.,
+            pad_bottom: 12.,
+        };
+        SplitCallGridLayout {
+            live_grid: Some(live_grid),
+            voice_grid: Some(voice_grid),
+            mixed: true,
+        }
+    } else if live_count > 0 {
+        SplitCallGridLayout {
+            live_grid: Some(grid_layout(live_count, width, height)),
+            voice_grid: None,
+            mixed: false,
+        }
+    } else {
+        SplitCallGridLayout {
+            live_grid: None,
+            voice_grid: Some(compact_card_grid(
+                voice_count.max(1),
+                width,
+                height,
+                316.,
+                156.,
+            )),
+            mixed: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct CallProfileCardLayout {
+    pub banner_h: f32,
+    pub avatar_size: super::member_avatars::Size,
+    pub avatar_px: f32,
+    pub avatar_top: f32,
+    pub ring_spread: f32,
+    pub pill_height: f32,
+    pub pill_font: f32,
+    pub pill_line_height: f32,
+    pub bottom_inset: f32,
+    pub show_pill: bool,
+}
+
+/// Geometry for non-live call participant tiles: compact top banner strip + prominently centered
+/// circular avatar overlapping the banner seam + readable bottom name pill without collision.
+pub(super) fn call_profile_card_layout(tile_width: f32, tile_height: f32) -> CallProfileCardLayout {
+    let banner_h = (tile_height * 0.44).round().clamp(34., 90.);
+    let (bottom_inset, pill_height, pill_font, pill_line_height) = if tile_height >= 164. {
+        (10., 26., 13., 17.)
+    } else if tile_height >= 116. {
+        (8., 22., 12., 16.)
+    } else {
+        (6., 20., 11., 14.)
+    };
+    let show_pill = tile_width > 104.;
+    let footer_reserve = if show_pill {
+        pill_height + bottom_inset + 4.
+    } else {
+        bottom_inset
+    };
+    let (avatar_size, avatar_px, ring_spread) = if tile_height >= 164. && tile_width >= 220. {
+        (super::member_avatars::Size::Profile, 80., 3.5)
+    } else if tile_height >= 122. && tile_width >= 152. {
+        (super::member_avatars::Size::PanelTile, 72., 3.0)
+    } else if tile_height >= 96. && tile_width >= 128. {
+        (super::member_avatars::Size::CallTile, 48., 2.5)
+    } else {
+        (super::member_avatars::Size::Chat, 40., 2.0)
+    };
+    let desired_top = (banner_h - avatar_px * 0.46).round().max(6.);
+    let max_top = (tile_height - footer_reserve - avatar_px).max(4.);
+    let avatar_top = desired_top.min(max_top);
+    CallProfileCardLayout {
+        banner_h,
+        avatar_size,
+        avatar_px,
+        avatar_top,
+        ring_spread,
+        pill_height,
+        pill_font,
+        pill_line_height,
+        bottom_inset,
+        show_pill,
+    }
+}
+
+pub(super) fn stream_badge_visible(stream_tile: bool, is_focus: bool) -> bool {
+    stream_tile && !is_focus
+}
+
 /// What a tile shows behind its name.
 #[derive(Clone, Copy)]
 pub(super) enum TileMedia {
@@ -1001,6 +1189,92 @@ impl PersistedFullView {
     }
 }
 
+/// Layout metrics for a call participant tile's bottom-left avatar + username pill + optional right action button.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct CallTileBottomLayout {
+    pub avatar_size: super::member_avatars::Size,
+    pub avatar_px: f32,
+    pub inset: f32,
+    pub gap: f32,
+    pub pill_height: f32,
+    pub pill_font: f32,
+    pub pill_line_height: f32,
+    pub ring_spread: f32,
+    pub name_max_width: f32,
+    pub show_pill: bool,
+}
+
+pub(super) fn call_tile_bottom_layout(
+    tile_width: f32,
+    tile_height: f32,
+    has_right_control: bool,
+    has_avatar: bool,
+) -> CallTileBottomLayout {
+    let (avatar_size, avatar_px, inset, gap, pill_height, pill_font, pill_line_height, ring_spread) =
+        if tile_height >= 210. && tile_width >= 320. {
+            (
+                super::member_avatars::Size::CallTile,
+                48.,
+                12.,
+                10.,
+                32.,
+                15.,
+                19.,
+                3.0,
+            )
+        } else if tile_height >= 140. && tile_width >= 220. {
+            (
+                super::member_avatars::Size::Chat,
+                40.,
+                10.,
+                8.,
+                30.,
+                14.,
+                18.,
+                3.0,
+            )
+        } else if tile_height >= 96. && tile_width >= 150. {
+            (
+                super::member_avatars::Size::Member,
+                32.,
+                8.,
+                8.,
+                26.,
+                13.,
+                17.,
+                2.5,
+            )
+        } else {
+            (
+                super::member_avatars::Size::Small24,
+                24.,
+                6.,
+                6.,
+                24.,
+                12.,
+                16.,
+                2.0,
+            )
+        };
+    let right_reserved = if has_right_control { 32. + gap } else { 0. };
+    let avatar_reserved = if has_avatar { avatar_px + gap } else { 0. };
+    let available_pill = (tile_width - 2. * inset - avatar_reserved - right_reserved).max(0.);
+    let name_max_width = (available_pill - 36.).max(0.);
+    let show_pill = tile_width > 110. && available_pill >= 28.;
+    CallTileBottomLayout {
+        avatar_size,
+        avatar_px,
+        inset,
+        gap,
+        pill_height,
+        pill_font,
+        pill_line_height,
+        ring_spread,
+        name_max_width,
+        show_pill,
+    }
+}
+
 impl Root {
     /// Persists full-view channel preferences to `storage.json` unless `GRAVECORD_NO_SETTINGS_WRITE` blocks writes.
     pub(super) fn save_channel_full_view(&self) {
@@ -1124,7 +1398,7 @@ impl Root {
         cx.notify();
     }
 
-    /// One redraw a second while in a call, for the timers.
+    /// One redraw a second while in a call, for the timers; pauses when hidden and wakes only call regions.
     pub(super) fn start_voice_tick(&mut self, cx: &mut Context<Self>) {
         if self.vv.ticking {
             return;
@@ -1137,8 +1411,16 @@ impl Root {
                     let keep = this.call.is_some();
                     if !keep {
                         this.vv.ticking = false;
+                    } else if super::motion::window_visible() {
+                        super::regions::wake_main(cx);
+                        super::regions::wake_kinds(
+                            cx,
+                            &[
+                                super::regions::Kind::Sidebar,
+                                super::regions::Kind::UserPanel,
+                            ],
+                        );
                     }
-                    cx.notify();
                     keep
                 }) else {
                     return;
@@ -1265,12 +1547,20 @@ impl Root {
     #[cfg(feature = "capture")]
     pub(crate) fn stream_tile_phase_name(&self, owner: u64) -> &'static str {
         let (guild, channel) = self.vv.shown_call;
-        let picture = self
-            .participants(guild, channel)
+        let people = self.participants(guild, channel);
+        let source = people
             .iter()
-            .find(|person| person.tile.user == owner && person.tile.kind == TileKind::Stream)
-            .is_some_and(|person| matches!(self.tile_media_for(person), TileMedia::Video(_)));
-        match stream_tile_phase(self.stream_watch_progress(owner), picture) {
+            .find(|person| person.tile.user == owner && person.tile.kind == TileKind::Stream);
+        let picture =
+            source.is_some_and(|person| matches!(self.tile_media_for(person), TileMedia::Video(_)));
+        match stream_phase(
+            self.stream_watch_progress(owner),
+            picture,
+            source.is_some_and(|p| p.ended),
+            self.video.ended_failed,
+        ) {
+            StreamTilePhase::Ended => "ended",
+            StreamTilePhase::Failed => "failed",
             StreamTilePhase::Preview => "preview",
             StreamTilePhase::Connecting => "connecting",
             StreamTilePhase::Loading => "loading",
@@ -1357,7 +1647,14 @@ impl Root {
         super::motion::value(
             super::motion::key(&("call-idle-fade", self.vv.popout_render)),
             target,
-            super::motion::css(200., super::motion::Ease::EaseInOut),
+            super::motion::css(
+                if self.vv.shown_call.0 != 0 && !self.vv.popout_render {
+                    150.
+                } else {
+                    200.
+                },
+                super::motion::Ease::EaseInOut,
+            ),
         )
     }
 
@@ -1446,17 +1743,120 @@ impl Root {
 
     /// Nitro profile theme gradient for voice/video tiles (modules 697682 and 991988 `VIDEO_TILE_BACKGROUND`):
     /// `linear-gradient(mix(primary 20%, modal_bg), mix(secondary 60%, modal_bg))`.
-    fn tile_theme_gradient(&self, user: &User) -> Option<gpui::Background> {
-        let body = self.fetched.get(&format!("profile:{}", user.id))?;
-        let colors = body["user_profile"]["theme_colors"].as_array()?;
-        let primary = colors.first()?.as_u64()? as u32;
-        let secondary = colors.get(1)?.as_u64()? as u32;
+    pub(super) fn tile_theme_gradient(&self, user: &User) -> Option<gpui::Background> {
+        let (primary, secondary) = if let Some([a, b]) = self
+            .local_cosmetics_for(user.id)
+            .and_then(|c| c.theme_colors)
+        {
+            (a, b)
+        } else {
+            let body = self.fetched.get(&format!("profile:{}", user.id))?;
+            let colors = body["user_profile"]["theme_colors"].as_array()?;
+            (
+                colors.first()?.as_u64()? as u32,
+                colors.get(1)?.as_u64()? as u32,
+            )
+        };
         let (top, bottom) = video_tile_theme_stops(primary, secondary, mid("--modal-background"));
         Some(linear_gradient(
             180.,
             linear_color_stop(top, 0.),
             linear_color_stop(bottom, 1.),
         ))
+    }
+
+    /// Circular avatar anchored in the bottom-left corner of a call tile, with the speaking ring
+    /// drawn BEHIND the avatar and its decoration overhang preserved cleanly inside the tile margin.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn call_tile_bottom_avatar(
+        &self,
+        user: &User,
+        guild: Option<Id>,
+        speaking: bool,
+        playing_soundboard: bool,
+        outside: bool,
+        metrics: CallTileBottomLayout,
+        tile_scope: &'static str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let focused = super::motion::window_active();
+        let plays = super::avatar_play::user_tile_plays(
+            speaking,
+            focused,
+            false,
+            super::motion::reduced(),
+            self.pref_on("animate_gifs", true),
+        );
+        let side = super::cdn::side_for(metrics.avatar_px, self.ui_scale.get());
+        let (still_key, _) = self.guild_avatar_source_at(user, guild, side);
+        let (row_key, _) = self.guild_avatar_source_in(user, guild);
+        let loading = self.images.get(&still_key).is_none() && self.images.get(&row_key).is_none();
+        let ring_color = if (speaking || playing_soundboard) && !outside {
+            Some(if playing_soundboard {
+                mid("--brand-500")
+            } else {
+                mid("--status-speaking")
+            })
+        } else {
+            None
+        };
+        let avatar = self.call_tile_avatar(
+            user,
+            super::member_avatars::AvatarOptions {
+                guild,
+                status: super::member_avatars::HIDDEN_STATUS,
+                size: metrics.avatar_size,
+                probe: false,
+                hovered: false,
+                only_animate_decoration_on_hover: super::avatar_play::user_tile_decoration_on_hover(
+                    speaking, focused, false,
+                ),
+                typing: false,
+                avatar_override: None,
+                decoration_override: None,
+                speaking_ring: None,
+                tile_scope,
+            },
+            plays,
+            cx,
+        );
+        div()
+            .relative()
+            .flex_none()
+            .size(px(metrics.avatar_px))
+            // Speaking ring rendered strictly behind the avatar and decoration.
+            .when_some(ring_color, |this, ring| {
+                this.child(
+                    div()
+                        .absolute()
+                        .inset(px(-metrics.ring_spread))
+                        .rounded_full()
+                        .border(px(metrics.ring_spread))
+                        .border_color(ring)
+                        .child(
+                            div()
+                                .size_full()
+                                .rounded_full()
+                                .border_1()
+                                .border_color(mid("--background-base-lower")),
+                        ),
+                )
+            })
+            .when(loading, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded_full()
+                        .bg(color("--background-mod-strong"))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon("sb_discord", metrics.avatar_px * 0.5, "--text-muted")),
+                )
+            })
+            .child(avatar)
+            .into_any_element()
     }
 
     fn call_member_name(&self, guild: Option<Id>, user: &User) -> String {
@@ -1700,6 +2100,7 @@ impl Root {
         // `showParticipants: participantsOpen && (!j || N)` of module 540462, `j` being the layouts that share the
         // column with the chat (`MINIMUM`, `NORMAL`): there the focused tile has the whole area to itself.
         let strip_shown = !self.vv.members_hidden
+            && !(self.vv.fullscreen && self.vv.shown_call.0 != 0)
             && height > 384.
             && width >= 140.
             && !others.is_empty()
@@ -2013,11 +2414,15 @@ impl Root {
         }
         self.watch_call_idle(cx);
         let chat = guild != 0 && self.vv.chat_open.contains(&channel);
-        let (chat_room, chat_width) = voice_chat_layout(width, chat);
+        let (chat_room, chat_width) = if guild != 0 && !self.stage_view_open() {
+            focused::guild_chat(width, chat)
+        } else {
+            voice_chat_layout(width, chat)
+        };
         let stage_width = (width - chat_room).max(1.);
         let body = self
             .stage_fullscreen_body(guild, channel, stage_width, cx)
-            .unwrap_or_else(|| self.call_view(guild, channel, stage_width, height, cx));
+            .unwrap_or_else(|| self.call_view(guild, channel, stage_width, height, window, cx));
         let mut layer = div()
             .id("call-fullscreen")
             .occlude()
@@ -2066,7 +2471,11 @@ impl Root {
         // The docked chat sits beside the call when there is room for both (550px for the call beside
         // 450px chat, per modules 540462 and 812771); on narrower windows it floats over the right edge.
         let total_width = self.call_column_width(0.);
-        let (chat_room, chat_width) = voice_chat_layout(total_width, chat);
+        let (chat_room, chat_width) = if in_call {
+            focused::guild_chat(total_width, chat)
+        } else {
+            voice_chat_layout(total_width, chat)
+        };
         let width = (total_width - chat_room).max(1.);
         let height = self.call_column_height(window, cx);
         let body = if in_call && self.call_popped_out() {
@@ -2075,7 +2484,7 @@ impl Root {
             // Full Screen draws the call in its own layer; a second copy here would open every menu twice.
             div().into_any_element()
         } else if in_call {
-            self.call_view(guild, channel, width, height, cx)
+            self.call_view(guild, channel, width, height, window, cx)
         } else {
             self.disconnected_view(guild, channel, width, height, cx)
         };
@@ -2113,7 +2522,20 @@ impl Root {
                     .child(body),
             );
         if chat {
-            view = view.child(self.voice_chat_panel(guild, channel, chat_width, cx));
+            let panel = self.voice_chat_panel(guild, channel, chat_width, cx);
+            view = if in_call && chat_room == 0. && self.vv.focus.tile.is_some() {
+                view.child(
+                    div()
+                        .absolute()
+                        .top(px(50.))
+                        .bottom(px(78.))
+                        .left_0()
+                        .right_0()
+                        .child(panel),
+                )
+            } else {
+                view.child(panel)
+            };
         }
         view.into_any_element()
     }
@@ -2124,9 +2546,13 @@ impl Root {
         channel: Id,
         width: f32,
         height: f32,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let outside = self.vv.outside;
+        if width >= 720. && self.vv.menu == Some(Menu::Compact) {
+            self.vv.menu = None;
+        }
         // `FULL_SCREEN` and `NO_CHAT` (the popped-out window is always one of them) have no external header.
         let no_external_header = self.vv.fullscreen || self.dmc.no_chat || self.vv.popout_render;
         let shown = self.controls_shown();
@@ -2158,7 +2584,16 @@ impl Root {
             .into_iter()
             .map(|person| ((person.tile.user, person.tile.kind), person))
             .collect();
-        let order = video_tiles::select(candidates, show_non_video);
+        // Grid filtering must not remove the voice half of a selected camera as it turns off.
+        let switching = guild != 0
+            && !outside
+            && !self.vv.popout_render
+            && self
+                .vv
+                .focus
+                .tile
+                .is_some_and(|key| by_key.contains_key(&key));
+        let order = video_tiles::select(candidates, show_non_video || switching);
         let mut by_key = by_key;
         let people: Vec<Participant> = order
             .iter()
@@ -2212,7 +2647,14 @@ impl Root {
         if activity_stage {
             self.activities.stage_seen = true;
         }
-        let members_toggle = (!activity_stage)
+        let guild_focus =
+            guild != 0 && !self.vv.popout_render && focused.is_some() && !activity_stage;
+        let windowed = guild_focus && !self.vv.fullscreen;
+        let compact = windowed && focused::compact_chooser(width, height);
+        if !compact && !outside && !self.vv.popout_render {
+            self.vv.switcher.chooser_open = false;
+        }
+        let members_toggle = (!activity_stage && !guild_focus)
             .then_some(focused)
             .flatten()
             .and_then(|index| self.focus_members_toggle(&people, index, width, height, shown, cx));
@@ -2232,7 +2674,11 @@ impl Root {
                 super::activity_host::VoiceAppSurfaceState::Launched,
             )
         } else if let Some(index) = focused {
-            self.focus_body(&people, index, width, height, cx)
+            if guild_focus {
+                self.guild_focus_body(&people, index, width, height, window, cx)
+            } else {
+                self.focus_body(&people, index, width, height, cx)
+            }
         } else if people.is_empty() && hides_participants {
             self.no_video_view(width, height, cx)
         } else {
@@ -2252,51 +2698,162 @@ impl Root {
                 .into_iter()
                 .cloned()
                 .collect();
-            let count = (people.len() + channel_activities.len() + usize::from(card)).max(1);
-            let layout = grid_layout(count, width, height);
+            let mut live_people: Vec<&Participant> = Vec::new();
+            let mut voice_people: Vec<&Participant> = Vec::new();
+            let guild_grid = guild != 0 && !self.vv.popout_render && !outside;
+            for person in &people {
+                if is_live_call_tile(person) {
+                    live_people.push(person);
+                } else {
+                    voice_people.push(person);
+                }
+            }
+            let voice_extras = channel_activities.len() + usize::from(card);
+            let split = split_call_grid_layout(
+                live_people.len(),
+                voice_people.len() + voice_extras,
+                width,
+                height,
+            );
             if card {
                 self.request_image(ART_URL.to_owned(), ART_URL.to_owned());
             }
-            let mut tiles: Vec<AnyElement> = people
-                .iter()
-                .map(|person| self.tile(person, layout, false, cx))
-                .collect();
-            for inst in &channel_activities {
-                tiles.push(self.activity_grid_tile(inst, guild, channel, layout, cx));
+            let pack_rows = |mut tiles: Vec<AnyElement>, layout: GridLayout| -> Vec<AnyElement> {
+                let mut rows = Vec::new();
+                while !tiles.is_empty() {
+                    let take = layout.columns.min(tiles.len());
+                    let row: Vec<AnyElement> = tiles.drain(..take).collect();
+                    let row_width = take as f32 * layout.tile_width + (take as f32 - 1.) * TILE_GAP;
+                    let indent = row_indent(width, row_width);
+                    rows.push(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .w_full()
+                            .pl(px(indent))
+                            .gap(px(TILE_GAP))
+                            .children(row)
+                            .into_any_element(),
+                    );
+                }
+                rows
+            };
+            if split.mixed
+                && let (Some(live_layout), Some(voice_layout)) = (split.live_grid, split.voice_grid)
+            {
+                let live_tiles: Vec<AnyElement> = live_people
+                    .iter()
+                    .map(|person| self.tile(person, live_layout, false, cx))
+                    .collect();
+                let mut voice_tiles: Vec<AnyElement> = voice_people
+                    .iter()
+                    .map(|person| self.tile(person, voice_layout, false, cx))
+                    .collect();
+                for inst in &channel_activities {
+                    voice_tiles.push(self.activity_grid_tile(
+                        inst,
+                        guild,
+                        channel,
+                        voice_layout,
+                        cx,
+                    ));
+                }
+                if card {
+                    voice_tiles.push(self.render_compact_invite_strip_tile(voice_layout, cx));
+                }
+                let live_rows = pack_rows(live_tiles, live_layout);
+                let voice_rows = if guild_grid {
+                    vec![
+                        div()
+                            .id("voice-grid-strip")
+                            .w_full()
+                            .flex()
+                            .gap(px(TILE_GAP))
+                            .when(voice_tiles.len() <= voice_layout.columns, |d| {
+                                d.justify_center()
+                            })
+                            .overflow_x_scroll()
+                            .children(voice_tiles)
+                            .into_any_element(),
+                    ]
+                } else {
+                    pack_rows(voice_tiles, voice_layout)
+                };
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .flex_col()
+                    .justify_between()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h(px(0.))
+                            .px(px(8.))
+                            .pt(px(if guild_grid {
+                                (live_layout.pad_top - 6.).max(50.)
+                            } else {
+                                live_layout.pad_top
+                            }))
+                            .pb(px(8.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(TILE_GAP))
+                            .overflow_hidden()
+                            .children(live_rows),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .px(px(8.))
+                            .pt(px(voice_layout.pad_top))
+                            .pb(px(if guild_grid {
+                                74.
+                            } else {
+                                voice_layout.pad_bottom
+                            }))
+                            .border_t_1()
+                            .border_color(gpui::rgba(0xffffff14))
+                            .bg(gpui::rgba(0x00000028))
+                            .flex()
+                            .flex_col()
+                            .gap(px(TILE_GAP))
+                            .children(voice_rows),
+                    )
+                    .into_any_element()
+            } else {
+                let layout = split
+                    .live_grid
+                    .or(split.voice_grid)
+                    .unwrap_or_else(|| grid_layout(1, width, height));
+                let mut tiles: Vec<AnyElement> = live_people
+                    .iter()
+                    .chain(voice_people.iter())
+                    .map(|person| self.tile(person, layout, false, cx))
+                    .collect();
+                for inst in &channel_activities {
+                    tiles.push(self.activity_grid_tile(inst, guild, channel, layout, cx));
+                }
+                if card {
+                    tiles.push(self.render_grid_invite_card(layout, guild_grid, cx));
+                }
+                let rows = pack_rows(tiles, layout);
+                div()
+                    .absolute()
+                    .inset_0()
+                    .px(px(8.))
+                    .pt(px(layout.pad_top))
+                    .pb(px(layout.pad_bottom.max(0.)))
+                    .flex()
+                    .flex_col()
+                    .gap(px(TILE_GAP))
+                    .id("call-grid-rows")
+                    .when(guild_grid, |d| d.overflow_y_scroll())
+                    .when(!guild_grid, |d| d.overflow_hidden())
+                    .children(rows)
+                    .into_any_element()
             }
-            if card {
-                tiles.push(self.voice_invite_card(layout, cx));
-            }
-            let mut rows = Vec::new();
-            while !tiles.is_empty() {
-                let take = layout.columns.min(tiles.len());
-                let row: Vec<AnyElement> = tiles.drain(..take).collect();
-                // Chromium paints a row centred on a half pixel (582.5 for one 490px tile in 889) at the next whole one.
-                let row_width = take as f32 * layout.tile_width + (take as f32 - 1.) * TILE_GAP;
-                let indent = row_indent(width, row_width);
-                rows.push(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .w_full()
-                        .pl(px(indent))
-                        .gap(px(TILE_GAP))
-                        .children(row)
-                        .into_any_element(),
-                );
-            }
-            div()
-                .absolute()
-                .inset_0()
-                .px(px(8.))
-                .pt(px(layout.pad_top))
-                .pb(px(layout.pad_bottom.max(0.)))
-                .flex()
-                .flex_col()
-                .gap(px(TILE_GAP))
-                .overflow_hidden()
-                .children(rows)
-                .into_any_element()
         };
         if outside {
             // `disableGradients: !inCall`, and the bottom centre is the join buttons of the caller; tile context menus
@@ -2311,20 +2868,32 @@ impl Root {
         div()
             .absolute()
             .inset_0()
+            .when(guild != 0 && !self.vv.popout_render, |d| {
+                d.bg(focused::surface(false))
+            })
             .child(grid)
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .opacity(self.call_idle_t(shown))
-                    .child(fade(true))
-                    .child(fade(false)),
-            )
+            .when(!windowed, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .opacity(self.call_idle_t(shown))
+                        .child(fade(true))
+                        .child(fade(false)),
+                )
+            })
             .children(members_toggle)
             .when(own_header(guild, no_external_header), |this| {
                 // `q` of module 416528: with the non-video participants hidden, the header counts the users.
                 let members = (!show_non_video).then_some(user_count);
-                this.child(self.call_header(channel, shown, focus_head, members, cx))
+                this.child(self.call_header(
+                    channel,
+                    shown,
+                    focus_head,
+                    members,
+                    windowed.then_some((width, user_count, compact)),
+                    cx,
+                ))
             })
             .children(activity_stage.then(|| self.activity_leave_button(cx)))
             .child(self.call_bar(guild, channel, width, shown, cx))
@@ -2632,29 +3201,45 @@ impl Root {
         // `overlayButtonContainer_7NOr2f.idle_7NOr2f{opacity:0}` (stylesheet 655282): the buttons go while the call is
         // idle. Module 175203 leaves the stream icon and the name out of the title then but still pushes the mute or
         // deafen mark, and `experimentOverlayTitle_7NOr2f:empty{opacity:0}` hides a title left with nothing.
-        let idle = self.call_idle() && !self.vv.outside;
-        // Modules 345812 and 175203: compact insets keep the name
-        // below Watch on small tiles. At the smallest size omit the row.
-        let compact = layout.tile_width <= 220.;
-        let title_padding = if compact { 80. } else { 88. };
+        let guild_tile =
+            self.vv.shown_call.0 != 0 && !self.vv.popout_render && !self.vv.outside && !preview;
+        let idle =
+            self.call_idle() && !self.vv.outside && !(guild_tile && !is_live_call_tile(person));
+        let outside = self.vv.outside;
+        let media = self.tile_media_for(person);
+        let video = matches!(media, TileMedia::Video(_));
+        let is_avatar_tile = matches!(media, TileMedia::Avatar) && !person.hidden && !person.ended;
+        let selected = self.vv.focus.tile == Some((user_id, kind));
+        let is_focus = selected && !preview;
+        let zoom_controls = stream_tile && is_focus && video;
+        let has_right_control = !is_focus && !(!outside && zoom_controls);
+        let metrics = call_tile_bottom_layout(
+            layout.tile_width,
+            layout.tile_height,
+            has_right_control,
+            is_avatar_tile,
+        );
         let mark = person.marks.tile().filter(|_| !stream_tile);
         let pill = div()
-            .h(px(if compact { 30. } else { 32. }))
+            .min_w(px(0.))
+            .max_w_full()
+            .h(px(metrics.pill_height))
             .flex()
             .items_center()
             .when(idle && mark.is_none(), |this| this.opacity(0.))
             .child(
                 div()
-                    .h(px(if compact { 30. } else { 32. }))
+                    .min_w(px(0.))
+                    .max_w_full()
+                    .h(px(metrics.pill_height))
                     .px(px(8.))
-                    .py(px(6.))
                     .rounded(px(8.))
                     .bg(mid("--control-overlay-secondary-background-default"))
                     .flex()
                     .items_center()
                     .gap(px(4.))
-                    .text_size(px(if compact { 14. } else { 16. }))
-                    .line_height(px(if compact { 18. } else { 20. }))
+                    .text_size(px(metrics.pill_font))
+                    .line_height(px(metrics.pill_line_height))
                     .text_color(mid("--control-overlay-secondary-text-default"))
                     .when(stream_tile && !idle, |this| {
                         this.child(mid_icon(
@@ -2671,7 +3256,8 @@ impl Root {
                     .when(!idle, |this| {
                         this.child(
                             div()
-                                .max_w(px((layout.tile_width - title_padding).max(16.)))
+                                .min_w(px(0.))
+                                .max_w(px(metrics.name_max_width.max(16.)))
                                 .truncate()
                                 .child(person.tile.name.clone()),
                         )
@@ -2716,14 +3302,13 @@ impl Root {
                 16.,
                 "--control-overlay-secondary-text-default",
             ));
-        let outside = self.vv.outside;
-        let media = self.tile_media_for(person);
-        let video = matches!(media, TileMedia::Video(_));
-        let phase = stream_tile_phase(
+        let phase = stream_phase(
             stream_tile
                 .then(|| self.stream_watch_progress(user_id))
                 .flatten(),
             video,
+            person.ended,
+            self.video.ended_failed,
         );
         let waiting =
             stream_tile && phase == StreamTilePhase::Preview && !person.hidden && !person.ended;
@@ -2751,34 +3336,50 @@ impl Root {
         };
         let (background, theme_gradient) = if stream_tile || video_tiles::shows_video(&person.tile)
         {
-            (mid("--primary-700"), None)
+            (gpui::rgba(0x000000ff), None)
         } else {
             (
                 self.tile_color(&person.user, cx),
                 self.tile_theme_gradient(&person.user),
             )
         };
-        // Not in the pinned client: USRBG's banner behind a tile without video (`plugin_hooks/usrbg.rs`).
-        let usrbg = (!stream_tile && !video_tiles::shows_video(&person.tile))
-            .then(|| super::plugin_hooks::usrbg_voice_background(user_id))
-            .flatten()
-            .and_then(|url| match self.images.get(&url).cloned() {
-                Some(image) => Some(image),
-                None => {
-                    self.want_image(url.clone(), url, cx);
-                    None
-                }
-            })
-            .map(|image| {
-                gpui::img(image)
-                    .absolute()
-                    .size_full()
-                    .object_fit(gpui::ObjectFit::Cover)
-            });
-        // The focused stream's quality and LIVE sit in the header instead.
-        let selected = self.vv.focus.tile == Some((user_id, kind));
-        let is_focus = selected && !preview;
-        let zoom_controls = stream_tile && is_focus && video;
+        let guild = (self.vv.shown_call.0 != 0)
+            .then_some(self.vv.shown_call.0)
+            .or_else(|| self.call.as_ref().map(|c| c.guild).filter(|&g| g != 0));
+        let hero = guild_tile && is_focus && is_avatar_tile;
+        let inline = hero && focused::inline_identity(layout.tile_width, layout.tile_height);
+        let card_layout = is_avatar_tile.then(|| {
+            if hero {
+                focused::hero(layout.tile_width, layout.tile_height)
+            } else {
+                call_profile_card_layout(layout.tile_width, layout.tile_height)
+            }
+        });
+        let base = if guild_tile {
+            focused::surface(!hero)
+        } else {
+            mid("--background-base-lower")
+        };
+        let (mut banner_layer, mut banner_scrim) = if let Some(card) = card_layout {
+            self.want_call_banner_profile(user_id, guild);
+            let layer = self
+                .call_tile_banner_layer(
+                    user_id,
+                    guild,
+                    tag,
+                    layout.tile_width,
+                    card.banner_h,
+                    8.,
+                    cx,
+                )
+                .or_else(|| {
+                    self.full_vc_avatar(&person.user, guild, (layout.tile_width, card.banner_h))
+                });
+            let scrim = chrome::tile_banner_scrim(base, inline, guild_tile);
+            (layer, Some(scrim))
+        } else {
+            (None, None)
+        };
         // Module 555148's stream tile (not focused) and 83982's tile of our own camera carry the AV warning of
         // module 275731 / 289552 (`av_errors`).
         let own_camera_tile =
@@ -2790,7 +3391,9 @@ impl Root {
         } else {
             None
         };
-        let has_indicators = stream.as_ref().filter(|_| !is_focus).is_some();
+        let show_stream_badge = stream_badge_visible(stream_tile, is_focus);
+        let show_cam_badge = !stream_tile && video_tiles::shows_video(&person.tile) && !is_focus;
+        let has_indicators = show_stream_badge || show_cam_badge;
         let (mut warning, camera_warning) = if has_indicators {
             (warning, None)
         } else {
@@ -2806,43 +3409,62 @@ impl Root {
                 }),
             )
         };
-        let indicators = stream.as_ref().filter(|_| !is_focus).map(|stream| {
-            let pill = |text: String, fill: &'static str| {
+        let indicators = if show_stream_badge {
+            let quality = stream.as_ref().and_then(|s| s.label.clone());
+            let has_quality = quality.is_some();
+            let live = div()
+                .h(px(20.))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .bg(gpui::rgb(0xF23F42))
+                .text_size(px(11.))
+                .line_height(px(14.))
+                .font_weight(FontWeight(700.))
+                .text_color(rgba(0xffffffff))
+                .rounded_r(px(10.))
+                .when(!has_quality, |d| d.rounded_l(px(10.)))
+                .child(div().size(px(6.)).rounded_full().bg(rgba(0xffffffff)))
+                .child(dc_intl::t("dI3q4h").to_uppercase());
+            Some(
                 div()
-                    .h(px(16.))
-                    .px(px(6.))
+                    .absolute()
+                    .top(px(8.))
+                    .right(px(8.))
+                    .flex()
+                    .items_center()
+                    .children(warning.take())
+                    .when_some(quality, |this, text| {
+                        this.child(quality_pill(text).h(px(20.)).rounded_l(px(10.)))
+                    })
+                    .child(live),
+            )
+        } else if show_cam_badge {
+            Some(
+                div()
+                    .absolute()
+                    .top(px(8.))
+                    .right(px(8.))
                     .flex()
                     .items_center()
                     .gap(px(4.))
-                    .bg(mid(fill))
-                    .text_size(px(12.))
-                    .line_height(px(16.))
-                    .font_weight(FontWeight(600.))
-                    .text_color(rgba(0xffffffff))
-                    .child(text)
-            };
-            let quality = stream.label.clone();
-            let live = pill(
-                dc_intl::t("dI3q4h").to_uppercase(),
-                "--badge-critical-background",
+                    .children(warning.take())
+                    .child(
+                        div()
+                            .h(px(20.))
+                            .px(px(6.))
+                            .rounded_full()
+                            .bg(rgba(0x000000b3))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon("dm_video", 13., "--white")),
+                    ),
             )
-            .rounded_r(px(16.));
-            div()
-                .absolute()
-                .top(px(8.))
-                .right(px(8.))
-                .flex()
-                .items_center()
-                .children(warning.take())
-                .when_some(quality, |this, text| {
-                    this.child(quality_pill(text).rounded_l(px(16.)))
-                })
-                .child(if stream.label.is_none() {
-                    live.rounded_l(px(16.))
-                } else {
-                    live
-                })
-        });
+        } else {
+            None
+        };
         let stage_mod_badge = {
             let (guild, channel) = self.vv.shown_call;
             self.stage_moderator_tile_badge(guild, channel, user_id, stream_tile, cx)
@@ -2884,6 +3506,9 @@ impl Root {
         .flatten();
         div()
             .id(SharedString::from(format!("{tag}-{user_id}")))
+            .when(guild_tile && is_focus, |d| {
+                d.parity(if hero { "call-hero" } else { "call-media" })
+            })
             .group(group)
             .relative()
             .flex_none()
@@ -2891,9 +3516,46 @@ impl Root {
             .h(px(layout.tile_height))
             .rounded(px(8.))
             .overflow_hidden()
-            .bg(background)
-            .when_some(theme_gradient, |this, gradient| this.bg(gradient))
-            .children(usrbg)
+            .when(card_layout.is_some(), |this| {
+                this.bg(base)
+                    .when(guild_tile, |d| d.rounded(px(14.)))
+                    .when(!hero, |d| d.border_1().border_color(rgba(0xffffff14)))
+            })
+            .when(guild_tile && !is_focus, |d| {
+                let handle = self.stop(&focused::tile_key(user_id, kind), cx);
+                crate::ui::keyboard::focusable(
+                    d,
+                    &handle,
+                    self.modal_open() == 0,
+                    self.keyboard_mode(),
+                )
+            })
+            .when(card_layout.is_none(), |this| {
+                this.bg(background)
+                    .when_some(theme_gradient, |this, gradient| this.bg(gradient))
+            })
+            .when_some(card_layout, |this, card| {
+                let b_bg = background;
+                let b_grad = theme_gradient.clone();
+                this.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(card.banner_h))
+                        .rounded_t(px(if guild_tile { 14. } else { 8. }))
+                        .overflow_hidden()
+                        .bg(b_bg)
+                        .when_some(b_grad, |d, g| d.bg(g))
+                        .children(banner_layer.take())
+                        .children(banner_scrim.take()),
+                )
+            })
+            .when(card_layout.is_none(), |this| {
+                this.children(banner_layer.take())
+                    .children(banner_scrim.take())
+            })
             // Module 175203: a right click opens the tile's menu at the pointer, `minimal` on a stream, whether joined
             // or observing (`outside`).
             .on_mouse_up(
@@ -2974,7 +3636,7 @@ impl Root {
                     .inset_0(),
                 )
             })
-            .when(waiting && !outside, |this| {
+            .when(waiting && !outside && !guild_tile, |this| {
                 // `handleSelectParticipant` on a stream nobody here watches: watch it, beside the others when
                 // shift is held (`forceMultiple: t.shiftKey`).
                 this.cursor_pointer().on_click(cx.listener(
@@ -2983,7 +3645,7 @@ impl Root {
                     },
                 ))
             })
-            .when(!waiting && !outside, |this| {
+            .when((!waiting || guild_tile) && !outside, |this| {
                 this.cursor_pointer().on_click(cx.listener(
                     move |this, event: &gpui::ClickEvent, window, cx| {
                         if this.stream_zoom.take_moved() {
@@ -3000,7 +3662,14 @@ impl Root {
                             }
                             this.toggle_call_fullscreen(window, cx);
                         } else {
-                            this.vv.focus.click(user_id, kind);
+                            if guild_tile && is_focus && !this.vv.fullscreen {
+                                this.back_to_grid(window, cx);
+                            } else {
+                                this.vv.focus.click(user_id, kind);
+                                if guild_tile && !this.vv.fullscreen {
+                                    window.focus(&this.stop("tool-focus-back", cx), cx);
+                                }
+                            }
                         }
                         cx.notify();
                     },
@@ -3015,7 +3684,7 @@ impl Root {
                 this.child(self.hidden_stream_content(layout, false, cx))
             })
             .when(person.ended, |this| {
-                this.child(if self.video.ended_failed {
+                this.child(if phase == StreamTilePhase::Failed {
                     self.stream_failed_content(layout.tile_width, cx)
                 } else {
                     self.ended_stream_content(layout.tile_width, cx)
@@ -3024,29 +3693,84 @@ impl Root {
             .when(camera_failed, |this| {
                 this.child(self.camera_failed_content(user_id, layout.tile_width, is_focus, cx))
             })
-            .when(loading && !person.hidden && !camera_failed, |this| {
-                this.child(if stream_tile {
-                    stream_loading(layout.tile_width, layout.tile_height)
-                } else {
-                    spinner()
-                })
-            })
+            .when(
+                stream_tile
+                    && phase == StreamTilePhase::Connecting
+                    && !person.hidden
+                    && !person.ended,
+                |d| d.child(spinner()),
+            )
+            .when(
+                loading && !person.hidden && !person.ended && !camera_failed,
+                |this| {
+                    this.child(if stream_tile {
+                        stream_loading(layout.tile_width, layout.tile_height)
+                    } else {
+                        spinner()
+                    })
+                },
+            )
             .when(waiting, |this| {
                 let (guild, channel) = self.vv.shown_call;
-                this.children(
-                    self.stream_preview_image(guild, channel, user_id)
-                        .map(|picture| {
-                            // `absoluteFill_7NOr2f streamPreviewOpacity_7NOr2f` around `image_hELJz2`
-                            // (`object-fit: contain`, no blur) over the tile's `--primary-700`.
-                            div().absolute().inset_0().opacity(0.15).child(
-                                img(picture)
-                                    .w(px(layout.tile_width))
-                                    .h(px(layout.tile_height))
-                                    .aspect_ratio(layout.tile_width / layout.tile_height)
-                                    .object_fit(gpui::ObjectFit::Contain),
-                            )
-                        }),
-                )
+                let picture = self.stream_preview_image(guild, channel, user_id);
+                this.when(guild_tile && picture.is_none(), |d| {
+                    let tint = self.tile_color(&person.user, cx);
+                    let base = focused::surface(true);
+                    d.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .bg(linear_gradient(
+                                150.,
+                                linear_color_stop(tint, 0.),
+                                linear_color_stop(base, 0.82),
+                            ))
+                            .when(is_focus && layout.tile_height >= 250., |d| {
+                                let mut metrics = call_tile_bottom_layout(
+                                    layout.tile_width,
+                                    layout.tile_height,
+                                    false,
+                                    true,
+                                );
+                                metrics.avatar_size = super::member_avatars::Size::PanelTile;
+                                metrics.avatar_px = 72.;
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .right_0()
+                                        .top(px(layout.tile_height * 0.5 - 118.))
+                                        .flex()
+                                        .justify_center()
+                                        .child(self.call_tile_bottom_avatar(
+                                            &person.user,
+                                            Some(guild),
+                                            false,
+                                            false,
+                                            false,
+                                            metrics,
+                                            "voice-preview",
+                                            cx,
+                                        )),
+                                )
+                            }),
+                    )
+                })
+                .children(picture.map(|picture| {
+                    // `absoluteFill_7NOr2f streamPreviewOpacity_7NOr2f` around `image_hELJz2`
+                    // (`object-fit: contain`, no blur) over the tile's `--primary-700`.
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .opacity(if guild_tile { 0.72 } else { 0.15 })
+                        .child(
+                            img(picture)
+                                .w(px(layout.tile_width))
+                                .h(px(layout.tile_height))
+                                .aspect_ratio(layout.tile_width / layout.tile_height)
+                                .object_fit(gpui::ObjectFit::Contain),
+                        )
+                }))
                 .child(self.watch_overlay(user_id, layout.tile_width, cx))
             })
             .when(
@@ -3083,20 +3807,109 @@ impl Root {
             .children(camera_warning)
             .children(stage_mod_badge)
             .children(stream_info_overlay)
+            .when_some(card_layout, |this, card| {
+                let avatar_metrics = CallTileBottomLayout {
+                    avatar_size: card.avatar_size,
+                    avatar_px: card.avatar_px,
+                    inset: 8.,
+                    gap: 6.,
+                    pill_height: card.pill_height,
+                    pill_font: card.pill_font,
+                    pill_line_height: card.pill_line_height,
+                    ring_spread: card.ring_spread,
+                    name_max_width: (layout.tile_width - 56.).max(24.),
+                    show_pill: card.show_pill,
+                };
+                this.when(guild_tile && card.show_pill, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .left(px(if inline { 82. } else { 8. }))
+                            .right(px(8.))
+                            .top(px(if inline {
+                                (layout.tile_height - card.pill_height) * 0.5
+                            } else {
+                                focused::label_top(card, layout.tile_height)
+                            }))
+                            .flex()
+                            .when(!inline, |d| d.justify_center())
+                            .when(inline, |d| d.px(px(6.)).rounded(px(8.)).bg(base))
+                            .items_center()
+                            .gap(px(5.))
+                            .text_size(px(if hero && layout.tile_height >= 216. {
+                                22.
+                            } else {
+                                card.pill_font
+                            }))
+                            .line_height(px(card.pill_height))
+                            .font_weight(FontWeight(if hero { 700. } else { 600. }))
+                            .text_color(color("--text-strong"))
+                            .children(
+                                mark.map(|glyph| icon(glyph, 16., "--interactive-icon-default")),
+                            )
+                            .child(
+                                div()
+                                    .min_w(px(0.))
+                                    .truncate()
+                                    .child(person.tile.name.clone()),
+                            )
+                            .when(person.tile.going_live && layout.tile_width > 200., |d| {
+                                d.child(live_indicator(None))
+                            }),
+                    )
+                })
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(card.avatar_top))
+                        .left(px(if inline { 18. } else { 0. }))
+                        .right_0()
+                        .flex()
+                        .when(!inline, |d| d.justify_center())
+                        .child(
+                            div()
+                                .relative()
+                                .flex_none()
+                                .size(px(card.avatar_px))
+                                .child(div().absolute().inset(px(-3.)).rounded_full().bg(base))
+                                .child(self.call_tile_bottom_avatar(
+                                    &person.user,
+                                    guild,
+                                    person.speaking,
+                                    person.playing_soundboard,
+                                    outside,
+                                    avatar_metrics,
+                                    if preview {
+                                        "call-tile-small"
+                                    } else {
+                                        "call-tile"
+                                    },
+                                    cx,
+                                )),
+                        ),
+                )
+            })
             .child(
                 div()
                     .absolute()
-                    .when(layout.tile_width <= 124., |row| row.invisible())
-                    .inset(px(if compact { 4. } else { 12. }))
+                    .when(layout.tile_width <= 96., |row| row.invisible())
+                    .inset(px(metrics.inset))
                     .flex()
                     .items_end()
                     .justify_between()
+                    .gap(px(metrics.gap))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w(px(0.))
                             .flex()
                             .items_center()
-                            .gap(px(8.))
-                            .child(pill)
+                            .when(card_layout.is_some(), |row| row.justify_center())
+                            .gap(px(metrics.gap))
+                            .when(
+                                metrics.show_pill && !(guild_tile && is_avatar_tile),
+                                |row| row.child(pill),
+                            )
                             .children(
                                 stream_tile
                                     .then(|| self.hd_streaming_referral_upsell(user_id, idle, cx))
@@ -3148,6 +3961,16 @@ impl Root {
                         this.child(options)
                     }),
             )
+            .when(stream_tile && !is_focus, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(px(8.))
+                        .border_2()
+                        .border_color(rgba(0xf23f42cc)),
+                )
+            })
             .when(
                 (person.speaking || person.playing_soundboard)
                     && !stream_tile
@@ -3184,13 +4007,16 @@ impl Root {
     /// The shape of the focused tile (`ea` of module 699707): the stream's picture, or 16:9.
     fn focus_aspect(&self, person: &Participant) -> f32 {
         match self.tile_media_for(person) {
-            TileMedia::Video(key) if matches!(key.1, dc_voice::VideoSource::Stream(_)) => self
+            TileMedia::Video(key) => self
                 .video
-                .images
-                .image(&key)
-                .map(|image| {
-                    let shape = image.size(0);
-                    shape.width.0 as f32 / (shape.height.0 as f32).max(1.)
+                .nv12
+                .get(&key)
+                .map(|(_, frame)| frame.width as f32 / frame.height as f32)
+                .or_else(|| {
+                    self.video.images.image(&key).map(|image| {
+                        let shape = image.size(0);
+                        shape.width.0 as f32 / shape.height.0 as f32
+                    })
                 })
                 .filter(|aspect| aspect.is_finite() && *aspect > 0.)
                 .unwrap_or(ASPECT),
@@ -3231,7 +4057,7 @@ impl Root {
         person: &Participant,
         layout: GridLayout,
         preview: bool,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) -> AnyElement {
         // The focused picture stays square. The image itself needs
         // rounded corners in small tiles, including stream previews.
@@ -3251,92 +4077,7 @@ impl Root {
             gpui::ObjectFit::Contain
         };
         match media {
-            TileMedia::None => div().into_any_element(),
-            TileMedia::Avatar => {
-                // Not in the pinned client: FullVCPFP fills the tile with the avatar (`plugin_hooks/full_vc_pfp.rs`).
-                let guild = self
-                    .call
-                    .as_ref()
-                    .map(|call| call.guild)
-                    .filter(|guild| *guild != 0);
-                if let Some(full) = self.full_vc_avatar(
-                    &person.user,
-                    guild,
-                    (layout.tile_width, layout.tile_height),
-                ) {
-                    return full;
-                }
-                // Module 83982: the avatar (in the call's server, `guildId: channel.guild_id`) and its decoration,
-                // SIZE_40 in a tile narrower than 124px; both play while the person speaks
-                // (`avatar_play::user_tile_plays`, `user_tile_decoration_on_hover`). The popped-out window's focus does
-                // not change either result.
-                let focused = super::motion::window_active();
-                let size = super::avatar_play::user_tile_avatar_size(layout.tile_width);
-                let plays = super::avatar_play::user_tile_plays(
-                    person.speaking,
-                    focused,
-                    false,
-                    super::motion::reduced(),
-                    self.pref_on("animate_gifs", true),
-                );
-                let side = super::cdn::side_for(size, self.ui_scale.get());
-                let (still_key, _) = self.guild_avatar_source_at(&person.user, guild, side);
-                let (row_key, _) = self.guild_avatar_source_in(&person.user, guild);
-                let loading =
-                    self.images.get(&still_key).is_none() && self.images.get(&row_key).is_none();
-                let avatar = self.call_tile_avatar(
-                    &person.user,
-                    super::member_avatars::AvatarOptions {
-                        guild,
-                        status: super::member_avatars::HIDDEN_STATUS,
-                        size: if size < 80. {
-                            super::member_avatars::Size::Chat
-                        } else {
-                            super::member_avatars::Size::Profile
-                        },
-                        probe: false,
-                        hovered: false,
-                        only_animate_decoration_on_hover:
-                            super::avatar_play::user_tile_decoration_on_hover(
-                                person.speaking,
-                                focused,
-                                false,
-                            ),
-                        typing: false,
-                        avatar_override: None,
-                        decoration_override: None,
-                        speaking_ring: None,
-                        tile_scope: "call-tile",
-                    },
-                    plays,
-                    cx,
-                );
-                let inner = div()
-                    .relative()
-                    .size(px(size))
-                    .when(loading, |this| {
-                        this.child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .rounded_full()
-                                .bg(color("--background-mod-strong"))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(icon("sb_discord", size / 2., "--text-muted")),
-                        )
-                    })
-                    .child(avatar);
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(inner)
-                    .into_any_element()
-            }
+            TileMedia::None | TileMedia::Avatar => div().into_any_element(),
             TileMedia::Video(key) if self.video.nv12.contains_key(&key) => {
                 let frame = self.video.nv12[&key].1.clone();
                 self.video_nv12_drawn(key);
@@ -3692,6 +4433,9 @@ impl Root {
             .child(
                 div()
                     .id(SharedString::from(format!("vstream-watch-{owner}")))
+                    .when(guild != 0 && !self.vv.popout_render, |d| {
+                        self.header_stop(d, &format!("watch-{owner}"), cx)
+                    })
                     .h(px(height))
                     .px(px(if small { 12. } else { 16. }))
                     .rounded(px(8.))
@@ -3749,93 +4493,6 @@ impl Root {
                     ),
                 )
             })
-            .into_any_element()
-    }
-
-    /// `686502.js` `D`: the card beside a lone user, with the Turbine art, Invite to Voice and Choose Activity.
-    fn voice_invite_card(&self, layout: GridLayout, cx: &mut Context<Self>) -> AnyElement {
-        let art = self.images.get(ART_URL).cloned();
-        let button = |id: &'static str, glyph: &'static str, label: &'static str| {
-            div()
-                .id(id)
-                .h(px(40.))
-                .px(px(15.))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(mid("--control-secondary-border-default"))
-                .bg(mid("--control-secondary-background-default"))
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .cursor_pointer()
-                .text_size(px(16.))
-                .line_height(px(20.))
-                .font_weight(FontWeight(500.))
-                .text_color(mid("--control-secondary-text-default"))
-                .child(icon(glyph, 20., "--control-secondary-text-default"))
-                .child(label)
-        };
-        div()
-            .flex_none()
-            .relative()
-            .w(px(layout.tile_width))
-            .h(px(layout.tile_height))
-            .rounded(px(8.))
-            .overflow_hidden()
-            .bg(mid("--background-base-lower"))
-            .child(
-                img(self.empty_card_background())
-                    .rounded(px(8.))
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .object_fit(gpui::ObjectFit::Fill),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .p(px(16.))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(16.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h(px(0.))
-                            .mb(px(24.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .children(art.map(|art| img(art).w(px(311.66)).h(px(163.62)))),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(8.))
-                            .child(
-                                button(
-                                    "vcard-invite",
-                                    "voice_view_invite_button",
-                                    dc_intl::tr("Invite to Voice"),
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| this.open_invite(cx))),
-                            )
-                            .child(
-                                button(
-                                    "vcard-activity",
-                                    "voice_view_activity",
-                                    dc_intl::tr("Choose Activity"),
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, window, cx| {
-                                        this.voice_activity_clicked(window, cx);
-                                    },
-                                )),
-                            ),
-                    ),
-            )
             .into_any_element()
     }
 
@@ -3905,6 +4562,7 @@ impl Root {
         shown: bool,
         focus: Option<FocusCrumb>,
         members: Option<usize>,
+        focused_size: Option<(f32, usize, bool)>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         // Module 681281: a direct message's header is its `AtIcon` ("Direct Message", or "Group DM" for a group) and the
@@ -3936,27 +4594,70 @@ impl Root {
         // In the popped-out window Show Chat opens that window's own view of the channel: the main window stays
         // where it is.
         let in_popout = self.vv.popout_render;
-        let chat = div()
-            .id("voice-show-chat")
-            .size(px(24.))
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if !in_popout
-                    && let Some(guild) = this.guild_of_channel(channel)
-                    && this.channel != Some(channel)
-                {
-                    this.select(guild, Some(channel));
-                }
-                this.vv.chat_open.insert(channel);
-                if !this.stores.messages.contains_key(&channel) {
-                    let _ = this
-                        .requests
-                        .send(crate::net::Request::LoadMessages { channel });
-                }
-                this.rebuild_rows();
-                cx.notify();
-            }))
-            .child(icon("voice_view_chat", 24., "--interactive-icon-default"));
+        let chat = self.render_header_chat_button(channel, in_popout, cx);
+        if let Some((width, count, compact)) = focused_size
+            && let Some(crumb) = focus.as_ref()
+        {
+            return div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .h(px(50.))
+                .px(px(if width < 350. { 6. } else { 14. }))
+                .flex()
+                .items_center()
+                .border_b_1()
+                .border_color(rgba(0xFFFFFF12))
+                .bg(rgba(0x101218EB))
+                .child(self.render_focused_header(
+                    width,
+                    count,
+                    compact,
+                    name,
+                    crumb.title.clone(),
+                    cx,
+                ))
+                .when(width >= 780. && !crumb.viewers.is_empty(), |d| {
+                    let tip = Tip::body(
+                        Body::StreamViewers {
+                            channel,
+                            viewers: crumb.viewer_ids.clone(),
+                            interactive: true,
+                        },
+                        Side::Top,
+                    )
+                    .held(crate::ui::stream_viewers::POPOUT_TIMING)
+                    .spaced(crate::ui::stream_viewers::POPOUT_SPACING);
+                    d.child(
+                        self.with_tip("stream-viewers-pile", tip, viewer_pile(&crumb.viewers), cx)
+                            .mr(px(12.)),
+                    )
+                })
+                .when(
+                    crumb.stream
+                        && width >= 520.
+                        && !self.video.ended_focus.is_some_and(|k| {
+                            self.vv.focus.tile == Some((k.owner(), TileKind::Stream))
+                        }),
+                    |d| {
+                        d.child(
+                            div()
+                                .mr(px(10.))
+                                .child(live_indicator(crumb.quality.clone())),
+                        )
+                    },
+                )
+                .when(show_chat && width >= 230., |d| {
+                    d.child(self.with_tip(
+                        "voice-show-chat-tip",
+                        Tip::text(dc_intl::tr("Show Chat"), Side::Bottom),
+                        chat,
+                        cx,
+                    ))
+                })
+                .into_any_element();
+        }
         div()
             .id("call-header")
             .absolute()
@@ -4152,7 +4853,7 @@ impl Root {
 
     /// The header's Participants button (module 772475: the 24px group icon and the count, `body-md/normal` 4px after
     /// it, 24 high) and, while it is open, its popout (module 195007, `root_2NnKyB`: 240 wide, at most 260 high, on
-    /// `--background-surface-high` with 4px corners; the `Participants — N` header in 14px medium
+    /// `--background-surface-high` with 4px corners; the `Participants â€” N` header in 14px medium
     /// `--interactive-text-default`, 16px around and 9 under; the voice user list in a scroller padded 16 with 8 at the
     /// start and none on top). The popout opens under the button (`position: bottom`, 8px away), centred on it.
     fn call_participants_button(&self, count: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -4331,7 +5032,7 @@ impl Root {
             primary_box(id).child(lottie_icon::icon(lottie, anim, state, 20., color(tint)))
         };
         // The microphone and camera buttons each carry a 20px chevron nub after a pixel of gap.
-        // An open popout flips the single chevron 180° upward instead of drawing a second icon on top.
+        // An open popout flips the single chevron 180Â° upward instead of drawing a second icon on top.
         let nub = |id: &'static str, tint: &'static str, open: bool| {
             let caret = if open {
                 gpui::svg()
@@ -4410,7 +5111,7 @@ impl Root {
                     dc_intl::tr(if muted { "Unmute" } else { "Mute" }),
                     Side::Top,
                 ),
-                mic_main,
+                self.header_stop(mic_main, "call-mic", cx),
                 cx,
             ))
             .child(self.bar_tip(
@@ -4552,172 +5253,237 @@ impl Root {
                     }
                 }))
         });
+        let guild_bar = guild != 0 && !self.vv.popout_render && !self.stage_view_open();
+        let compact = guild_bar && width < 720.;
+        let expanded = compact && self.vv.menu == Some(Menu::Compact);
+        let mut first = vec![mic.into_any_element()];
+        let mut secondary = Vec::new();
+        let group = if compact { &mut secondary } else { &mut first };
+        if guild_bar {
+            let deaf = self.self_deaf;
+            let button = primary(
+                "call-deafen",
+                if deaf {
+                    "headphones_deafened"
+                } else {
+                    "headphones"
+                },
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_self_deaf(cx)));
+            group.push(
+                self.with_tip(
+                    "call-deafen-tip",
+                    Tip::text(
+                        dc_intl::tr(if deaf { "Undeafen" } else { "Deafen" }),
+                        Side::Top,
+                    ),
+                    self.header_stop(button, "call-deafen", cx),
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
+        group.push(camera.into_any_element());
+        secondary.extend(
+            [
+                Some(if streaming {
+                    div()
+                        .relative()
+                        .flex()
+                        .gap(px(1.))
+                        .child(self.anchor_probe("call-screen-group"))
+                        .child(
+                            self.with_tip(
+                                "call-screen-tip",
+                                Tip::text(dc_intl::tr("Stop Streaming"), Side::Top),
+                                // Module 958449: `useScreenshareLottie(streamActive ? "disable" : "enable")`.
+                                animated(
+                                    "call-screen",
+                                    &screen_id,
+                                    Anim::ScreenShare,
+                                    Some("disable"),
+                                    "--green-300",
+                                )
+                                .on_hover(lottie_hover(screen_id.clone(), cx))
+                                .rounded_l(px(8.))
+                                .bg(active_fill)
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.voice_screen_clicked(cx)),
+                                ),
+                                cx,
+                            ),
+                        )
+                        .child({
+                            let open = self.vv.menu == Some(Menu::Share);
+                            self.bar_tip(
+                                "call-screen-chevron-tip",
+                                Tip::text(dc_intl::t("PdRCRg"), Side::Top),
+                                self.bar_opener(
+                                    nub("call-screen-chevron", "--icon-voice-connected", open),
+                                    "call-screen-chevron",
+                                    open,
+                                    cx,
+                                )
+                                .bg(active_fill)
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.vv.quality_open = false;
+                                        this.toggle_bar_menu(
+                                            "call-screen-chevron",
+                                            Menu::Share,
+                                            cx,
+                                        );
+                                    },
+                                )),
+                                open,
+                                cx,
+                            )
+                        })
+                        .into_any_element()
+                } else {
+                    self.with_tip(
+                        "call-screen-tip",
+                        Tip::text(dc_intl::tr("Share Your Screen"), Side::Top),
+                        animated(
+                            "call-screen",
+                            &screen_id,
+                            Anim::ScreenShare,
+                            Some("enable"),
+                            "--white",
+                        )
+                        .on_hover(lottie_hover(screen_id.clone(), cx))
+                        .on_click(cx.listener(|this, _, _, cx| this.voice_screen_clicked(cx))),
+                        cx,
+                    )
+                    .into_any_element()
+                }),
+                Some(
+                    div()
+                        .id("call-activity-hover")
+                        .on_hover({
+                            let id = activity_id.clone();
+                            cx.listener(move |this, inside: &bool, _, cx| {
+                                lottie_icon::hover(&id, *inside);
+                                this.activity_mini_hover(*inside, cx);
+                            })
+                        })
+                        .child(
+                            self.with_tip(
+                                "call-activity-tip",
+                                Tip::text(dc_intl::tr("Start An Activity"), Side::Top),
+                                // Module 168754: the hover events, and `play()` (the `click` marker) on click.
+                                animated(
+                                    "call-activity",
+                                    &activity_id,
+                                    Anim::Activity,
+                                    None,
+                                    "--white",
+                                )
+                                .on_click({
+                                    let id = activity_id.clone();
+                                    cx.listener(move |this, _, window, cx| {
+                                        lottie_icon::click(&id);
+                                        this.vv.activity_mini = false;
+                                        this.voice_activity_clicked(window, cx);
+                                    })
+                                }),
+                                cx,
+                            ),
+                        )
+                        .into_any_element(),
+                ),
+                self.can_use_soundboard().then(|| {
+                    div()
+                        .id("call-soundboard-hover")
+                        .relative()
+                        .on_hover({
+                            let id = soundboard_id.clone();
+                            cx.listener(move |this, inside: &bool, _, cx| {
+                                if *inside
+                                    || this.panel.popout
+                                        != Some(super::voice_panel::Popout::Soundboard)
+                                {
+                                    lottie_icon::hover(&id, *inside);
+                                }
+                                this.soundboard_hover(*inside, cx);
+                            })
+                        })
+                        .child(self.anchor_probe(super::soundboard::CALL_BUTTON))
+                        .children(self.soundboard_desktop_nux_popover(
+                            soundboard_open || self.vv.activity_mini,
+                            soundboard_reason.is_none(),
+                            self.stores.voice_members(guild, channel).len(),
+                            shown,
+                            cx,
+                        ))
+                        .child(self.bar_tip(
+                            "call-soundboard-tip",
+                            Tip::text(
+                                dc_intl::tr(soundboard_reason.unwrap_or("Open Soundboard")),
+                                Side::Top,
+                            ),
+                            soundboard,
+                            soundboard_open,
+                            cx,
+                        ))
+                        .into_any_element()
+                }),
+                Some(self.bar_tip(
+                    "call-more-tip",
+                    Tip::text(dc_intl::tr("More Options"), Side::Top),
+                    more,
+                    more_open,
+                    cx,
+                )),
+            ]
+            .into_iter()
+            .flatten(),
+        );
+        if compact {
+            let opener = primary("call-compact", "voice_view_more").on_click(cx.listener(
+                |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.vv.switcher.chooser_open = false;
+                    this.toggle_bar_menu("call-compact", Menu::Compact, cx);
+                },
+            ));
+            let opener = self.header_stop(
+                opener.aria_label(dc_intl::tr("More Options")),
+                "call-compact",
+                cx,
+            );
+            first.push(
+                self.with_tip(
+                    "call-compact-tip",
+                    Tip::text(dc_intl::tr("More Options"), Side::Top),
+                    opener,
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
         let centre = div()
             .parity("dm-call-tray")
             .flex()
             .flex_none()
             .items_center()
             .gap(px(if narrow { 6. } else { 12. }))
-            .child(section(vec![
-                mic.into_any_element(),
-                camera.into_any_element(),
-            ]))
-            .child(section(
-                [
-                    Some(if streaming {
-                        div()
-                            .relative()
-                            .flex()
-                            .gap(px(1.))
-                            .child(self.anchor_probe("call-screen-group"))
-                            .child(
-                                self.with_tip(
-                                    "call-screen-tip",
-                                    Tip::text(dc_intl::tr("Stop Streaming"), Side::Top),
-                                    // Module 958449: `useScreenshareLottie(streamActive ? "disable" : "enable")`.
-                                    animated(
-                                        "call-screen",
-                                        &screen_id,
-                                        Anim::ScreenShare,
-                                        Some("disable"),
-                                        "--green-300",
-                                    )
-                                    .on_hover(lottie_hover(screen_id.clone(), cx))
-                                    .rounded_l(px(8.))
-                                    .bg(active_fill)
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.voice_screen_clicked(cx)),
-                                    ),
-                                    cx,
-                                ),
-                            )
-                            .child({
-                                let open = self.vv.menu == Some(Menu::Share);
-                                self.bar_tip(
-                                    "call-screen-chevron-tip",
-                                    Tip::text(dc_intl::t("PdRCRg"), Side::Top),
-                                    self.bar_opener(
-                                        nub("call-screen-chevron", "--icon-voice-connected", open),
-                                        "call-screen-chevron",
-                                        open,
-                                        cx,
-                                    )
-                                    .bg(active_fill)
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.vv.quality_open = false;
-                                            this.toggle_bar_menu(
-                                                "call-screen-chevron",
-                                                Menu::Share,
-                                                cx,
-                                            );
-                                        },
-                                    )),
-                                    open,
-                                    cx,
-                                )
-                            })
-                            .into_any_element()
-                    } else {
-                        self.with_tip(
-                            "call-screen-tip",
-                            Tip::text(dc_intl::tr("Share Your Screen"), Side::Top),
-                            animated(
-                                "call-screen",
-                                &screen_id,
-                                Anim::ScreenShare,
-                                Some("enable"),
-                                "--white",
-                            )
-                            .on_hover(lottie_hover(screen_id.clone(), cx))
-                            .on_click(cx.listener(|this, _, _, cx| this.voice_screen_clicked(cx))),
-                            cx,
-                        )
-                        .into_any_element()
-                    }),
-                    Some(
-                        div()
-                            .id("call-activity-hover")
-                            .on_hover({
-                                let id = activity_id.clone();
-                                cx.listener(move |this, inside: &bool, _, cx| {
-                                    lottie_icon::hover(&id, *inside);
-                                    this.activity_mini_hover(*inside, cx);
-                                })
-                            })
-                            .child(
-                                self.with_tip(
-                                    "call-activity-tip",
-                                    Tip::text(dc_intl::tr("Start An Activity"), Side::Top),
-                                    // Module 168754: the hover events, and `play()` (the `click` marker) on click.
-                                    animated(
-                                        "call-activity",
-                                        &activity_id,
-                                        Anim::Activity,
-                                        None,
-                                        "--white",
-                                    )
-                                    .on_click({
-                                        let id = activity_id.clone();
-                                        cx.listener(move |this, _, window, cx| {
-                                            lottie_icon::click(&id);
-                                            this.vv.activity_mini = false;
-                                            this.voice_activity_clicked(window, cx);
-                                        })
-                                    }),
-                                    cx,
-                                ),
-                            )
-                            .into_any_element(),
-                    ),
-                    self.can_use_soundboard().then(|| {
-                        div()
-                            .id("call-soundboard-hover")
-                            .relative()
-                            .on_hover({
-                                let id = soundboard_id.clone();
-                                cx.listener(move |this, inside: &bool, _, cx| {
-                                    if *inside
-                                        || this.panel.popout
-                                            != Some(super::voice_panel::Popout::Soundboard)
-                                    {
-                                        lottie_icon::hover(&id, *inside);
-                                    }
-                                    this.soundboard_hover(*inside, cx);
-                                })
-                            })
-                            .child(self.anchor_probe(super::soundboard::CALL_BUTTON))
-                            .children(self.soundboard_desktop_nux_popover(
-                                soundboard_open || self.vv.activity_mini,
-                                soundboard_reason.is_none(),
-                                self.stores.voice_members(guild, channel).len(),
-                                shown,
-                                cx,
-                            ))
-                            .child(self.bar_tip(
-                                "call-soundboard-tip",
-                                Tip::text(
-                                    dc_intl::tr(soundboard_reason.unwrap_or("Open Soundboard")),
-                                    Side::Top,
-                                ),
-                                soundboard,
-                                soundboard_open,
-                                cx,
-                            ))
-                            .into_any_element()
-                    }),
-                    Some(self.bar_tip(
-                        "call-more-tip",
-                        Tip::text(dc_intl::tr("More Options"), Side::Top),
-                        more,
-                        more_open,
-                        cx,
-                    )),
-                ]
-                .into_iter()
-                .flatten()
-                .collect(),
-            ))
+            .child(section(first))
+            .when(!compact || expanded, |d| {
+                d.child(section(secondary).id("compact-actions").when(compact, |s| {
+                    s.absolute()
+                        .bottom(px(60.))
+                        .left(px(-((width - 190.) * 0.5).clamp(0., 55.)))
+                        .max_w(px((width - 20.).max(1.)))
+                        .overflow_x_scroll()
+                        .occlude()
+                        .on_mouse_down_out(cx.listener(
+                            |this, event: &gpui::MouseDownEvent, _, cx| {
+                                this.close_call_popup(event, cx)
+                            },
+                        ))
+                }))
+            })
             .child({
                 // `eT` of module 105225: Stop Watching while the focused tile is a stream of someone else that this
                 // client watches, else Disconnect. On a change the button shrinks to 0.7 and fades to 0.2 (spring:
@@ -4868,13 +5634,31 @@ impl Root {
                             }),
                             Side::Top,
                         ),
-                        button,
+                        self.header_stop(button, "call-end", cx),
                         cx,
                     ))
             });
         // `bottomControls_rTsZa_` while idle: opacity 0 and 8px down, `.2s ease-in-out`; it keeps taking presses
         // (`controlSection_rTsZa_{pointer-events:all}`).
-        let idle_t = self.call_idle_t(shown);
+        let persistent = guild != 0
+            && self.vv.focus.tile.is_some()
+            && !self.vv.fullscreen
+            && !self.vv.popout_render;
+        let key_focus = self.keyboard_mode()
+            && [
+                "tool-call-fullscreen",
+                "tool-call-mic",
+                "tool-call-compact",
+                "tool-call-end",
+                "tool-call-deafen",
+            ]
+            .iter()
+            .any(|key| self.keys.stops.has_focus(&self.stop(key, cx)));
+        let idle_t = if persistent || key_focus {
+            1.
+        } else {
+            self.call_idle_t(shown)
+        };
         div()
             .absolute()
             .left(px(inset))
@@ -4885,127 +5669,132 @@ impl Root {
             .h(px(50.))
             .flex()
             .items_center()
-            .child(
-                // A DM call has no Invite: its left slot is empty (Show/Hide chat only appears with video, module 156652).
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    // `eZ` of module 540462 in the left of the tray: "Hide chat" while a direct message's video
-                    // call shares the column with the chat (the chevron points down), "Show chat" once it has all of
-                    // it (it points up).
-                    .when(guild == 0 && self.dm_call_can_hide_chat(), |this| {
-                        let hidden = self.dm_call_chat_hidden();
-                        this.child(
-                            div()
-                                .id("call-bar-left")
-                                .capture_any_mouse_down(cx.listener(
-                                    |this, event: &gpui::MouseDownEvent, _, _| {
-                                        this.vv.bar_press.set(Some(event.position));
-                                    },
-                                ))
-                                .on_hover(cx.listener(|this, inside: &bool, _, cx| {
-                                    this.set_control_hover("call-bar-left", *inside, cx);
-                                }))
-                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                                    cx.stop_propagation();
-                                })
-                                .on_click(|_, _, cx| cx.stop_propagation())
-                                .child(
-                                    self.with_tip(
-                                        "call-chat-tip",
-                                        Tip::text(
-                                            dc_intl::tr(if hidden {
-                                                "Show chat"
-                                            } else {
-                                                "Hide chat"
-                                            }),
-                                            Side::Top,
+            .when(compact, |d| d.justify_center())
+            .when(!compact, |d| {
+                d.child(
+                    // A DM call has no Invite: its left slot is empty (Show/Hide chat only appears with video, module 156652).
+                    div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        // `eZ` of module 540462 in the left of the tray: "Hide chat" while a direct message's video
+                        // call shares the column with the chat (the chevron points down), "Show chat" once it has all of
+                        // it (it points up).
+                        .when(guild == 0 && self.dm_call_can_hide_chat(), |this| {
+                            let hidden = self.dm_call_chat_hidden();
+                            this.child(
+                                div()
+                                    .id("call-bar-left")
+                                    .capture_any_mouse_down(cx.listener(
+                                        |this, event: &gpui::MouseDownEvent, _, _| {
+                                            this.vv.bar_press.set(Some(event.position));
+                                        },
+                                    ))
+                                    .on_hover(cx.listener(|this, inside: &bool, _, cx| {
+                                        this.set_control_hover("call-bar-left", *inside, cx);
+                                    }))
+                                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(|_, _, cx| cx.stop_propagation())
+                                    .child(
+                                        self.with_tip(
+                                            "call-chat-tip",
+                                            Tip::text(
+                                                dc_intl::tr(if hidden {
+                                                    "Show chat"
+                                                } else {
+                                                    "Hide chat"
+                                                }),
+                                                Side::Top,
+                                            ),
+                                            tray(
+                                                "call-chat",
+                                                if hidden {
+                                                    "clips_chevron_up"
+                                                } else {
+                                                    "clips_chevron_down"
+                                                },
+                                            )
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.tip = None;
+                                                    this.toggle_dm_call_chat(cx);
+                                                }),
+                                            ),
+                                            cx,
                                         ),
-                                        tray(
-                                            "call-chat",
-                                            if hidden {
-                                                "clips_chevron_up"
-                                            } else {
-                                                "clips_chevron_down"
-                                            },
-                                        )
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| {
-                                                this.tip = None;
-                                                this.toggle_dm_call_chat(cx);
-                                            }),
-                                        ),
-                                        cx,
                                     ),
-                                ),
-                        )
-                    })
-                    .when(guild != 0, |this| {
-                        this.child(
-                            div()
-                                .id("call-bar-left")
-                                .capture_any_mouse_down(cx.listener(
-                                    |this, event: &gpui::MouseDownEvent, _, _| {
-                                        this.vv.bar_press.set(Some(event.position));
-                                    },
-                                ))
-                                .on_hover(cx.listener(|this, inside: &bool, _, cx| {
-                                    this.set_control_hover("call-bar-left", *inside, cx);
-                                }))
-                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                                    cx.stop_propagation();
-                                })
-                                .on_click(|_, _, cx| cx.stop_propagation())
-                                .child({
-                                    // Module 520006: contextual Invite to Stream / Invite to Activity / Invite to Voice.
-                                    let is_streaming = self.go_live.is_some();
-                                    let running_act = self.activities.running.as_ref().map(|r| {
-                                        (
-                                            r.channel,
-                                            r.application_id.parse::<dc_state::Id>().unwrap_or(0),
-                                            r.name.clone(),
-                                        )
-                                    });
-                                    let tip_label = if is_streaming {
-                                        dc_intl::t("6VQaqd")
-                                    } else if running_act.is_some() {
-                                        dc_intl::t("OzOM/q")
-                                    } else {
-                                        dc_intl::tr("Invite")
-                                    };
-                                    self.with_tip(
-                                        "call-invite-tip",
-                                        Tip::text(tip_label, Side::Top),
-                                        tray("call-invite", "voice_view_invite").on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                let ch = this
-                                                    .call
-                                                    .as_ref()
-                                                    .map(|c| c.channel)
-                                                    .or(this.channel);
-                                                if let Some(ch) = ch {
-                                                    if is_streaming
-                                                        && let Some(me) = this
-                                                            .stores
-                                                            .current_user
-                                                            .as_ref()
-                                                            .map(|u| u.id)
-                                                    {
-                                                        this.open_invite_for(
+                            )
+                        })
+                        .when(guild != 0, |this| {
+                            this.child(
+                                div()
+                                    .id("call-bar-left")
+                                    .capture_any_mouse_down(cx.listener(
+                                        |this, event: &gpui::MouseDownEvent, _, _| {
+                                            this.vv.bar_press.set(Some(event.position));
+                                        },
+                                    ))
+                                    .on_hover(cx.listener(|this, inside: &bool, _, cx| {
+                                        this.set_control_hover("call-bar-left", *inside, cx);
+                                    }))
+                                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(|_, _, cx| cx.stop_propagation())
+                                    .child({
+                                        // Module 520006: contextual Invite to Stream / Invite to Activity / Invite to Voice.
+                                        let is_streaming = self.go_live.is_some();
+                                        let running_act =
+                                            self.activities.running.as_ref().map(|r| {
+                                                (
+                                                    r.channel,
+                                                    r.application_id
+                                                        .parse::<dc_state::Id>()
+                                                        .unwrap_or(0),
+                                                    r.name.clone(),
+                                                )
+                                            });
+                                        let tip_label = if is_streaming {
+                                            dc_intl::t("6VQaqd")
+                                        } else if running_act.is_some() {
+                                            dc_intl::t("OzOM/q")
+                                        } else {
+                                            dc_intl::tr("Invite")
+                                        };
+                                        self.with_tip(
+                                            "call-invite-tip",
+                                            Tip::text(tip_label, Side::Top),
+                                            tray("call-invite", "voice_view_invite").on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    let ch = this
+                                                        .call
+                                                        .as_ref()
+                                                        .map(|c| c.channel)
+                                                        .or(this.channel);
+                                                    if let Some(ch) = ch {
+                                                        if is_streaming
+                                                            && let Some(me) = this
+                                                                .stores
+                                                                .current_user
+                                                                .as_ref()
+                                                                .map(|u| u.id)
+                                                        {
+                                                            this.open_invite_for(
                                                             ch,
                                                             super::invite::InviteTarget::Stream {
                                                                 user_id: me,
                                                             },
                                                             cx,
                                                         );
-                                                        return;
-                                                    }
-                                                    if let Some((_, app_id, app_name)) =
-                                                        running_act.as_ref()
-                                                        && *app_id != 0
-                                                    {
-                                                        this.open_invite_for(
+                                                            return;
+                                                        }
+                                                        if let Some((_, app_id, app_name)) =
+                                                            running_act.as_ref()
+                                                            && *app_id != 0
+                                                        {
+                                                            this.open_invite_for(
                                                             ch,
                                                             super::invite::InviteTarget::Activity {
                                                                 application_id: *app_id,
@@ -5013,18 +5802,19 @@ impl Root {
                                                             },
                                                             cx,
                                                         );
-                                                        return;
+                                                            return;
+                                                        }
                                                     }
-                                                }
-                                                this.open_invite(cx);
-                                            }),
-                                        ),
-                                        cx,
-                                    )
-                                }),
-                        )
-                    }),
-            )
+                                                    this.open_invite(cx);
+                                                }),
+                                            ),
+                                            cx,
+                                        )
+                                    }),
+                            )
+                        }),
+                )
+            })
             .child(
                 div()
                     .id("call-bar-centre")
@@ -5041,93 +5831,120 @@ impl Root {
                         cx.stop_propagation();
                     })
                     .on_click(|_, _, cx| cx.stop_propagation())
-                    .child(centre),
+                    .child(chrome::floating_dock_shell(centre.into_any_element())),
             )
-            .child(
-                div().flex_1().flex().items_center().justify_end().child(
+            .when(!compact || expanded, |d| {
+                d.child(
                     div()
-                        .id("call-bar-right")
+                        .flex_1()
                         .flex()
                         .items_center()
-                        .gap(px(if narrow { 8. } else { 20. }))
-                        .capture_any_mouse_down(cx.listener(
-                            |this, event: &gpui::MouseDownEvent, _, _| {
-                                this.vv.bar_press.set(Some(event.position));
-                            },
-                        ))
-                        .on_hover(cx.listener(|this, inside: &bool, _, cx| {
-                            this.set_control_hover("call-bar-right", *inside, cx);
-                        }))
-                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                            cx.stop_propagation();
+                        .justify_end()
+                        .when(compact, |d| {
+                            d.absolute()
+                                .bottom(px(116.))
+                                .right_0()
+                                .p(px(8.))
+                                .rounded(px(8.))
+                                .bg(focused::surface(true))
+                                .occlude()
                         })
-                        .on_click(|_, _, cx| cx.stop_propagation())
-                        .when(guild != 0 || self.dmc.video, |this| {
-                            this.children(self.call_volume_control(cx))
-                        })
-                        // `canStayOnTop`: in the popped-out window (module 619344).
-                        .when(self.vv.popout_render, |this| {
-                            let on = self.vv.popout_on_top;
-                            this.child(
-                                self.with_tip(
-                                    "call-stay-on-top-tip",
-                                    Tip::text(
-                                        dc_intl::tr(if on {
-                                            "Remove From Top"
-                                        } else {
-                                            "Stay On Top"
-                                        }),
-                                        Side::Top,
-                                    ),
-                                    tray(
-                                        "call-stay-on-top",
-                                        if on {
-                                            "voice_view_pin_upright_slash"
-                                        } else {
-                                            "voice_view_pin_upright"
-                                        },
+                        .child(
+                            div()
+                                .id("call-bar-right")
+                                .flex()
+                                .items_center()
+                                .gap(px(if narrow { 8. } else { 20. }))
+                                .capture_any_mouse_down(cx.listener(
+                                    |this, event: &gpui::MouseDownEvent, _, _| {
+                                        this.vv.bar_press.set(Some(event.position));
+                                    },
+                                ))
+                                .on_hover(cx.listener(|this, inside: &bool, _, cx| {
+                                    this.set_control_hover("call-bar-right", *inside, cx);
+                                }))
+                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_click(|_, _, cx| cx.stop_propagation())
+                                .when(guild != 0 || self.dmc.video, |this| {
+                                    this.children(self.call_volume_control(cx))
+                                })
+                                // `canStayOnTop`: in the popped-out window (module 619344).
+                                .when(self.vv.popout_render, |this| {
+                                    let on = self.vv.popout_on_top;
+                                    this.child(
+                                        self.with_tip(
+                                            "call-stay-on-top-tip",
+                                            Tip::text(
+                                                dc_intl::tr(if on {
+                                                    "Remove From Top"
+                                                } else {
+                                                    "Stay On Top"
+                                                }),
+                                                Side::Top,
+                                            ),
+                                            tray(
+                                                "call-stay-on-top",
+                                                if on {
+                                                    "voice_view_pin_upright_slash"
+                                                } else {
+                                                    "voice_view_pin_upright"
+                                                },
+                                            )
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.toggle_call_popout_on_top(cx)
+                                                }),
+                                            ),
+                                            cx,
+                                        ),
                                     )
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| this.toggle_call_popout_on_top(cx),
-                                    )),
-                                    cx,
-                                ),
-                            )
-                        })
-                        // Module 540462: Pop Out and Full Screen only exist in video mode (`mode === VIDEO && inCall`),
-                        // so a DM's voice call has neither (golden `dm-call/in-call-alone`).
-                        .when(guild != 0 || self.dmc.video, |this| {
-                            this.child(self.with_tip(
-                                "call-popout-tip",
-                                Tip::text(dc_intl::tr("Pop Out"), Side::Top),
-                                tray("call-popout", "voice_view_popout").on_click(cx.listener(
-                                    |this, _, window, cx| this.toggle_call_popout(window, cx),
-                                )),
-                                cx,
-                            ))
-                            .child(
-                                self.with_tip(
-                                    "call-fullscreen-tip",
-                                    Tip::text(
-                                        dc_intl::tr(if self.vv.fullscreen {
-                                            "Exit Full Screen"
-                                        } else {
-                                            "Full Screen"
-                                        }),
-                                        Side::Top,
-                                    ),
-                                    // `FullscreenExitIcon` while the document is in fullscreen, `FullscreenEnterIcon`
-                                    // otherwise (module 423562).
-                                    tray("call-fullscreen", fullscreen_glyph(self.vv.fullscreen))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.toggle_call_fullscreen(window, cx)
-                                        })),
-                                    cx,
-                                ),
-                            )
-                        }),
-                ),
-            )
+                                })
+                                // Module 540462: Pop Out and Full Screen only exist in video mode (`mode === VIDEO && inCall`),
+                                // so a DM's voice call has neither (golden `dm-call/in-call-alone`).
+                                .when(guild != 0 || self.dmc.video, |this| {
+                                    this.child(self.with_tip(
+                                        "call-popout-tip",
+                                        Tip::text(dc_intl::tr("Pop Out"), Side::Top),
+                                        tray("call-popout", "voice_view_popout").on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.toggle_call_popout(window, cx)
+                                            }),
+                                        ),
+                                        cx,
+                                    ))
+                                    .child(
+                                        self.with_tip(
+                                            "call-fullscreen-tip",
+                                            Tip::text(
+                                                dc_intl::tr(if self.vv.fullscreen {
+                                                    "Exit Full Screen"
+                                                } else {
+                                                    "Full Screen"
+                                                }),
+                                                Side::Top,
+                                            ),
+                                            // `FullscreenExitIcon` while the document is in fullscreen, `FullscreenEnterIcon`
+                                            // otherwise (module 423562).
+                                            self.header_stop(
+                                                tray(
+                                                    "call-fullscreen",
+                                                    fullscreen_glyph(self.vv.fullscreen),
+                                                )
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.toggle_call_fullscreen(window, cx)
+                                                })),
+                                                "call-fullscreen",
+                                                cx,
+                                            ),
+                                            cx,
+                                        ),
+                                    )
+                                }),
+                        ),
+                )
+            })
             .into_any_element()
     }
 
@@ -5468,6 +6285,7 @@ impl Root {
             Menu::Tile(..) => self.tile_menu_layer(cx).into_iter().collect(),
             Menu::Camera => self.camera_menu(cx),
             Menu::Share => self.share_menu(cx),
+            Menu::Compact => Vec::new(),
             Menu::Watched => self.watched_menu(cx),
             Menu::ExitOptions => self.exit_options_menu(cx),
             Menu::Stream(..) => self.tile_menu_layer(cx).into_iter().collect(),
@@ -5600,7 +6418,7 @@ impl Root {
                 .inset_0()
                 .bg(color("--black"))
                 .child(self.locked_voice_channel_notice(locked))
-                .child(self.call_header(channel, true, None, None, cx))
+                .child(self.call_header(channel, true, None, None, None, cx))
                 .into_any_element();
         }
         let name = self
@@ -5631,7 +6449,7 @@ impl Root {
                     .size_full()
                     .object_fit(gpui::ObjectFit::Fill),
             )
-            .child(self.call_header(channel, true, None, None, cx))
+            .child(self.call_header(channel, true, None, None, None, cx))
             .child(
                 div()
                     .absolute()
@@ -5870,7 +6688,15 @@ impl Root {
         } else {
             self.call_column_width(0.)
         };
-        voice_chat_layout(container_width, true).1
+        if !self.stage_view_open()
+            && self.call.as_ref().is_some_and(|c| {
+                c.guild != 0 && (self.vv.fullscreen || self.channel == Some(c.channel))
+            })
+        {
+            focused::guild_chat(container_width, true).1
+        } else {
+            voice_chat_layout(container_width, true).1
+        }
     }
 
     /// Whether the call view or Stage view currently shows the docked chat (including fullscreen).
@@ -6810,5 +7636,104 @@ mod tests {
         let layout = super::grid_layout(2, 738. - room, 640.);
         assert!(layout.tile_width >= 300.);
         assert_eq!(super::voice_chat_layout(380., true), (0., 380.));
+    }
+
+    #[test]
+    fn call_tile_bottom_layout_scales_cleanly_without_overlap() {
+        let large = super::call_tile_bottom_layout(490., 275., true, true);
+        assert_eq!(large.avatar_px, 48.);
+        assert_eq!(large.inset, 12.);
+        assert!(large.inset >= large.avatar_px * 0.1, "decoration margin");
+        assert!(large.show_pill);
+        assert!(large.name_max_width > 200.);
+        let total_large = 2. * large.inset
+            + large.avatar_px
+            + large.gap
+            + 32.
+            + large.gap
+            + large.name_max_width
+            + 36.;
+        assert!(total_large <= 490. + 0.01);
+
+        let medium = super::call_tile_bottom_layout(280., 158., true, true);
+        assert_eq!(medium.avatar_px, 40.);
+        assert!(medium.inset >= medium.avatar_px * 0.1);
+        assert!(medium.show_pill);
+        assert!(medium.name_max_width > 0.);
+
+        let strip = super::call_tile_bottom_layout(200., 112., true, true);
+        assert_eq!(strip.avatar_px, 32.);
+        assert!(strip.inset >= strip.avatar_px * 0.1);
+        assert!(strip.show_pill);
+        assert!(strip.name_max_width > 0.);
+
+        let micro = super::call_tile_bottom_layout(100., 56., true, true);
+        assert_eq!(micro.avatar_px, 24.);
+        assert!(micro.inset >= micro.avatar_px * 0.1);
+        assert!(micro.name_max_width >= 0.);
+        assert!(!micro.show_pill);
+    }
+
+    #[test]
+    fn split_call_grid_prioritizes_live_streams_over_compact_voice_cards() {
+        let mixed = super::split_call_grid_layout(1, 3, 960., 680.);
+        assert!(mixed.mixed);
+        let live = mixed.live_grid.expect("live grid");
+        let voice = mixed.voice_grid.expect("voice grid");
+        assert!(
+            live.tile_width > voice.tile_width * 2.0,
+            "live={} voice={}",
+            live.tile_width,
+            voice.tile_width
+        );
+        assert!(
+            live.tile_height > voice.tile_height * 2.0,
+            "live_h={} voice_h={}",
+            live.tile_height,
+            voice.tile_height
+        );
+
+        let voice_only = super::split_call_grid_layout(0, 1, 960., 680.);
+        assert!(!voice_only.mixed);
+        let card = voice_only.voice_grid.expect("voice only grid");
+        assert!(
+            card.tile_width <= 316.,
+            "capped billboard width: {}",
+            card.tile_width
+        );
+        assert!(
+            card.tile_height <= 200.,
+            "capped billboard height: {}",
+            card.tile_height
+        );
+    }
+
+    #[test]
+    fn call_profile_card_layout_enlarges_avatar_without_pill_overlap() {
+        for (w, h, min_avatar) in [
+            (316., 204., 80.),
+            (240., 152., 72.),
+            (216., 128., 72.),
+            (180., 116., 48.),
+            (160., 112., 48.),
+            (120., 90., 40.),
+        ] {
+            let c = super::call_profile_card_layout(w, h);
+            assert!(
+                c.avatar_px >= min_avatar,
+                "({w}x{h}) avatar={}",
+                c.avatar_px
+            );
+            assert!(c.banner_h <= h * 0.5, "({w}x{h}) banner_h={}", c.banner_h);
+            let avatar_bottom = c.avatar_top + c.avatar_px;
+            let pill_top = h - c.bottom_inset - c.pill_height;
+            assert!(
+                avatar_bottom <= pill_top + 0.5,
+                "({w}x{h}) avatar_bottom={avatar_bottom} overlaps pill_top={pill_top}"
+            );
+        }
+        assert!(super::stream_badge_visible(true, false));
+        assert!(!super::stream_badge_visible(true, true));
+        assert!(!super::stream_badge_visible(false, false));
     }
 }

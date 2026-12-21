@@ -2292,6 +2292,76 @@ impl Root {
         members
     }
 
+    /// Read the actual scroll mask after GPUI has laid out the voice panel.
+    /// A one-shot reveal leaves subsequent user scrolling and dragging alone.
+    pub(super) fn voice_viewport_probe(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let Some(call) = self.call.as_ref().filter(|c| {
+            c.guild != 0
+                && Some(c.guild) == self.guild
+                && self.channel == Some(c.channel)
+                && !self.names_hidden(c.channel)
+                && !self.is_stage_voice_channel(c.guild, c.channel)
+        }) else {
+            self.voice_viewport.set(None);
+            return None;
+        };
+        let channel = call.channel;
+        let me = self.stores.current_user.as_ref()?.id;
+        let live = self
+            .stores
+            .voice_states
+            .get(&call.guild)?
+            .iter()
+            .find(|v| v.channel_id == channel && v.user_id == me)?
+            .self_stream;
+        let previous = self.voice_viewport.get();
+        let scroll = self.sidebar_scroll.handle.clone();
+        let anchors = self.tip_anchors.clone();
+        let root = cx.entity().downgrade();
+        Some(
+            gpui::canvas(
+                move |_, _, cx| {
+                    let viewport = scroll.bounds();
+                    let height = f32::from(viewport.size.height);
+                    let current = (channel, height, live);
+                    if height < 50. || previous == Some(current) {
+                        return;
+                    }
+                    let key = gpui::SharedString::from(format!("voice-member-{me}"));
+                    let row = anchors.borrow().get(&key).copied();
+                    cx.defer(move |cx| {
+                        let _ = root.update(cx, |this, cx| {
+                            if this.voice_viewport.replace(Some(current)) == Some(current)
+                                || this.voice_drag.active.is_some()
+                                || this.channel_drag.drag.is_some()
+                                || this.channel != Some(channel)
+                            {
+                                return;
+                            }
+                            let Some(row) = row else {
+                                return;
+                            };
+                            let bottom = f32::from(row.bottom() - viewport.top());
+                            if let Some(delta) = voice_row_reveal(previous, current, bottom) {
+                                let before = scroll.offset();
+                                let target =
+                                    (before.y - gpui::px(delta)).max(-scroll.max_offset().y);
+                                if target < before.y {
+                                    scroll.set_offset(gpui::point(before.x, target));
+                                    cx.notify();
+                                }
+                            }
+                        });
+                    });
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .inset_0()
+            .into_any_element(),
+        )
+    }
+
     fn voice_members_filtered(
         &self,
         guild: Id,
@@ -2453,15 +2523,6 @@ impl Root {
                     )
                     .into_any_element()
                 };
-                if self.context.soundboard_muted.contains(&member) {
-                    right_icons.push(icon_with_tip(
-                        "sb-mute",
-                        dc_intl::t("9bJYWN").into(),
-                        super::icon("voice_soundboard_off", 16., "--channels-default")
-                            .into_any_element(),
-                        cx,
-                    ));
-                }
                 for (glyph, server) in raw_marks.voice_user() {
                     let (kind, tip) = match glyph {
                         super::voice_marks::MIC_DENY | super::voice_marks::MIC_SLASH => {
@@ -2543,29 +2604,34 @@ impl Root {
                         ));
                     }
                 }
-                if state.self_stream {
-                    // `.liveIcon_YUoOxm`: 16px red notification pill, 6px horizontal padding, 11px bold uppercase LIVE.
-                    right_icons.push(
-                        div()
-                            .flex_none()
-                            .h(px(16.))
-                            .px(px(6.))
-                            .rounded_full()
-                            .bg(color("--background-feedback-notification"))
-                            .flex()
-                            .items_center()
-                            .text_size(px(11.))
-                            .line_height(px(16.))
-                            .font_weight(FontWeight(700.))
-                            .text_color(gpui::rgba(0xffffffff))
-                            .child(dc_intl::t("dI3q4h").to_uppercase())
-                            .into_any_element(),
-                    );
-                }
                 if let Some(timer) = timer_icon {
                     right_icons.push(timer);
                 }
                 right_icons.extend(buttons_right);
+                let show_live_dot = voice_row_shows_live_dot(state);
+                let live_dot = show_live_dot.then(|| {
+                    let dot = div()
+                        .flex_none()
+                        .size(px(11.))
+                        .rounded_full()
+                        .p(px(1.5))
+                        .bg(color(if popout {
+                            "--background-surface-high"
+                        } else {
+                            "--background-base-lower"
+                        }))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .size(px(VOICE_ROW_LIVE_DOT_PX))
+                                .rounded_full()
+                                .bg(gpui::rgb(VOICE_ROW_LIVE_DOT_COLOR)),
+                        )
+                        .into_any_element();
+                    icon_with_tip("live", dc_intl::t("dI3q4h").into(), dot, cx)
+                });
                 let brightens_on_hover = role_look.is_none() && !speaking && !row_selected;
                 let space_xs = self.ui_density().space_xs();
                 let plate = self.voice_nameplate(
@@ -2575,7 +2641,7 @@ impl Root {
                     std::rc::Rc::new(std::cell::Cell::new(
                         voice_name.chars().count().min(12) as f32 * 6.,
                     )),
-                    false,
+                    cfg!(feature = "capture") && !popout,
                 );
                 let decorated = Some(self.decorated_avatar_custom(
                     &user,
@@ -2594,16 +2660,18 @@ impl Root {
                     },
                     cx,
                 ));
-                div()
+                let (mut sidebar_live_dot, popout_live_dot) = if popout {
+                    (None, live_dot)
+                } else {
+                    (live_dot, None)
+                };
+                let row = div()
                     .id(gpui::SharedString::from(format!("{prefix}-{member}")))
                     .group(row_group.clone())
                     .when_some(drag_payload, |row, drag| {
                         row.on_drag(drag, |drag, _, _, cx| Root::voice_drag_ghost(drag, cx))
                     })
-                    // Official `.list_6Du7S1` (`padding-inline-start: calc(28px + var(--space-xs))`) +
-                    // `.content_YUoOxm` (`padding-inline: var(--space-xs)`, `border-radius: var(--radius-sm)` = 8px).
-                    .ml(px(if popout { 0. } else { 28. + space_xs }))
-                    .mr(px(if popout { 0. } else { 9. }))
+                    .aria_label(voice_name.clone())
                     .when(self_other_client, |row| row.opacity(0.5))
                     .when(self_connecting, |row| row.opacity(0.6))
                     .on_mouse_up(
@@ -2693,13 +2761,18 @@ impl Root {
                         .absolute()
                         .inset_0()
                     })
-                    .flex_none()
+                    // A later flex_none would reset both grow and basis on the sidebar row.
+                    .when(popout, |row| row.flex_none())
+                    .when(!popout, |row| row.flex_1().min_w(px(0.)))
                     .h(px(32.))
                     .pl(px(if popout { 0. } else { space_xs }))
                     .pr(px(if popout { 0. } else { space_xs }))
                     .flex()
                     .items_center()
                     .gap(px(8.))
+                    .when_some(popout_live_dot, |row, dot| {
+                        row.child(div().flex_none().mr(px(-2.)).child(dot))
+                    })
                     .child(
                         div()
                             .flex_none()
@@ -2861,9 +2934,84 @@ impl Root {
                                 .children(right_icons),
                         )
                     })
-                    .into_any_element()
+                    .into_any_element();
+                if popout {
+                    row
+                } else {
+                    div()
+                        .flex_none()
+                        .h(px(32.))
+                        .w_full()
+                        .pr(px(VOICE_ROW_INSET))
+                        .flex()
+                        .items_center()
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(voice_gutter(space_xs)))
+                                .h_full()
+                                .flex()
+                                .items_center()
+                                .justify_end()
+                                .pr(px(5.))
+                                .children(sidebar_live_dot.take()),
+                        )
+                        .child(row)
+                        .into_any_element()
+                }
             })
             .collect()
+    }
+}
+
+// Include the floating panel overlap plus a small breathing space. Never follow
+// someone else's activity or drag the user back when they scroll the list.
+fn voice_row_reveal(
+    previous: Option<(Id, f32, bool)>,
+    (channel, height, live): (Id, f32, bool),
+    bottom: f32,
+) -> Option<f32> {
+    let (old_channel, old_height, old_live) = previous?;
+    let visible_before = bottom <= old_height + 32.;
+    let shrank = height + 0.5 < old_height;
+    let delta = bottom + 20. - height;
+    (channel == old_channel && visible_before && delta > 0.5 && (shrank || (live && !old_live)))
+        .then_some(delta)
+}
+
+#[test]
+fn voice_regression_reveal_on_share_but_not_manual_scroll() {
+    let old = Some((1, 484., false));
+    assert_eq!(
+        voice_row_reveal(old, (1, 427., true), 439.2)
+            .unwrap()
+            .round(),
+        32.
+    );
+    assert_eq!(voice_row_reveal(old, (1, 484., true), 439.2), None);
+    assert_eq!(
+        voice_row_reveal(Some((1, 427., true)), (1, 427., true), 439.2),
+        None
+    );
+    assert_eq!(voice_row_reveal(old, (2, 427., true), 439.2), None);
+    assert_eq!(voice_row_reveal(old, (1, 427., true), 1200.), None);
+}
+
+const VOICE_ROW_INSET: f32 = 10.;
+
+fn voice_gutter(space_xs: f32) -> f32 {
+    28. + space_xs
+}
+
+#[test]
+fn voice_regression_gutter_and_right_inset_match_channel() {
+    for width in [180., 303., 420.] {
+        for spacing in [4., 8., 12.] {
+            let start = voice_gutter(spacing);
+            let plate = width - start - VOICE_ROW_INSET;
+            assert!(start >= 11. + 5. && plate >= 120.);
+            assert_eq!(start + plate, width - 10.);
+        }
     }
 }
 
@@ -3112,6 +3260,38 @@ mod stream_row_tests {
             true, &base, true, true, None
         ));
     }
+
+    #[test]
+    fn voice_row_live_dot_uses_red_dot_and_hides_soundboard_mute_mark() {
+        use dc_state::VoiceState;
+        assert!(!super::voice_row_shows_live_dot(&VoiceState::default()));
+        assert!(super::voice_row_shows_live_dot(&VoiceState {
+            self_stream: true,
+            ..VoiceState::default()
+        }));
+        assert_eq!(super::VOICE_ROW_LIVE_DOT_COLOR, 0xF23F42);
+        assert_eq!(super::VOICE_ROW_LIVE_DOT_PX, 8.0);
+        assert!(!dc_intl::t("dI3q4h").is_empty());
+
+        let marks = crate::ui::voice_marks::Marks {
+            server_mute: false,
+            mute: true,
+            local_mute: false,
+            server_deaf: false,
+            deaf: true,
+        };
+        let glyphs: Vec<&str> = marks.voice_user().into_iter().map(|(g, _)| g).collect();
+        assert!(!glyphs.contains(&"voice_soundboard_off"));
+        assert!(glyphs.contains(&crate::ui::voice_marks::MIC_SLASH));
+        assert!(glyphs.contains(&crate::ui::voice_marks::HEADPHONES_SLASH));
+    }
+}
+
+const VOICE_ROW_LIVE_DOT_COLOR: u32 = 0xF23F42;
+const VOICE_ROW_LIVE_DOT_PX: f32 = 8.0;
+
+fn voice_row_shows_live_dot(state: &dc_state::VoiceState) -> bool {
+    state.self_stream
 }
 
 fn should_show_speaking_ring(

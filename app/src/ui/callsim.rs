@@ -207,6 +207,29 @@ impl Root {
             }
         };
         let said = match words {
+            ["zoom"] => {
+                let owner=self.stream_zoom.owner();
+                format!("stream owner {owner:?} zoom {:?}",owner.map(|id|self.stream_zoom.of(id)))
+            }
+            ["bounds"] => {
+                let anchors = self.tip_anchors.borrow();
+                let rows: Vec<_> = anchors.iter()
+                    .filter(|(key, _)| key.starts_with("voice-member-"))
+                    .collect();
+                format!("rows {rows:?} focus {:?} idle {}", self.vv.focus.tile, self.call_idle())
+            }
+            // Supply a local image only for a plate the replay user actually has.
+            ["plate"] => {
+                let Some(plate) = self.stores.current_user.as_ref().and_then(|u| u.nameplate.as_deref()) else {
+                    return "no fixture nameplate".to_owned();
+                };
+                let key = format!("nameplate:{}", plate.sku_id);
+                let bytes = include_bytes!("../../assets/branding/gravecord/spinner.webp");
+                let image = gpui::Image::from_bytes(gpui::ImageFormat::Webp, bytes.to_vec());
+                self.images.insert(key.clone(), Arc::new(image));
+                self.requested.insert(key);
+                "fixture plate".to_owned()
+            }
             // Select a synthetic source before joining to exercise uplink loss without an input device.
             ["mic-tone", mode @ ("on" | "off")] => {
                 let mut plan = dc_voice::sim::plan(&setup.my_session);

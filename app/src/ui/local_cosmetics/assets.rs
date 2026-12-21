@@ -190,7 +190,7 @@ fn has_apng_actl_multi_frame(bytes: &[u8]) -> bool {
 }
 
 pub(in crate::ui) fn animated(bytes: &[u8]) -> bool {
-    crate::ui::gif_tiles::animated(bytes) || has_apng_actl_multi_frame(bytes)
+    crate::ui::gif_tiles::animated(bytes)
 }
 
 pub(in crate::ui) fn inspect(bytes: &[u8]) -> Option<AssetInfo> {

@@ -100,20 +100,77 @@ impl Root {
                 .object_fit(gpui::ObjectFit::Cover)
                 .into_any_element(),
             (None, None) => {
-                let (key, url) = super::avatar_source(&person);
-                let avatar = self.images.get(&key).cloned();
-                if avatar.is_none() {
-                    self.want_image(key, url, cx);
-                }
-                let side = (size.0.min(size.1) * 0.5).clamp(24., 80.);
+                let guild = self.call.as_ref().map(|c| c.guild).filter(|&g| g != 0);
+                self.want_call_banner_profile(user, guild);
+                let bg = self.tile_color(&person, cx);
+                let theme_gradient = self.tile_theme_gradient(&person);
+                let banner_layer = self.call_tile_banner_layer(
+                    user,
+                    guild,
+                    "overlay-call-tile",
+                    size.0,
+                    size.1,
+                    TILE_RADIUS,
+                    cx,
+                );
+                let metrics =
+                    super::voice_view::call_tile_bottom_layout(size.0, size.1, false, true);
                 div()
+                    .relative()
                     .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
                     .rounded(px(TILE_RADIUS))
-                    .bg(self.tile_color(&person, cx))
-                    .children(avatar.map(|avatar| img(avatar).size(px(side)).rounded_full()))
+                    .overflow_hidden()
+                    .bg(bg)
+                    .when_some(theme_gradient, |d, g| d.bg(g))
+                    .children(banner_layer)
+                    .child(super::profile_art::call_tile_banner_scrim(TILE_RADIUS))
+                    .child(
+                        div()
+                            .absolute()
+                            .inset(px(metrics.inset))
+                            .flex()
+                            .items_end()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(metrics.gap))
+                                    .child(self.call_tile_bottom_avatar(
+                                        &person,
+                                        guild,
+                                        false,
+                                        false,
+                                        false,
+                                        metrics,
+                                        "overlay-call-tile",
+                                        cx,
+                                    ))
+                                    .when(metrics.show_pill, |row| {
+                                        row.child(
+                                            div()
+                                                .min_w(px(0.))
+                                                .max_w(px(metrics.name_max_width.max(16.)))
+                                                .h(px(metrics.pill_height))
+                                                .px(px(6.))
+                                                .rounded(px(6.))
+                                                .bg(gpui::rgba(0x000000b3))
+                                                .flex()
+                                                .items_center()
+                                                .text_size(px(metrics.pill_font))
+                                                .line_height(px(metrics.pill_line_height))
+                                                .text_color(gpui::rgba(0xffffffff))
+                                                .child(
+                                                    div()
+                                                        .min_w(px(0.))
+                                                        .truncate()
+                                                        .child(person.display_name().to_owned()),
+                                                ),
+                                        )
+                                    }),
+                            ),
+                    )
                     .into_any_element()
             }
         };

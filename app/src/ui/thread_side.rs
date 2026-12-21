@@ -359,7 +359,15 @@ impl Root {
             }
         })
         .detach();
-        if !self.stores.messages.contains_key(&channel) {
+        if !self
+            .stores
+            .windows
+            .get(&channel)
+            .is_some_and(|w| w.ready || w.loading_more)
+        {
+            let window = self.stores.windows.entry(channel).or_default();
+            window.error = false;
+            window.loading_more = true;
             let _ = self
                 .requests
                 .send(crate::net::Request::LoadMessages { channel });

@@ -3595,12 +3595,19 @@ fn warm_ahead(
                 let waited = shared.lock().ok().and_then(|mut warm| {
                     warm.arrived(seq, page, started_ms, std::time::Instant::now())
                 });
-                if let Some(page) = waited {
-                    let _ = updates.send(Update::Messages {
-                        channel,
-                        page,
-                        started_ms,
-                    });
+                if let Some(result) = waited {
+                    match result {
+                        Ok(page) => {
+                            let _ = updates.send(Update::Messages {
+                                channel,
+                                page,
+                                started_ms,
+                            });
+                        }
+                        Err(()) => {
+                            load_messages(&client, channel, &updates).await;
+                        }
+                    }
                 } else {
                     // Held: dropped once `HELD_FOR` has passed, even when nothing is hovered or opened after it.
                     drop((client, updates));

@@ -352,9 +352,10 @@ impl Root {
 
     pub(super) fn native_tabs_enabled(&self) -> bool {
         self.desktop_tabs_enabled && self.ready
-            // A start-cache snapshot can be missing a DM or a server. Do
-            // not filter saved tabs against it before the complete READY.
+            // A start-cache snapshot or live READY before READY_SUPPLEMENTAL can be missing a DM.
+            // Do not filter saved tabs against it before DMs arrive.
             && !self.hydrated_from_cache
+            && !self.stores.private_channels_pending()
             && self.stores.current_user.is_some()
             && (crate::plugins::bypassed() || !crate::plugins::with(|p| p.is_on("ChannelTabs")))
     }

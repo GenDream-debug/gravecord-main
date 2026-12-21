@@ -17,6 +17,7 @@ pub(super) enum Size {
     Small24,
     Member,
     Chat,
+    CallTile,
     PanelTile,
     Profile,
     ModalCompact,
@@ -33,6 +34,7 @@ impl Size {
             Self::Small24 => (24., 8., 3., 0.),
             Self::Member => (32., 10., 3., 0.),
             Self::Chat => (40., 12., 4., 0.),
+            Self::CallTile => (48., 12., 4., 2.),
             Self::PanelTile => (72., 16., 6., 4.),
             Self::Profile => (80., 16., 6., 4.),
             Self::ModalCompact => (96., 20., 8., 6.),
@@ -1150,15 +1152,74 @@ impl Root {
                 .filter(|state| state.channel_id == call.channel)
             {
                 users.insert((state.user_id, Size::Small24));
+                users.insert((state.user_id, Size::Member));
                 users.insert((state.user_id, Size::Chat));
+                users.insert((state.user_id, Size::CallTile));
+                users.insert((state.user_id, Size::PanelTile));
                 users.insert((state.user_id, Size::Profile));
                 if let Some(user) = self.stores.users.get(&state.user_id) {
                     members.push((user.id, self.equipped_decoration_in(user, guild).cloned()));
                 }
             }
         }
-        for image in self.member_avatars.borrow_mut().retain(&users) {
-            cx.drop_image(image, Some(window));
+        let (shown_guild, shown_channel) = self.vv.shown_call;
+        if shown_channel != 0 {
+            let guild = (shown_guild != 0).then_some(shown_guild);
+            for state in self.stores.voice_members(shown_guild, shown_channel) {
+                users.insert((state.user_id, Size::Small24));
+                users.insert((state.user_id, Size::Member));
+                users.insert((state.user_id, Size::Chat));
+                users.insert((state.user_id, Size::CallTile));
+                users.insert((state.user_id, Size::PanelTile));
+                users.insert((state.user_id, Size::Profile));
+                if let Some(user) = self.stores.users.get(&state.user_id) {
+                    members.push((user.id, self.equipped_decoration_in(user, guild).cloned()));
+                }
+            }
+        }
+        if self.dm_call_shown()
+            && let Some(channel) = self.channel
+        {
+            for person in self.dm_call_people(channel) {
+                users.insert((person.user, Size::Small24));
+                users.insert((person.user, Size::Member));
+                users.insert((person.user, Size::Chat));
+                users.insert((person.user, Size::CallTile));
+                users.insert((person.user, Size::PanelTile));
+                users.insert((person.user, Size::Profile));
+                if let Some(user) = self.stores.users.get(&person.user) {
+                    members.push((user.id, self.equipped_decoration_in(user, None).cloned()));
+                }
+            }
+        }
+        if self.stage_view_open()
+            && let (Some(guild), Some(channel)) = (self.guild, self.channel)
+        {
+            for state in self.stores.voice_members(guild, channel) {
+                if state.suppress {
+                    continue;
+                }
+                users.insert((state.user_id, Size::Small24));
+                users.insert((state.user_id, Size::Member));
+                users.insert((state.user_id, Size::Chat));
+                users.insert((state.user_id, Size::CallTile));
+                users.insert((state.user_id, Size::PanelTile));
+                users.insert((state.user_id, Size::Profile));
+                if let Some(user) = self.stores.users.get(&state.user_id) {
+                    members.push((
+                        user.id,
+                        self.equipped_decoration_in(user, Some(guild)).cloned(),
+                    ));
+                }
+            }
+        }
+        let retired = self.member_avatars.borrow_mut().retain(&users);
+        if !retired.is_empty() {
+            window.on_next_frame(move |window, cx| {
+                for image in retired {
+                    cx.drop_image(image, Some(window));
+                }
+            });
         }
         let expiry = members
             .iter()
@@ -2235,6 +2296,10 @@ mod tests {
             ),
             (40., 48., 4., 12., 0., 34., 10.)
         );
+        let call_tile = Size::CallTile.geometry();
+        assert_eq!(call_tile.base, 48.);
+        assert!((call_tile.art - 57.6).abs() < 1e-4);
+        assert!((call_tile.inset - 4.8).abs() < 1e-4);
         let tile = Size::PanelTile.geometry();
         assert_eq!(
             (
@@ -2689,6 +2754,7 @@ mod tests {
             Size::Small24,
             Size::Member,
             Size::Chat,
+            Size::CallTile,
             Size::PanelTile,
             Size::Profile,
             Size::ModalCompact,

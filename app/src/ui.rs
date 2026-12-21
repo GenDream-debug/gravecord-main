@@ -249,6 +249,8 @@ mod billing_address;
 mod boost_cancel;
 mod boost_page;
 mod burst_colors;
+#[cfg(feature = "capture")]
+mod capture_perf;
 pub(crate) mod cdn;
 mod channel_browser;
 mod channel_link;
@@ -326,8 +328,6 @@ mod page_shelf;
 mod page_tail;
 mod paste;
 pub(crate) mod perf;
-#[cfg(feature = "capture")]
-mod perf;
 mod permission_spec;
 mod picker;
 mod pins;
@@ -1640,6 +1640,8 @@ pub struct Root {
     rail_scroll: gpui::ScrollHandle,
     rail_scroll_spring: std::rc::Rc<std::cell::RefCell<settings::ScrollSpring>>,
     sidebar_scroll: sidebar_scroll::SidebarScrollbar,
+    // Last measured channel-list viewport, used only to reveal a clipped local voice row on shrink.
+    voice_viewport: std::cell::Cell<Option<(Id, f32, bool)>>,
     /// Which rows of the channel list the last frames built (`sidebar_window`).
     sidebar_window: std::cell::Cell<sidebar_window::State>,
     /// Channel id to scroll into view in the left channel list on the next sidebar render (e.g. clicking the active
@@ -2024,6 +2026,7 @@ pub struct Root {
     spotify_actions: spotify_activity::Actions,
     /// Animated avatar files a frame found missing, asked for by `prepare_live_avatars`.
     avatar_wants: std::cell::RefCell<Vec<(String, String)>>,
+    call_profile_wants: std::cell::RefCell<Vec<(Id, Option<Id>)>>,
     /// The window's pixel ratio as the last frame had it, for builders that have no window at hand.
     ui_scale: std::cell::Cell<f32>,
     /// The avatar surface the pointer is over (a row's or panel's own key), for `animate_on_hover` avatars.
@@ -2544,8 +2547,10 @@ impl Root {
         cx.on_app_quit(|this, cx| {
             this.clips_end_session();
             this.flush_draft(cx);
+            this.better_backreading_save_current();
             this.flush_audio_sync();
             crate::storage::flush();
+            plugin_hooks::message_logger_enhanced_flush();
             let requests = this.requests.clone();
             let executor = cx.background_executor().clone();
             async move {
@@ -2677,6 +2682,7 @@ impl Root {
                 settings::ScrollSpring::default(),
             )),
             sidebar_scroll: Default::default(),
+            voice_viewport: Default::default(),
             sidebar_window: Default::default(),
             pending_sidebar_scroll_channel: std::cell::Cell::new(None),
             dm_scroll: sidebar_scroll::SidebarScrollbar::with_handle(home::home_sidebar_scroll()),
@@ -2908,6 +2914,7 @@ impl Root {
             frames_announcement_seen: false,
             spotify_actions: spotify_activity::Actions::default(),
             avatar_wants: std::cell::RefCell::new(Vec::new()),
+            call_profile_wants: std::cell::RefCell::new(Vec::new()),
             ui_scale: std::cell::Cell::new(1.),
             avatar_over: None,
             display_member_requests: HashMap::new(),
@@ -3579,6 +3586,9 @@ impl Root {
                     {
                         cx.notify();
                     }
+                    if was_offline {
+                        self.retry_unready_open_channels(cx);
+                    }
                 } else {
                     self.display_member_requests.clear();
                     self.guild_subscriptions_closed();
@@ -4206,6 +4216,7 @@ impl Root {
                 }
                 if name == "RESUMED" {
                     self.guild_subscriptions_resumed();
+                    self.retry_unready_open_channels(cx);
                 }
                 if name == "READY" {
                     self.i_remember_you_sync_all();
@@ -4242,6 +4253,8 @@ impl Root {
                         self.request_group_images();
                     }
                     self.sync_ready_dm_cache(true);
+                    self.restore_pending_dm_after_supplemental(cx);
+                    self.recheck_desktop_tabs(cx);
                     // Own profile JSON carries pronouns (UserMessagesPronouns) without pulling profile artwork.
                     if let Some(me) = self.stores.current_user.as_ref().map(|user| user.id) {
                         let key = format!("profile:{me}");
@@ -4449,6 +4462,13 @@ impl Root {
                     &self.stores.window(channel),
                     self.jump_pending_for(channel),
                 ) {
+                    let has_pending_jump = self.jump_pending_for(channel);
+                    if let Some(window) = self.stores.windows.get_mut(&channel)
+                        && !has_pending_jump
+                        && !window.has_more_after
+                    {
+                        window.loading_more = false;
+                    }
                     return;
                 }
                 // Not in the pinned client: the plugins' look at a loaded page (`plugin_hooks.rs`).
@@ -6015,9 +6035,11 @@ impl Root {
                 None => self.select_home(None),
             }
         }
-        // A start drawn from the start cache waits for READY: its DM list may miss a conversation opened just before
-        // the app was closed, and the Friends it fell back to must not replace the saved page.
-        if !self.hydrated_from_cache {
+        // A start drawn from the start cache or a live READY missing `private_channels` waits for
+        // `READY_SUPPLEMENTAL` before recording so Friends does not overwrite a saved DM.
+        let waiting_for_dms =
+            last_channel::last() == Some(None) && self.stores.private_channels_pending();
+        if !self.hydrated_from_cache && !waiting_for_dms {
             last_channel::start_recording();
         }
         // Opening on the last place is not a step back can return from.
@@ -6060,6 +6082,13 @@ impl Root {
                         }
                         self.subscribe_selected_channel(guild_id, chan);
                         if !self.current_channel().is_some_and(Channel::is_forum) {
+                            let window = self.stores.windows.entry(chan).or_default();
+                            window.clear_jump();
+                            window.has_more_after = false;
+                            window.error = false;
+                            window.loading_more = true;
+                            self.jump.clear_pending();
+                            self.messages_retry_attempts.remove(&chan);
                             let _ = self.requests.send(Request::LoadMessages { channel: chan });
                         }
                         self.rebuild_rows();
@@ -6076,11 +6105,18 @@ impl Root {
                     if self.stores.private_channels.iter().any(|dm| dm.id == dm_id) {
                         self.guild = None;
                         self.channel = Some(dm_id);
+                        let window = self.stores.windows.entry(dm_id).or_default();
+                        window.clear_jump();
+                        window.has_more_after = false;
+                        window.error = false;
+                        window.loading_more = true;
+                        self.jump.clear_pending();
+                        self.messages_retry_attempts.remove(&dm_id);
                         let _ = self.requests.send(Request::LoadMessages { channel: dm_id });
                         self.stores.calls.connect_channel(dm_id, true, false);
                         self.calls_after_dispatch_effects();
                         self.rebuild_rows();
-                    } else {
+                    } else if !self.stores.private_channels_pending() {
                         self.select_home(None);
                     }
                 } else {
@@ -6102,7 +6138,15 @@ impl Root {
                 }
             }
         }
-        last_channel::start_recording();
+        if !self.stores.private_channels_pending() || prev_guild.is_some() {
+            last_channel::start_recording();
+        }
+        if let Some(side) = self.thread_side.as_ref().map(|v| v.channel) {
+            self.force_reload_channel(side);
+        }
+        if let Some(pop) = self.popout_chat.as_ref().map(|v| v.channel) {
+            self.force_reload_channel(pop);
+        }
         self.request_images();
         self.request_emoji_button();
         self.request_frecency();
@@ -6922,9 +6966,11 @@ impl Root {
     pub(super) fn flush_image_demands(&mut self, cx: &mut Context<Self>) {
         if self.images.has_pending_demands()
             || !self.avatar_wants.borrow().is_empty()
+            || !self.call_profile_wants.borrow().is_empty()
             || image_cache::has_bytes_wanted()
         {
             self.prepare_live_avatars();
+            self.flush_call_banner_profiles(cx);
             self.image_demands(cx);
         }
     }
@@ -8334,18 +8380,103 @@ impl Root {
         )
     }
 
+    fn channel_has_rendered_messages(&self, channel: Id) -> bool {
+        !chat_skeleton::gateway_only(self.stores.windows.get(&channel))
+            && self
+                .stores
+                .messages
+                .get(&channel)
+                .is_some_and(|list| !list.is_empty())
+    }
+
+    fn force_reload_channel(&mut self, channel: Id) {
+        let window = self.stores.windows.entry(channel).or_default();
+        window.clear_jump();
+        window.has_more_after = false;
+        window.error = false;
+        window.loading_more = true;
+        self.messages_retry_attempts.remove(&channel);
+        let _ = self.requests.send(Request::LoadMessages { channel });
+    }
+
+    /// Re-fetches open channels (`self.channel`, `thread_side`, `popout_chat`) that remained unready/failed
+    /// across a disconnect or `RESUMED` event.
+    fn retry_unready_open_channels(&mut self, cx: &mut Context<Self>) {
+        let mut candidates = Vec::new();
+        if let Some(channel) = self.channel
+            && !self.current_channel().is_some_and(Channel::is_forum)
+        {
+            candidates.push(channel);
+        }
+        if let Some(side) = self.thread_side.as_ref().map(|v| v.channel) {
+            candidates.push(side);
+        }
+        if let Some(pop) = self.popout_chat.as_ref().map(|v| v.channel) {
+            candidates.push(pop);
+        }
+        let mut woke = false;
+        for channel in candidates {
+            let needs_fetch = self
+                .stores
+                .windows
+                .get(&channel)
+                .is_none_or(|w| !w.ready && !w.loading_more);
+            if needs_fetch {
+                self.force_reload_channel(channel);
+                woke = true;
+            }
+        }
+        if woke {
+            regions::wake_kinds(cx, &[regions::Kind::Messages]);
+            cx.notify();
+        }
+    }
+
+    /// Completes deferred DM restoration once `READY_SUPPLEMENTAL` delivers `lazy_private_channels`.
+    fn restore_pending_dm_after_supplemental(&mut self, cx: &mut Context<Self>) {
+        if self.guild.is_none() && self.channel.is_none() && last_channel::last() == Some(None) {
+            let page = last_channel::home_target(|channel| {
+                self.stores
+                    .private_channels
+                    .iter()
+                    .any(|dm| dm.id == channel)
+            });
+            if last_channel::HomePage::of_route(&self.route()) != Some(page) {
+                self.open_home_page(page, cx);
+            }
+        } else if self.guild.is_none()
+            && let Some(dm_id) = self.channel
+        {
+            if self.stores.private_channels.iter().any(|dm| dm.id == dm_id) {
+                if !self
+                    .stores
+                    .windows
+                    .get(&dm_id)
+                    .is_some_and(|w| w.ready || w.loading_more)
+                {
+                    self.force_reload_channel(dm_id);
+                }
+            } else {
+                self.select_home(None);
+            }
+        }
+        if !self.stores.private_channels_pending() {
+            last_channel::start_recording();
+        }
+    }
+
     /// Schedules a bounded automatic retry (`2s`, `5s`, `12s`) when loading the currently open channel's first page
     /// fails, so transient network/TLS hiccups recover without stranding the chat on a blank pane.
     fn schedule_messages_retry(&mut self, channel: Id, cx: &mut Context<Self>) {
         if cfg!(test) || crate::storage::is_capture_run() {
             return;
         }
-        if self
+        let stale_ready = self
             .stores
-            .messages
+            .windows
             .get(&channel)
-            .is_some_and(|list| !list.is_empty())
-        {
+            .is_some_and(|w| !w.ready && w.error);
+        if self.channel_has_rendered_messages(channel) && !stale_ready {
             return;
         }
         const DELAYS_SECS: [u64; 3] = [2, 5, 12];
@@ -8362,13 +8493,13 @@ impl Root {
                 if this.channel != Some(channel) {
                     return;
                 }
-                let still_empty = this.stores.messages.get(&channel).is_none_or(Vec::is_empty);
+                let still_empty = !this.channel_has_rendered_messages(channel);
                 let still_failed = this
                     .stores
                     .windows
                     .get(&channel)
                     .is_some_and(|window| window.error && !window.loading_more);
-                if still_empty && still_failed {
+                if (still_empty || !this.stores.window(channel).ready) && still_failed {
                     this.begin_messages_retry(channel, cx);
                 }
             });
@@ -8377,7 +8508,16 @@ impl Root {
     }
 
     fn begin_messages_retry(&mut self, channel: Id, cx: &mut Context<Self>) {
+        let has_messages = self
+            .stores
+            .messages
+            .get(&channel)
+            .is_some_and(|list| !list.is_empty());
         let window = self.stores.windows.entry(channel).or_default();
+        window.clear_jump();
+        if !window.has_fetched || !has_messages {
+            window.has_more_after = false;
+        }
         window.error = false;
         window.loading_more = true;
         let _ = self.requests.send(Request::LoadMessages { channel });
@@ -8399,12 +8539,7 @@ impl Root {
         if !window.error || window.loading_more {
             return None;
         }
-        if self
-            .stores
-            .messages
-            .get(&channel)
-            .is_some_and(|list| !list.is_empty())
-        {
+        if self.channel_has_rendered_messages(channel) {
             return None;
         }
         Some(
@@ -12253,6 +12388,7 @@ impl Root {
                     )
                     // `.scroller_ysO7Gy` (`ed1ab6525c3040dd.css`): 4px bottom margin + 16px scrollbar-track
                     // bottom margin keeps the thumb cleanly above the floating `user_panel`.
+                    .children(self.voice_viewport_probe(cx))
                     .child(self.sidebar_scroll.bar_notifying_with_bottom(weak_root, 20.))
                     .children(self.sidebar_unread_pill(
                         "sidebar-unread-top",
@@ -20229,6 +20365,7 @@ impl Render for Root {
         }
         self.prepare_gif_tiles(window, cx);
         self.prepare_live_avatars();
+        self.flush_call_banner_profiles(cx);
         self.image_demands(cx);
         self.prepare_guild_guide();
         self.prepare_sidebar_events();
@@ -20672,11 +20809,6 @@ impl Render for Root {
                     cx.stop_propagation();
                     return;
                 }
-                if keys.key == "escape" && !event.is_held && this.vv.fullscreen {
-                    this.toggle_call_fullscreen(window, cx);
-                    cx.stop_propagation();
-                    return;
-                }
                 // The call's popups are drawn only where the call is. Left open on a page that no longer shows the call
                 // (or in the popped-out window), they would take an Escape the user cannot see go anywhere.
                 if keys.key == "escape" {
@@ -20736,9 +20868,8 @@ impl Render for Root {
                 if keys.key == "escape"
                     && (this.vv.tile_menu.is_some() || this.stage_tile_menu.is_some())
                 {
-                    this.vv.tile_menu = None;
                     this.stage_tile_menu = None;
-                    cx.notify();
+                    this.close_tile_menu(cx);
                     cx.stop_propagation();
                     return;
                 }
@@ -21312,6 +21443,19 @@ impl Render for Root {
                     cx.stop_propagation();
                     return;
                 }
+                if !keys.modifiers.modified()
+                    && (keys.key == "left" || keys.key == "right")
+                    && !this.layers_open()
+                    && this.modal_open() == 0
+                    && !this.composer.read(cx).focus_handle(cx).is_focused(window)
+                    && !this.search_field_focused(window, cx)
+                {
+                    let delta = if keys.key == "left" { -1 } else { 1 };
+                    if this.cycle_focused_participant(delta, window, cx) {
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
                 // Module 113367's listener only records the time (the overdue notice ends); the key goes on.
                 if event.keystroke.key == "escape" && this.overdue_notice_escape() {
                     cx.notify();
@@ -21523,7 +21667,7 @@ impl Render for Root {
                 } else if event.keystroke.key == "escape" && this.settings.is_some() {
                     this.settings_escape(cx);
                     cx.stop_propagation();
-                } else if event.keystroke.key == "escape" && this.escape_chain(window, cx) {
+                } else if event.keystroke.key == "escape" && !event.is_held && this.escape_chain(window, cx) {
                     cx.stop_propagation();
                 }
             }))

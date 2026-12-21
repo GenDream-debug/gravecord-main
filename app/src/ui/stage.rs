@@ -546,10 +546,24 @@ impl Root {
                                         .gap(px(8.))
                                         .children(shown_speakers.into_iter().map(
                                             |(user, active)| {
-                                                let picture = self
-                                                    .images
-                                                    .get(&super::avatar_source(&user).0)
-                                                    .cloned();
+                                                let guild_opt = (guild != 0).then_some(guild);
+                                                self.want_call_banner_profile(user.id, guild_opt);
+                                                let bg = self.tile_color(&user, cx);
+                                                let theme_gradient =
+                                                    self.tile_theme_gradient(&user);
+                                                let banner_layer = self.call_tile_banner_layer(
+                                                    user.id,
+                                                    guild_opt,
+                                                    "stage-preview",
+                                                    160.,
+                                                    90.,
+                                                    10.,
+                                                    cx,
+                                                );
+                                                let metrics =
+                                                    super::voice_view::call_tile_bottom_layout(
+                                                        160., 90., false, true,
+                                                    );
                                                 let display = user
                                                     .global_name
                                                     .as_deref()
@@ -557,51 +571,89 @@ impl Root {
                                                     .unwrap_or(&user.username)
                                                     .to_owned();
                                                 div()
+                                                    .relative()
                                                     .w(px(160.))
                                                     .h(px(90.))
                                                     .rounded(px(10.))
+                                                    .overflow_hidden()
                                                     .border_1()
                                                     .border_color(if active {
                                                         color("--green-360")
                                                     } else {
                                                         rgba(0xffffff18)
                                                     })
-                                                    .bg(Rgba {
-                                                        a: 0.72,
-                                                        ..rgba(0x1b1d26ff)
-                                                    })
-                                                    .flex()
-                                                    .flex_col()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .gap(px(6.))
+                                                    .bg(bg)
+                                                    .when_some(theme_gradient, |d, g| d.bg(g))
+                                                    .children(banner_layer)
                                                     .child(
-                                                        div()
-                                                            .size(px(48.))
-                                                            .rounded_full()
-                                                            .bg(color("--brand-500"))
-                                                            .overflow_hidden()
-                                                            .flex()
-                                                            .items_center()
-                                                            .justify_center()
-                                                            .children(picture.map(|pic| {
-                                                                img(pic)
-                                                                    .size(px(48.))
-                                                                    .rounded_full()
-                                                                    .object_fit(
-                                                                        gpui::ObjectFit::Cover,
-                                                                    )
-                                                            })),
+                                                        super::profile_art::call_tile_banner_scrim(
+                                                            10.,
+                                                        ),
                                                     )
                                                     .child(
                                                         div()
-                                                            .max_w(px(140.))
-                                                            .truncate()
-                                                            .text_size(px(12.))
-                                                            .line_height(px(16.))
-                                                            .font_weight(FontWeight(500.))
-                                                            .text_color(color("--white"))
-                                                            .child(display),
+                                                            .absolute()
+                                                            .inset(px(metrics.inset))
+                                                            .flex()
+                                                            .items_end()
+                                                            .child(
+                                                                div()
+                                                                    .flex_1()
+                                                                    .min_w(px(0.))
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .gap(px(metrics.gap))
+                                                                    .child(
+                                                                        self.call_tile_bottom_avatar(
+                                                                            &user,
+                                                                            guild_opt,
+                                                                            active,
+                                                                            false,
+                                                                            false,
+                                                                            metrics,
+                                                                            "stage-preview",
+                                                                            cx,
+                                                                        ),
+                                                                    )
+                                                                    .when(metrics.show_pill, |row| {
+                                                                        row.child(
+                                                                            div()
+                                                                                .min_w(px(0.))
+                                                                                .max_w(px(metrics
+                                                                                    .name_max_width
+                                                                                    .max(16.)))
+                                                                                .px(px(6.))
+                                                                                .h(px(metrics
+                                                                                    .pill_height))
+                                                                                .rounded(px(6.))
+                                                                                .bg(rgba(0x000000b3))
+                                                                                .flex()
+                                                                                .items_center()
+                                                                                .text_size(px(
+                                                                                    metrics
+                                                                                        .pill_font,
+                                                                                ))
+                                                                                .line_height(px(
+                                                                                    metrics
+                                                                                        .pill_line_height,
+                                                                                ))
+                                                                                .font_weight(
+                                                                                    FontWeight(500.),
+                                                                                )
+                                                                                .text_color(color(
+                                                                                    "--white",
+                                                                                ))
+                                                                                .child(
+                                                                                    div()
+                                                                                        .min_w(px(0.))
+                                                                                        .truncate()
+                                                                                        .child(
+                                                                                            display,
+                                                                                        ),
+                                                                                ),
+                                                                        )
+                                                                    }),
+                                                            ),
                                                     )
                                             },
                                         )),
@@ -1117,65 +1169,50 @@ impl Root {
                 cx,
             )
         });
+        let voice_here = self.stores.voice_members(guild, target);
         let mut tile = |user: &dc_state::User, is_speaker: bool| {
-            let picture = self.images.get(&super::avatar_source(user).0).cloned();
             let person = user.id;
             let raised = hands.contains(&person);
             let probe = format!("stage-audience-{person}");
             let click_probe = probe.clone();
+            let is_speaking = voice_here
+                .iter()
+                .find(|s| s.user_id == person)
+                .is_some_and(|s| self.voice_member_speaking(s));
             // Module 58303 (`StageModeratorTileBadge`): 24x24 white shield badge with `GMZqSi` tooltip
             // for Stage moderators (MANAGE_CHANNELS | MUTE_MEMBERS | MOVE_MEMBERS via `is_stage_moderator`).
             let mod_badge = is_speaker
                 .then(|| self.stage_moderator_tile_badge(guild, channel.id, person, false, cx))
                 .flatten();
-            div()
-                .id(gpui::SharedString::from(if is_speaker {
-                    format!("stage-speaker-{person}")
-                } else {
-                    probe.clone()
-                }))
-                .relative()
-                .children(mod_badge)
-                .flex_none()
-                .w(px(102.))
-                .h(px(98.))
-                .rounded(px(8.))
-                .bg(color("--black"))
-                .flex()
-                .flex_col()
-                .items_center()
-                .when(!is_speaker, |this| {
-                    // Module 75139: left-click on an audience tile opens UserProfilePopout; right-click opens 107632
-                    // with `showMediaItems`, `showStageChannelItems` and `showChatItems: false`.
-                    this.cursor_pointer()
-                        .child(self.anchor_probe(probe))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let bounds =
-                                this.tip_anchors.borrow().get(click_probe.as_str()).copied();
-                            if let Some(bounds) = bounds {
-                                this.open_profile(person, bounds, true, cx);
-                            }
-                        }))
-                        .on_mouse_up(
-                            gpui::MouseButton::Right,
-                            cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| {
-                                cx.stop_propagation();
-                                this.context_stage_audience();
-                                this.open_context_menu(
-                                    super::context_menu::Target::User {
-                                        user: person,
-                                        guild: Some(guild),
-                                    },
-                                    event.position,
-                                    cx,
-                                );
-                            }),
-                        )
-                })
-                .when(is_speaker, |this| {
-                    // Module 540462 -> 107632: right-click on any speaker tile opens the full Guild call user menu
-                    // with `showStageChannelItems: true`.
-                    this.on_mouse_up(
+            if is_speaker {
+                let guild_opt = (guild != 0).then_some(guild);
+                self.want_call_banner_profile(person, guild_opt);
+                let bg = self.tile_color(user, cx);
+                let theme_gradient = self.tile_theme_gradient(user);
+                let banner_layer = self.call_tile_banner_layer(
+                    person,
+                    guild_opt,
+                    "stage-speaker",
+                    220.,
+                    124.,
+                    8.,
+                    cx,
+                );
+                let metrics = super::voice_view::call_tile_bottom_layout(220., 124., false, true);
+                return div()
+                    .id(gpui::SharedString::from(format!("stage-speaker-{person}")))
+                    .relative()
+                    .flex_none()
+                    .w(px(220.))
+                    .h(px(124.))
+                    .rounded(px(8.))
+                    .overflow_hidden()
+                    .bg(bg)
+                    .when_some(theme_gradient, |d, g| d.bg(g))
+                    .children(banner_layer)
+                    .child(super::profile_art::call_tile_banner_scrim(8.))
+                    .children(mod_badge)
+                    .on_mouse_up(
                         gpui::MouseButton::Right,
                         cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| {
                             cx.stop_propagation();
@@ -1188,7 +1225,109 @@ impl Root {
                             );
                         }),
                     )
-                })
+                    .child(
+                        div()
+                            .absolute()
+                            .inset(px(metrics.inset))
+                            .flex()
+                            .items_end()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(metrics.gap))
+                                    .child(self.call_tile_bottom_avatar(
+                                        user,
+                                        guild_opt,
+                                        is_speaking,
+                                        false,
+                                        false,
+                                        metrics,
+                                        "stage-speaker",
+                                        cx,
+                                    ))
+                                    .when(metrics.show_pill, |row| {
+                                        row.child(
+                                            div()
+                                                .min_w(px(0.))
+                                                .max_w(px(metrics.name_max_width.max(16.)))
+                                                .h(px(metrics.pill_height))
+                                                .px(px(8.))
+                                                .rounded(px(8.))
+                                                .bg(rgba(0x000000b3))
+                                                .flex()
+                                                .items_center()
+                                                .text_size(px(metrics.pill_font))
+                                                .line_height(px(metrics.pill_line_height))
+                                                .font_weight(FontWeight(500.))
+                                                .text_color(color("--text-strong"))
+                                                .child(
+                                                    div()
+                                                        .min_w(px(0.))
+                                                        .truncate()
+                                                        .child(user.display_name().to_owned()),
+                                                ),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .when(is_speaking, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .rounded(px(8.))
+                                .border_2()
+                                .border_color(color("--status-speaking"))
+                                .child(
+                                    div()
+                                        .size_full()
+                                        .rounded(px(6.))
+                                        .border_2()
+                                        .border_color(color("--background-base-lower")),
+                                ),
+                        )
+                    })
+                    .into_any_element();
+            }
+            let picture = self.images.get(&super::avatar_source(user).0).cloned();
+            div()
+                .id(gpui::SharedString::from(probe.clone()))
+                .relative()
+                .children(mod_badge)
+                .flex_none()
+                .w(px(102.))
+                .h(px(98.))
+                .rounded(px(8.))
+                .bg(color("--black"))
+                .flex()
+                .flex_col()
+                .items_center()
+                .cursor_pointer()
+                .child(self.anchor_probe(probe))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let bounds = this.tip_anchors.borrow().get(click_probe.as_str()).copied();
+                    if let Some(bounds) = bounds {
+                        this.open_profile(person, bounds, true, cx);
+                    }
+                }))
+                .on_mouse_up(
+                    gpui::MouseButton::Right,
+                    cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.context_stage_audience();
+                        this.open_context_menu(
+                            super::context_menu::Target::User {
+                                user: person,
+                                guild: Some(guild),
+                            },
+                            event.position,
+                            cx,
+                        );
+                    }),
+                )
                 .child(
                     div()
                         .mt(px(8.))

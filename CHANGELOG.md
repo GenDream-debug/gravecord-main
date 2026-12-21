@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.8 - 2026-12-21
+
+### Highlights
+- **Voice sidebar and Live indicator**: static and animated nameplates now fill the full row width, keep the artwork proportional and right-aligned, extend the tint to the right edge and reserve a fixed left gutter for an 8 px red Live dot. Turning Live on or off no longer shifts avatars, text or the right edge.
+- **Focused call view**: centered identity with a softly faded banner, overlapping avatar (decorations and speaking ring stay outside the mask), a participant/source switcher with distinct User and Stream targets, an always-visible Back to Grid button with Esc hint, one-layer-at-a-time Esc handling, compact layouts for narrow or short windows, camera-off fallback to voice, and clean preview/connecting/loading/picture/end states. The right-hand profile panel is removed and media is centered in the freed space.
+- **Profile banners on call tiles**: voice, DM, popout and Stage tiles render profile banners with a consistent priority (local shared override, guild member banner, global user banner, then USRBG), lazy and rate-limited in-call profile fetching, DPI-aware aspect-preserving decoding, a bottom gradient scrim and static or animated playback.
+- **Decorations Studio and Quick Avatar**: reworked studio workspace with sticky actions, a vertical live profile preview, outfit cards, banner and avatar edit pills, and a Quick Avatar popover that uploads a GIF/image from PC or applies a direct HTTPS image link with 8 MiB, type and URL validation plus a remove action.
+- **Friends & Sync tab**: new tab listing synced members with a cached, filterable and stably sorted list, status pills (synced, loading, failed, hidden), relative last-synced time, avatar decorations and banner previews, sharing toggles, server auto-sync channel picker, and manual share-code/group-pack actions.
+- **Local avatars**: LocalCosmetics can now import and share a local profile avatar from a file or direct HTTPS link using the existing `local-art` media pipeline, with round-tripping keys and clear view-only or validation feedback.
+- **Networking and robustness**: warm-page results that became stale in flight are rejected and refetched; READY_SUPPLEMENTAL and private-channel pending state are handled; unready-window jumps retry; start cache and plugin message logger writes are atomic; profile fetches deduplicate and cache guild/global banners; self stream preview can pause when unfocused with a persisted preference.
+- **Performance and build**: capture-only cache introspection and navigation steps (`perf caches`, `go <place>`), frame-clock warmup and reduced-motion-aware pacing. The release profile now uses `opt-level = "s"` with `codegen-units = 4`, keeping `opt-level = 3` for image codecs to reduce binary size without slowing image work.
+
 ## 0.6.7 - 2026-12-20
 
 ### Highlights

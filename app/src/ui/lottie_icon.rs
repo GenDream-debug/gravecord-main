@@ -1143,8 +1143,12 @@ pub(crate) fn overlay_wave(frame: u32, size: f32) -> AnyElement {
                     std::mem::take(&mut store.retired),
                 )
             });
-            for old in retired {
-                cx.drop_image(old, Some(window));
+            if !retired.is_empty() {
+                window.on_next_frame(move |window, cx| {
+                    for old in retired {
+                        cx.drop_image(old, Some(window));
+                    }
+                });
             }
             if let Some(image) = image {
                 let _ = window.paint_image(bounds, bounds, Corners::default(), image, 0, false);
@@ -1225,8 +1229,12 @@ pub(crate) fn icon_with_panel_mask(
                 )
             });
             // Out of every window's atlas, as the call may have been drawn in another.
-            for old in retired {
-                cx.drop_image(old, Some(window));
+            if !retired.is_empty() {
+                window.on_next_frame(move |window, cx| {
+                    for old in retired {
+                        cx.drop_image(old, Some(window));
+                    }
+                });
             }
             if let Some(image) = image {
                 let _ = window.paint_image(bounds, bounds, Corners::default(), image, 0, false);

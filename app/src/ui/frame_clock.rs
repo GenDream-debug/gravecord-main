@@ -24,22 +24,40 @@ thread_local! {
 pub(crate) fn frame_index(data: &RenderImage, window: &mut Window, cx: &mut App) -> usize {
     static START: OnceLock<Instant> = OnceLock::new();
     let count = data.frame_count();
+    let visible = super::memory_release::window_effectively_visible(window);
     let focused = super::motion::effective_focus(
         window.is_window_active(),
-        super::memory_release::window_effectively_visible(window),
+        visible,
         super::plugin_hooks::always_animate_enabled() && !super::voice_video::is_fake_unfocused(),
     );
     if count <= 1 || !focused {
         return 0;
     }
-    let delays: Vec<Duration> = (0..count)
-        .map(|index| super::gif_tiles::browser_delay(Duration::from(data.delay(index))))
-        .collect();
-    let total: Duration = delays.iter().sum();
+    let Some(min_interval) = super::perf::min_frame_interval(focused, visible) else {
+        return 0;
+    };
+    let mut total = Duration::ZERO;
+    for index in 0..count {
+        total += super::gif_tiles::browser_delay(Duration::from(data.delay(index)));
+    }
+    if total.is_zero() {
+        return 0;
+    }
     let elapsed = START.get_or_init(Instant::now).elapsed();
-    let (at, left) = frame_at(&delays, total, elapsed);
+    let mut rem = Duration::from_nanos((elapsed.as_nanos() % total.as_nanos()) as u64);
+    let mut at = count - 1;
+    let mut left = None;
+    for index in 0..count {
+        let delay = super::gif_tiles::browser_delay(Duration::from(data.delay(index)));
+        if rem < delay {
+            at = index;
+            left = Some(delay - rem);
+            break;
+        }
+        rem -= delay;
+    }
     if let Some(left) = left {
-        wake_view_after(window.current_view(), left, cx);
+        wake_view_after(window.current_view(), left.max(min_interval), cx);
     }
     at.min(count - 1)
 }

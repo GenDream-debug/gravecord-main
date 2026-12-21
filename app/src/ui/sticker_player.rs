@@ -1042,7 +1042,7 @@ impl Root {
 
     /// Called at the start of every render: releases what clips the last render did not draw held, and remembers the
     /// window's scale and focus for the draws to come.
-    pub(super) fn sticker_player_sweep(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn sticker_player_sweep(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
         let mut cache = self.sticker_ui.player.borrow_mut();
         cache.scale = window.scale_factor();
         let focused = super::motion::effective_focus(
@@ -1059,8 +1059,12 @@ impl Root {
         let reused = super::regions::reused();
         let retired = cache.sweep_with_reused(&reused);
         drop(cache);
-        for image in retired {
-            cx.drop_image(image, Some(window));
+        if !retired.is_empty() {
+            window.on_next_frame(move |window, cx| {
+                for image in retired {
+                    cx.drop_image(image, Some(window));
+                }
+            });
         }
     }
 

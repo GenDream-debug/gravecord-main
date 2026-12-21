@@ -938,7 +938,7 @@ fn fingerprint(spec: &raster::Spec, text: &str, family: &str) -> u64 {
 }
 
 /// Drops the images nobody painted for a while.
-fn evict_idle(window: &mut Window, cx: &mut App) {
+fn evict_idle(window: &mut Window, _cx: &mut App) {
     static LAST: OnceLock<Mutex<Instant>> = OnceLock::new();
     let last = LAST.get_or_init(|| Mutex::new(Instant::now()));
     let Ok(mut last) = last.lock() else {
@@ -956,13 +956,21 @@ fn evict_idle(window: &mut Window, cx: &mut App) {
         .filter(|(_, entry)| !entry.pending && entry.touched.elapsed() >= IDLE_AFTER)
         .map(|(key, _)| *key)
         .collect();
+    let mut retired = Vec::new();
     for key in idle {
         if let Some(Entry {
             image: Some(image), ..
         }) = images.remove(&key)
         {
-            cx.drop_image(image, Some(window));
+            retired.push(image);
         }
+    }
+    if !retired.is_empty() {
+        window.on_next_frame(move |window, cx| {
+            for image in retired {
+                cx.drop_image(image, Some(window));
+            }
+        });
     }
 }
 

@@ -118,7 +118,7 @@ impl Render for Popout {
                     root.note_popout_layers(cx);
                     root.composer_voids_frame(cx);
                     super::motion::begin_view(view);
-                    let body = root.call_popout_body(width, height, active, cx);
+                    let body = root.call_popout_body(width, height, active, window, cx);
                     // A read-only composer takes no focus (`canFocus: false`): one that had it when the permission
                     // went keeps no caret, the window's document takes the keys.
                     let read_only = root
@@ -558,13 +558,21 @@ impl Root {
         width: f32,
         height: f32,
         active: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let (guild, channel) = self.call.as_ref().map(|call| (call.guild, call.channel))?;
         let chat = guild != 0 && self.vv.chat_open.contains(&channel);
         let (chat_room, chat_width) = super::voice_view::voice_chat_layout(width, chat);
         self.vv.popout_render = true;
-        let call = self.call_view(guild, channel, (width - chat_room).max(1.), height, cx);
+        let call = self.call_view(
+            guild,
+            channel,
+            (width - chat_room).max(1.),
+            height,
+            window,
+            cx,
+        );
         self.vv.popout_render = false;
         let panel = if chat {
             self.popout_chat_body(guild, channel, chat_width, cx)

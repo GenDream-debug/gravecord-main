@@ -112,6 +112,11 @@ impl Root {
         if INSTALLING.swap(true, Ordering::AcqRel) {
             return;
         }
+        self.flush_draft(cx);
+        self.better_backreading_save_current();
+        self.flush_audio_sync();
+        crate::storage::flush();
+        super::plugin_hooks::message_logger_enhanced_flush();
         match updater::quit_and_install() {
             Ok(()) => {
                 self.put_app_toast("Starting updater\u{2026}".to_owned(), true, cx);

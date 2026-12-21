@@ -337,14 +337,37 @@ fn trim_guild_owned(guild: Value, last_guild: Option<&str>) -> Value {
     Value::Object(object)
 }
 
-/// Writes `bytes` to a sibling temp file and renames it over `path`, so a crash mid-write never leaves a half file.
+/// Writes `bytes` to a unique sibling temp file and renames it over `path`, so concurrent writes or a crash mid-write
+/// never leave a half file.
 fn write_atomic_bytes(path: &Path, bytes: &[u8]) {
+    static NEXT_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let temporary = path.with_extension("tmp");
-    if std::fs::write(&temporary, bytes).is_ok() {
-        let _ = std::fs::rename(&temporary, path);
+    let seq = NEXT_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let temporary = path.with_extension(format!("tmp.{}.{seq}", std::process::id()));
+    let written = (|| -> std::io::Result<()> {
+        let mut file = std::fs::File::create(&temporary)?;
+        std::io::Write::write_all(&mut file, bytes)?;
+        let _ = file.sync_all();
+        Ok(())
+    })();
+    if written.is_ok() {
+        let mut renamed = false;
+        for delay_ms in [0u64, 15, 40, 100] {
+            if delay_ms > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            }
+            if std::fs::rename(&temporary, path).is_ok() {
+                renamed = true;
+                break;
+            }
+        }
+        if !renamed {
+            let _ = std::fs::remove_file(&temporary);
+        }
+    } else {
+        let _ = std::fs::remove_file(&temporary);
     }
 }
 

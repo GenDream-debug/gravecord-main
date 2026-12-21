@@ -34,6 +34,7 @@ pub(super) enum ThemePalette {
     #[default]
     Default,
     Midnight,
+    Light,
     Onyx,
 }
 
@@ -42,6 +43,7 @@ impl ThemePalette {
         match self {
             Self::Default => color(name),
             Self::Midnight => rgba(dc_tokens::Theme::Midnight.color(name)),
+            Self::Light => rgba(dc_tokens::Theme::Light.color(name)),
             Self::Onyx => super::overlay::onyx(name),
         }
     }

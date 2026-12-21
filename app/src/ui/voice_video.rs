@@ -769,11 +769,29 @@ impl Video {
     }
 }
 
+static PAUSE_OWN_PREVIEW_UNFOCUSED: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(2);
+
 /// `pauseSelfStreamPreviewWhenUnfocused` of `UnsyncedUserSettingsStore` (module 964404): on until switched off.
+/// Cached atomically so per-frame video loops never lock/clone `storage.json`.
 pub(super) fn pause_own_preview_unfocused() -> bool {
-    crate::storage::get("UnsyncedUserSettingsStore")
-        .and_then(|store| store.get("pauseSelfStreamPreviewWhenUnfocused")?.as_bool())
-        .unwrap_or(true)
+    match PAUSE_OWN_PREVIEW_UNFOCUSED.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => false,
+        1 => true,
+        _ => {
+            let value = crate::storage::get("UnsyncedUserSettingsStore")
+                .and_then(|store| store.get("pauseSelfStreamPreviewWhenUnfocused")?.as_bool())
+                .unwrap_or(true);
+            PAUSE_OWN_PREVIEW_UNFOCUSED
+                .store(u8::from(value), std::sync::atomic::Ordering::Relaxed);
+            value
+        }
+    }
+}
+
+#[allow(dead_code)]
+pub(super) fn invalidate_pause_own_preview_cache() {
+    PAUSE_OWN_PREVIEW_UNFOCUSED.store(2, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Harness only: frames of what an unfocused client draws.
@@ -951,6 +969,7 @@ pub(super) fn set_pause_own_preview_unfocused(on: bool) {
         .unwrap_or_else(|| serde_json::json!({}));
     store["pauseSelfStreamPreviewWhenUnfocused"] = serde_json::json!(on);
     crate::storage::set("UnsyncedUserSettingsStore", store);
+    PAUSE_OWN_PREVIEW_UNFOCUSED.store(u8::from(on), std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Message shown when the user tries to open or switch to a camera held by their own Go Live device stream.
@@ -1131,8 +1150,12 @@ impl Root {
             .collect();
         if !gone.is_empty() {
             let (images, surfaces) = self.video.retain_sources(|key| !gone.contains(key));
-            for image in images {
-                cx.drop_image(image, None);
+            if !images.is_empty() {
+                cx.defer(move |cx| {
+                    for image in images {
+                        cx.drop_image(image, None);
+                    }
+                });
             }
             self.release_nv12_surfaces(surfaces, cx);
             cx.notify();
@@ -1534,7 +1557,9 @@ impl Root {
                                 spare.out = frame.into_buffer().into_raw();
                             }
                         } else {
-                            cx.drop_image(old, None);
+                            cx.defer(move |cx| {
+                                cx.drop_image(old, None);
+                            });
                         }
                     }
                     if root.video_source_live(&key) {

@@ -58,6 +58,8 @@ pub(super) fn downscale_static_if_needed(bytes: Vec<u8>, slot: &str) -> Vec<u8> 
         (1200u32, 500u32)
     } else if slot == "avatar" {
         (512u32, 512u32)
+    } else if matches!(slot, "plate" | "nameplate_picture") {
+        (600u32, 120u32)
     } else {
         return bytes;
     };
@@ -146,6 +148,39 @@ impl PublishState {
     fn duplicate(&self, cid: Id, hash: u64) -> bool {
         self.last.get(&cid) == Some(&hash)
     }
+}
+
+#[test]
+fn custom_avatar_url_round_trips_and_uses_avatar_media_key() {
+    let raw = "  https://cdn.example.com/media/avatar_12345  ";
+    let normalized = assets::normalize_direct_image_url(raw);
+    assert_eq!(normalized, "https://cdn.example.com/media/avatar_12345");
+    assert!(is_safe_http_url(&normalized));
+
+    let cosmetics = UserCosmetics {
+        custom_avatar: Some(normalized.clone()),
+        ..Default::default()
+    };
+    let (clean, stripped) = cosmetics.sanitized_for_share();
+    assert!(!stripped);
+    assert_eq!(clean.custom_avatar.as_deref(), Some(normalized.as_str()));
+
+    let item = ShareItem {
+        user_id: 4242,
+        label: Some("Tester".into()),
+        editable: true,
+        updated_at: 1234,
+        cosmetics: clean,
+        banner_from_attachment: false,
+    };
+    let encoded = encode_share(&[item]).expect("encode share");
+    let decoded = crate::plugins::local_cosmetics::decode_share(&encoded).expect("decode share");
+    assert_eq!(
+        decoded.entries[0].cosmetics.custom_avatar.as_deref(),
+        Some(normalized.as_str())
+    );
+    let key = local_media_key(4242, "avatar", &normalized);
+    assert!(key.starts_with("local-art:4242:avatar:"));
 }
 
 #[test]
@@ -258,6 +293,10 @@ pub(super) struct State {
     pub banner_url_status: Option<(String, bool)>,
     pub banner_url_checking: bool,
     banner_generation: u64,
+    pub avatar_popover_open: bool,
+    pub avatar_url_status: Option<(String, bool)>,
+    pub avatar_url_checking: bool,
+    avatar_generation: u64,
     pub reset_menu_open: bool,
     pub channel_picker_open: bool,
     pub advanced_share_open: bool,
@@ -268,6 +307,10 @@ pub(super) struct State {
     pub studio_catalog_scroll: gpui::ScrollHandle,
     pub studio_preview_scroll: gpui::ScrollHandle,
     pub studio_page_scroll: gpui::ScrollHandle,
+    pub friends_sync_scroll: gpui::ScrollHandle,
+    pub outfits_scroll: gpui::ScrollHandle,
+    pub friends_preview_id: Option<Id>,
+    pub friends_list_cache: std::cell::RefCell<super::settings::friends_sync::FriendsListCache>,
     plates: HashMap<Id, Nameplate>,
     requested: HashSet<String>,
     routes: HashMap<String, String>,
@@ -1051,6 +1094,204 @@ impl Root {
         self.local.banner_generation = self.local.banner_generation.wrapping_add(1);
         self.local.banner_url_checking = false;
         self.local.banner_url_status = None;
+        self.save_local_target(target, c, cx);
+    }
+
+    pub(super) fn pick_local_avatar_file(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.local_active_target() else {
+            return;
+        };
+        if !self.local_target_editable(target) {
+            self.local.avatar_url_status =
+                Some(("This user's look is view-only.".to_owned(), false));
+            cx.notify();
+            return;
+        }
+        let expected_owner = self.local.owner;
+        self.local.avatar_generation = self.local.avatar_generation.wrapping_add(1);
+        let generation = self.local.avatar_generation;
+        self.local.avatar_url_checking = false;
+        let picked = super::native_dialog::open_paths(
+            gpui::PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("Choose a profile avatar image or GIF".into()),
+            },
+            IMAGE_FILTERS,
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let path_for_read = path.clone();
+            let info_res = cx
+                .background_executor()
+                .spawn(async move {
+                    let bytes = std::fs::read(&path_for_read)
+                        .map_err(|_| "Could not read that image file.".to_owned())?;
+                    if bytes.len() > assets::LIMIT {
+                        return Err(
+                            "That image is over 8 MiB (too large to share via Discord).".to_owned()
+                        );
+                    }
+                    let info = assets::inspect(&bytes).ok_or_else(|| {
+                        "Unsupported image file. Pick a GIF, WebP, PNG, or JPEG.".to_owned()
+                    })?;
+                    let url = assets::file_url(&path_for_read)
+                        .ok_or_else(|| "Invalid file path.".to_owned())?;
+                    Ok((
+                        url,
+                        if info.animated {
+                            bytes
+                        } else {
+                            downscale_static_if_needed(bytes, "avatar")
+                        },
+                        info,
+                    ))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(owner) = this.local.owner else {
+                    return;
+                };
+                if expected_owner != Some(owner) || generation != this.local.avatar_generation {
+                    return;
+                }
+                match info_res {
+                    Ok((url, final_bytes, info)) => {
+                        let badge = info.shareable_badge_text(true);
+                        let key = local_media_key(owner, "avatar", &url);
+                        let bytes_len = final_bytes.len();
+                        this.images
+                            .insert(key.clone(), image_from_hydrated_bytes(&key, final_bytes));
+                        this.local.media_status.insert(
+                            (owner, "avatar"),
+                            MediaHydration::Ready {
+                                animated: info.animated,
+                                bytes_len,
+                            },
+                        );
+                        let mut c = this.local.data.clone();
+                        this.push_local_undo(c.clone());
+                        c.custom_avatar = Some(url);
+                        this.local.avatar_url_status = Some((badge.clone(), true));
+                        this.local.avatar_url_checking = false;
+                        this.local.target = Some(owner);
+                        this.save_local(c, cx);
+                        this.show_success_toast(badge, cx);
+                    }
+                    Err(err) => {
+                        this.local.avatar_url_status = Some((err.clone(), false));
+                        this.local.avatar_url_checking = false;
+                        this.put_app_toast(err, false, cx);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn apply_local_avatar_url(&mut self, raw: String, cx: &mut Context<Self>) {
+        let Some(target) = self.local_active_target() else {
+            return;
+        };
+        if !self.local_target_editable(target) {
+            self.local.avatar_url_status =
+                Some(("This user's look is view-only.".to_owned(), false));
+            cx.notify();
+            return;
+        }
+        let normalized = assets::normalize_direct_image_url(&raw);
+        if !is_safe_http_url(&normalized) {
+            self.local.avatar_url_status = Some((
+                "Paste a direct https:// link to a GIF, WebP, PNG, or JPEG.".to_owned(),
+                false,
+            ));
+            cx.notify();
+            return;
+        }
+        let expected_owner = self.local.owner;
+        self.local.avatar_generation = self.local.avatar_generation.wrapping_add(1);
+        let generation = self.local.avatar_generation;
+        self.local.avatar_url_checking = true;
+        self.local.avatar_url_status = Some(("Checking image link…".to_owned(), true));
+        cx.notify();
+        let url_for_fetch = normalized.clone();
+        let task = cx.background_executor().spawn(async move {
+            let bytes = assets::read_detailed(&url_for_fetch)?;
+            let info = assets::inspect(&bytes).ok_or(assets::AssetError::UnsupportedFormat)?;
+            let bytes = if info.animated {
+                bytes
+            } else {
+                downscale_static_if_needed(bytes, "avatar")
+            };
+            Ok::<_, assets::AssetError>((bytes, info))
+        });
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if expected_owner != this.local.owner || generation != this.local.avatar_generation
+                {
+                    return;
+                }
+                this.local.avatar_url_checking = false;
+                match res {
+                    Ok((final_bytes, info)) => {
+                        let badge = info.shareable_badge_text(false);
+                        let key = local_media_key(target, "avatar", &normalized);
+                        let bytes_len = final_bytes.len();
+                        this.images
+                            .insert(key.clone(), image_from_hydrated_bytes(&key, final_bytes));
+                        this.local.media_status.insert(
+                            (target, "avatar"),
+                            MediaHydration::Ready {
+                                animated: info.animated,
+                                bytes_len,
+                            },
+                        );
+                        if let Some(mut c) = this.local_cosmetics_of_target(target).cloned() {
+                            if Some(target) == this.local.owner {
+                                this.push_local_undo(c.clone());
+                            }
+                            c.custom_avatar = Some(normalized);
+                            this.local.avatar_url_status = Some((badge.clone(), true));
+                            this.save_local_target(target, c, cx);
+                            this.show_success_toast(badge, cx);
+                        }
+                    }
+                    Err(err) => {
+                        this.local.avatar_url_status = Some((err.short_message(), false));
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn clear_local_avatar(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.local_active_target() else {
+            return;
+        };
+        if !self.local_target_editable(target) {
+            return;
+        }
+        let Some(mut c) = self.local_cosmetics_of_target(target).cloned() else {
+            return;
+        };
+        if Some(target) == self.local.owner {
+            self.push_local_undo(c.clone());
+        }
+        c.custom_avatar = None;
+        self.local.avatar_generation = self.local.avatar_generation.wrapping_add(1);
+        self.local.avatar_url_checking = false;
+        self.local.avatar_url_status = None;
         self.save_local_target(target, c, cx);
     }
 

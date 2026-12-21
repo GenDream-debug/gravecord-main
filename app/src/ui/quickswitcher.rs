@@ -1290,7 +1290,10 @@ fn build_switcher_rows(ctx: &SwitcherContext<'_>, raw_query: &str) -> Vec<Switch
             let label = target.label();
             let tier = match target {
                 NavTarget::Setting(setting) => score_string(query, &label)
-                    .max(score_string(query, &format!("Settings: {}", setting.label())))
+                    .max(score_string(
+                        query,
+                        &format!("Settings: {}", setting.label()),
+                    ))
                     .max(score_string(query, setting.label())),
                 _ => score_string(query, &label),
             };
@@ -2696,9 +2699,8 @@ impl Root {
 mod tests {
     use super::{
         Destination, NavTarget, QueryMode, SettingTarget, SwitcherContext, SwitcherRow,
-        build_switcher_rows,
-        matched_user_name, parse_query_mode, rotated_svg, score_string, step_selection,
-        user_display_nickname,
+        build_switcher_rows, matched_user_name, parse_query_mode, rotated_svg, score_string,
+        step_selection, user_display_nickname,
     };
     use dc_state::{Stores, User};
     use serde_json::json;
@@ -2990,10 +2992,8 @@ mod tests {
             ("Voice & Video", SettingTarget::VoiceVideo),
         ] {
             let entries = build_switcher_rows(&ctx, &format!("Settings: {name}"));
-            assert!(
-                entries.iter().any(|r| r.destination()
-                    == Some(Destination::InAppNavigation(NavTarget::Setting(target))))
-            );
+            assert!(entries.iter().any(|r| r.destination()
+                == Some(Destination::InAppNavigation(NavTarget::Setting(target)))));
         }
 
         // Current-guild `#general-chat` (101) beats other-guild `#general-chat` (201) via +0.5 boost,

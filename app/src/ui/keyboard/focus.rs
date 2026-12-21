@@ -1113,7 +1113,15 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let effects = escape_effects(self.escape_state(window));
+        let state = self.escape_state(window);
+        if self.call_escape(
+            state.search_results || state.editing || state.reply || state.sidebar_open,
+            window,
+            cx,
+        ) {
+            return true;
+        }
+        let effects = escape_effects(state);
         if !effects.any() {
             return false;
         }

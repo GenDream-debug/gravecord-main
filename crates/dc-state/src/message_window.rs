@@ -398,6 +398,9 @@ impl<T: Windowed> ChannelWindow<T> {
     pub fn load_failed(&mut self) {
         self.loading_more = false;
         self.error = true;
+        if !self.ready {
+            self.clear_jump();
+        }
     }
 
     /// `ChannelMessages.truncateTop(keep)`: the oldest messages go to the before cache.
@@ -1397,5 +1400,28 @@ mod tests {
         assert_eq!(array.len(), 50);
         assert!(window.has_more_before);
         assert!(array.capacity() <= 200);
+    }
+
+    #[test]
+    fn failed_jump_on_unready_window_clears_jump_state_for_retry() {
+        let mut window: ChannelWindow<M> = ChannelWindow::default();
+        assert!(!window.ready);
+        let jump = Jump {
+            present: false,
+            message_id: Some(42),
+            offset: None,
+            return_message_id: None,
+            flash: false,
+        };
+        window.load_start(Some(&jump));
+        assert!(window.loading_more);
+        assert!(window.jumped);
+        assert_eq!(window.jump_target_id, Some(42));
+
+        window.load_failed();
+        assert!(!window.loading_more);
+        assert!(window.error);
+        assert!(!window.jumped);
+        assert_eq!(window.jump_target_id, None);
     }
 }

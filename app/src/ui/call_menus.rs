@@ -1543,7 +1543,7 @@ impl Root {
         cx.notify();
     }
 
-    fn close_tile_menu(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_tile_menu(&mut self, cx: &mut Context<Self>) {
         self.vv.tile_menu = None;
         if matches!(self.vv.menu, Some(Menu::Tile(..) | Menu::Stream(..))) {
             self.vv.menu = None;

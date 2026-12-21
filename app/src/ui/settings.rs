@@ -24,6 +24,7 @@ mod controls;
 mod custom_theme;
 mod decorations;
 pub(in crate::ui) mod footer;
+pub(in crate::ui) mod friends_sync;
 pub(in crate::ui) mod gift_inventory_page;
 pub(in crate::ui) mod gift_redeem;
 mod keybinds;
@@ -2979,6 +2980,9 @@ impl Root {
                 .flex_1()
                 .min_h(px(0.))
                 .w_full()
+                .flex()
+                .flex_col()
+                .overflow_hidden()
                 .child(
                     div().size_full().flex().justify_center().px(px(16.)).child(
                         div()
@@ -2986,6 +2990,8 @@ impl Root {
                             .max_w(px(1180.))
                             .h_full()
                             .min_h(px(0.))
+                            .flex()
+                            .flex_col()
                             .py(px(16.))
                             .child(self.decorations_workspace(studio_width, window, cx)),
                     ),

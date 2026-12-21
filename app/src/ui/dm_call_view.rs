@@ -135,6 +135,19 @@ pub(super) fn clamp_call_height(wanted: f32, column: f32) -> f32 {
     wanted.min(column - 200.).max(230.)
 }
 
+/// Computes compact profile-card dimensions for voice-only DM call participants so they sit cleanly
+/// between the 49px top header and the 74px bottom call bar / join tray with room for a large avatar.
+pub(super) fn dm_call_tile_size(area_width: f32, area_height: f32, count: usize) -> (f32, f32) {
+    let count = count.max(1) as f32;
+    let gap = 12.;
+    let avail_w = (area_width - 32. - gap * (count - 1.)).max(120.);
+    let avail_h = (area_height - 122.).clamp(112., 164.);
+    let max_tile_w = avail_w / count;
+    let tile_w = max_tile_w.clamp(124., 236.);
+    let tile_h = (tile_w * 0.68).clamp(112., avail_h).round();
+    (tile_w.round(), tile_h)
+}
+
 #[derive(Default)]
 pub struct State {
     /// The call takes the whole column and the chat is hidden (`NO_CHAT`, "Hide chat" of the header).
@@ -345,12 +358,12 @@ impl Root {
             // Full Screen draws the call in its own layer.
             div().into_any_element()
         } else if video && in_call {
-            self.call_view(0, channel, width, height, cx)
+            self.call_view(0, channel, width, height, window, cx)
         } else if video {
             // Module 874739 with `inCall` false and the mode `VIDEO`: the grid of everyone, a stream as a tile with
             // Watch Stream.
             self.vv.outside = true;
-            let grid = self.call_view(0, channel, width, height, cx);
+            let grid = self.call_view(0, channel, width, height, window, cx);
             self.vv.outside = false;
             grid
         } else {
@@ -362,7 +375,7 @@ impl Root {
                 self.vv.focus.grid();
                 self.video.ended_focus = None;
             }
-            self.dm_call_avatars(channel, &people, width, cx)
+            self.dm_call_avatars(channel, &people, width, height, cx)
         };
         let header = self.header_with(cx, true).into_any_element();
         let people_ring_me = self
@@ -628,19 +641,19 @@ impl Root {
             .into_any_element()
     }
 
-    /// `VoiceCallParticipants` (module 874739 -> 493387): the avatars in a row, centred; right-click opens the call
-    /// user context menu (left-click has no `onClick`).
+    /// Voice-only DM call participant tiles: each participant renders as a 16:9 rounded tile with
+    /// their full-tile profile banner (static or animated), bottom-left avatar + speaking ring, and
+    /// username pill to its right; preserves join/leave transition animations, ringing pulse,
+    /// right-click call menu, and tooltips.
     fn dm_call_avatars(
         &mut self,
         channel: Id,
         people: &[Person],
         width: f32,
+        height: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let small = (80. + 16.) * people.len() as f32 > width;
-        let size = if small { 40. } else { 80. };
-        // Module 493387's `TransitionGroup`: who joins scales in, who leaves shrinks and puffs away
-        // (`motion/call_avatars.rs`); someone who left is drawn as they last were.
+        let (tile_w, tile_h) = dm_call_tile_size(width, height, people.len());
         let ids: Vec<Id> = people.iter().map(|person| person.user).collect();
         let row = super::motion::call_avatars::frame(
             channel,
@@ -685,26 +698,182 @@ impl Root {
                     .unwrap_or_default();
                 let (key, url) = self.guild_avatar_source_in(&user, None);
                 self.request_image(key, url);
-                // Module 493387: someone in the call (not one leaving) plays their avatar while they speak.
-                let plays = super::avatar_play::call_participant_plays(
-                    present.as_ref().is_some_and(|person| person.speaking),
-                    super::motion::window_active(),
-                );
-                let live = present
+                if present.is_some() {
+                    self.want_call_banner_profile(id, None);
+                }
+                let bg_color = self.tile_color(&user, cx);
+                let theme_gradient = self.tile_theme_gradient(&user);
+                let card_layout = super::voice_view::call_profile_card_layout(tile_w, tile_h);
+                let avatar_metrics = super::voice_view::CallTileBottomLayout {
+                    avatar_size: card_layout.avatar_size,
+                    avatar_px: card_layout.avatar_px,
+                    inset: 8.,
+                    gap: 6.,
+                    pill_height: card_layout.pill_height,
+                    pill_font: card_layout.pill_font,
+                    pill_line_height: card_layout.pill_line_height,
+                    ring_spread: card_layout.ring_spread,
+                    name_max_width: (tile_w - 28.).max(24.),
+                    show_pill: card_layout.show_pill,
+                };
+                let banner_layer = present
                     .is_some()
-                    .then(|| self.speaking_avatar(&user, None, size, plays, cx))
+                    .then(|| {
+                        self.call_tile_banner_layer(
+                            id,
+                            None,
+                            "dm-call",
+                            tile_w,
+                            card_layout.banner_h,
+                            8.,
+                            cx,
+                        )
+                    })
                     .flatten();
-                let face = self.call_avatar(&user, &person, size, live);
-                // `transition__P3YRS` (relative, the animated width) holds the scaled avatar and, while leaving,
-                // `spriteWrapper__P3YRS` (inset 0, the sprite centred).
+                let scrim = div().absolute().inset_0().bg(gpui::linear_gradient(
+                    180.,
+                    gpui::linear_color_stop(gpui::rgba(0x00000018), 0.),
+                    gpui::linear_color_stop(gpui::rgba(0x0000008c), 1.),
+                ));
+                let is_speaking = person.speaking && !person.marks.any();
+                let mark = person.marks.tile();
+                let name = user.display_name().to_owned();
+                let ring_pulse = person.ringing.then(|| {
+                    let (opacity, scale) = pulse(RingKind::Outgoing, super::motion::now());
+                    let border = if avatar_metrics.avatar_px <= 32. {
+                        1.
+                    } else {
+                        3.
+                    };
+                    let gap = border;
+                    let side = (avatar_metrics.avatar_px + 2. * gap) * scale;
+                    let shift = (side - avatar_metrics.avatar_px) / 2.;
+                    div()
+                        .absolute()
+                        .left(px(-shift))
+                        .top(px(-shift))
+                        .size(px(side))
+                        .rounded_full()
+                        .border(px(border))
+                        .border_color(color("--interactive-text-active"))
+                        .opacity(opacity)
+                });
+                let profile_avatar = div()
+                    .relative()
+                    .flex_none()
+                    .size(px(avatar_metrics.avatar_px))
+                    .when(person.ringing, |d| d.opacity(0.45))
+                    .child(
+                        div()
+                            .absolute()
+                            .inset(px(-3.))
+                            .rounded_full()
+                            .bg(color("--background-base-lower")),
+                    )
+                    .child(self.call_tile_bottom_avatar(
+                        &user,
+                        None,
+                        is_speaking,
+                        false,
+                        false,
+                        avatar_metrics,
+                        "dm-call-tile",
+                        cx,
+                    ))
+                    .children(ring_pulse);
+                let pill = avatar_metrics.show_pill.then(|| {
+                    div()
+                        .min_w(px(0.))
+                        .max_w(px((tile_w - 16.).max(24.)))
+                        .h(px(avatar_metrics.pill_height))
+                        .px(px(8.))
+                        .rounded_full()
+                        .bg(gpui::rgba(0x00000099))
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .text_size(px(avatar_metrics.pill_font))
+                        .line_height(px(avatar_metrics.pill_line_height))
+                        .font_weight(gpui::FontWeight(500.))
+                        .text_color(gpui::rgba(0xffffffff))
+                        .children(mark.map(|m| icon(m, 14., "--white")))
+                        .child(
+                            div()
+                                .min_w(px(0.))
+                                .max_w(px(avatar_metrics.name_max_width))
+                                .truncate()
+                                .child(name.clone()),
+                        )
+                });
+                let card = div()
+                    .relative()
+                    .w(px(tile_w))
+                    .h(px(tile_h))
+                    .rounded(px(8.))
+                    .overflow_hidden()
+                    .bg(color("--background-base-lower"))
+                    .border_1()
+                    .border_color(gpui::rgba(0xffffff14))
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(card_layout.banner_h))
+                            .rounded_t(px(8.))
+                            .overflow_hidden()
+                            .bg(bg_color)
+                            .when_some(theme_gradient, |this, gradient| this.bg(gradient))
+                            .children(banner_layer)
+                            .child(scrim),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(card_layout.avatar_top))
+                            .left_0()
+                            .right_0()
+                            .flex()
+                            .justify_center()
+                            .child(profile_avatar),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(8.))
+                            .right(px(8.))
+                            .bottom(px(card_layout.bottom_inset))
+                            .flex()
+                            .justify_center()
+                            .children(pill),
+                    )
+                    .when(is_speaking, |this| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .rounded(px(8.))
+                                .border_2()
+                                .border_color(color("--status-speaking"))
+                                .child(
+                                    div()
+                                        .size_full()
+                                        .rounded(px(6.))
+                                        .border_2()
+                                        .border_color(color("--background-base-lower")),
+                                ),
+                        )
+                    });
                 let content = div()
-                    .size(px(size))
+                    .w(px(tile_w))
+                    .h(px(tile_h))
                     .flex_none()
                     .when(pose.scale != 1., |this| {
                         this.paint_scale(pose.scale, gpui::point(0.5, 0.5))
                     })
                     .when(pose.opacity < 1., |this| this.opacity(pose.opacity))
-                    .child(face);
+                    .child(card);
                 let sprite = pose.sprite.map(|x| {
                     div()
                         .absolute()
@@ -730,18 +899,15 @@ impl Root {
                 });
                 let slot = div()
                     .id(gpui::SharedString::from(format!("dm-call-avatar-{id}")))
-                    .mx(px(8.))
+                    .mx(px(6.))
                     .relative()
                     .flex_none()
-                    .w(px(size * pose.width))
+                    .w(px(tile_w * pose.width))
                     .child(content)
                     .children(sprite);
                 if present.is_none() {
                     return Some(slot.into_any_element());
                 }
-                // Not in the pinned client: Discord's native client names the person above the avatar on hover
-                // (`dm-call-avatar-item`), with the app's ordinary tooltip.
-                let name = user.display_name().to_owned();
                 let slot = slot.on_mouse_up(
                     gpui::MouseButton::Right,
                     cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| {
@@ -768,6 +934,8 @@ impl Root {
         div()
             .absolute()
             .inset_0()
+            .pt(px(49.))
+            .pb(px(74.))
             .flex()
             .items_center()
             .justify_center()
@@ -923,7 +1091,7 @@ impl Root {
             .into_any_element()
     }
 
-    /// About thirty redraws a second while a ring pulses.
+    /// About thirty redraws a second while a ring pulses; paused when hidden and scoped to affected regions.
     pub(super) fn start_dm_call_tick(&mut self, cx: &mut Context<Self>) {
         if self.dmc.ticking {
             return;
@@ -931,9 +1099,13 @@ impl Root {
         self.dmc.ticking = true;
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(33))
-                    .await;
+                let wait = super::perf::min_frame_interval(
+                    super::motion::window_active(),
+                    super::motion::window_visible(),
+                )
+                .map(|min| Duration::from_millis(33).max(min))
+                .unwrap_or(Duration::from_millis(250));
+                cx.background_executor().timer(wait).await;
                 let Ok(keep) = this.update(cx, |this, cx| {
                     #[cfg(feature = "capture")]
                     {
@@ -942,7 +1114,10 @@ impl Root {
                     this.ring_reconcile(cx);
                     let keep = tick_keeps(this.dmc.pulsing, this.dmc.incoming, this.dmc.outgoing);
                     if keep {
-                        cx.notify();
+                        if super::motion::window_visible() {
+                            super::regions::wake_main(cx);
+                            super::regions::wake_kinds(cx, &[super::regions::Kind::Sidebar]);
+                        }
                     } else {
                         this.dmc.ticking = false;
                     }
@@ -1139,5 +1314,16 @@ mod resize_tests {
         assert_eq!(clamp_call_height(900., 688.), 488.);
         // A column too short for both limits keeps the lower one.
         assert_eq!(clamp_call_height(300., 400.), 230.);
+    }
+
+    #[test]
+    fn dm_call_tile_size_produces_compact_profile_cards() {
+        let (w1, h1) = super::dm_call_tile_size(905., 240., 1);
+        assert!(w1 >= 148. && w1 <= 248., "w1={w1}");
+        assert!(h1 >= 112. && h1 <= 156., "h1={h1}");
+
+        let (w6, h6) = super::dm_call_tile_size(905., 360., 6);
+        assert!(w6 >= 124. && h6 >= 112.);
+        assert!(w6 * 6. <= 905. + 0.5);
     }
 }
