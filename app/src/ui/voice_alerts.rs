@@ -618,7 +618,10 @@ impl Root {
             Some(VoiceAlert::HardwareAcceleration { .. }) => self.close_hardware_prompt(),
             Some(VoiceAlert::InvitedToSpeak { channel }) => self.answer_speak_invite(channel, true),
             Some(VoiceAlert::CallConfirm { .. }) => self.close_call_confirm(),
-            _ => self.voice_alert = None,
+            _ => {
+                self.voice_alert = None;
+                self.video.pending_join_watch = None;
+            }
         }
     }
 
@@ -813,7 +816,10 @@ impl Root {
                             "stage-blocked-never-mind",
                             dc_intl::t("CZGqeT"),
                             modal::Tone::Secondary,
-                            |this, _, _| this.voice_alert = None,
+                            |this, _, _| {
+                                this.voice_alert = None;
+                                this.video.pending_join_watch = None;
+                            },
                         ),
                         modal::button(
                             "stage-blocked-got-it",
@@ -823,12 +829,14 @@ impl Root {
                                 this.voice_alert = None;
                                 // `onAccept` selects the channel, whose select still checks for a full Stage.
                                 if this.stage_is_full(guild, channel) {
+                                    this.video.pending_join_watch = None;
                                     this.open_voice_alert(
                                         VoiceAlert::StageFull { guild, channel },
                                         cx,
                                     );
                                 } else {
                                     this.join_voice_now(guild, channel, cx);
+                                    this.resume_pending_join_watch(guild, channel, cx);
                                 }
                             },
                         ),

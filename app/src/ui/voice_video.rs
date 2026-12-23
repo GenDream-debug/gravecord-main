@@ -260,6 +260,94 @@ fn allows_multiple(forced: bool, others_watched: usize) -> bool {
     forced || others_watched >= 2
 }
 
+/// Decision for a watch request against the current call and watch state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum WatchDecision {
+    FocusOnly,
+    NoOp,
+    Subscribe { stop_others: Vec<u64>, focus: bool },
+    QueuePending { focus: bool },
+}
+
+/// Pure watch-action policy independent of translated labels and UI widgets.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn decide_watch_action(
+    owner: u64,
+    force_multiple: bool,
+    me: Option<u64>,
+    own_stream_active: bool,
+    call_connected: bool,
+    already_watching: bool,
+    already_pending_same: bool,
+    other_watched: &[u64],
+) -> WatchDecision {
+    // Keep self-preview and broadcast controls separate from remote watching.
+    if Some(owner) == me && own_stream_active {
+        return if force_multiple {
+            WatchDecision::NoOp
+        } else {
+            WatchDecision::FocusOnly
+        };
+    }
+    // Viewing an active share or repeating a pending request selects/retains without restarting
+    // media, toggling back to the grid, dropping another watch, or duplicating STREAM_WATCH.
+    if already_watching || already_pending_same {
+        return if force_multiple {
+            WatchDecision::NoOp
+        } else {
+            WatchDecision::FocusOnly
+        };
+    }
+    if !call_connected {
+        return WatchDecision::QueuePending {
+            focus: !force_multiple,
+        };
+    }
+    let keep_others = allows_multiple(force_multiple, other_watched.len());
+    let stop_others = if keep_others {
+        Vec::new()
+    } else {
+        other_watched.to_vec()
+    };
+    WatchDecision::Subscribe {
+        stop_others,
+        focus: !force_multiple,
+    }
+}
+
+/// Computes the focused tile after stopping or ending `stopped_owner`'s stream.
+/// Background share removal leaves the current focus alone; focused removal falls back to another
+/// watched share (deterministic smallest owner id) or returns to the grid (`None`).
+pub(super) fn focus_fallback_after_stop(
+    focused: Option<(u64, super::video_tiles::TileKind)>,
+    stopped_owner: u64,
+    remaining_watched: &[u64],
+) -> Option<(u64, super::video_tiles::TileKind)> {
+    if focused != Some((stopped_owner, super::video_tiles::TileKind::Stream)) {
+        return focused;
+    }
+    remaining_watched
+        .iter()
+        .copied()
+        .filter(|id| *id != stopped_owner)
+        .min()
+        .map(|next| (next, super::video_tiles::TileKind::Stream))
+}
+
+/// Distinguishes a normal remote stream stop from failures or local stop requests.
+pub(super) fn is_normal_stream_end(reason: EndReason, tell_gateway: bool) -> bool {
+    !tell_gateway && matches!(reason, EndReason::UserRequested | EndReason::Other)
+}
+
+/// A deferred stream watch bound to its intended call, source owner, and add/replace mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PendingWatch {
+    pub guild: u64,
+    pub channel: u64,
+    pub owner: u64,
+    pub force_multiple: bool,
+}
+
 /// Watchers have an error on their video tile. A failed sender loses that
 /// tile, so surface the error after removing it. A stopped share stays quiet.
 fn share_error_message(
@@ -423,8 +511,10 @@ pub(super) struct Video {
     /// until they stop streaming.
     unwatched_by_hand: std::collections::HashSet<u64>,
     /// A stream asked to be watched before this account's voice state of the call arrived (Watch Stream from
-    /// outside the call): the owner and whether several were asked for. Sent once the state is there.
-    pending_watch: Option<(u64, bool)>,
+    /// outside the call): bound to its intended call, owner, and add/replace mode. Sent once the state is there.
+    pending_watch: Option<PendingWatch>,
+    /// A stream watch deferred behind a join confirmation dialog/alert (`JoinBlocked`, `StageBlocked`).
+    pub(super) pending_join_watch: Option<PendingWatch>,
     /// Own stream queued to restart after Change Stream / Stream Quality / Share Stream Audio once `STREAM_DELETE`
     /// completes (or the short fallback timer fires).
     pending_restart: Option<PendingRestart>,
@@ -438,6 +528,8 @@ pub(super) struct Video {
     /// `ended_focus` failed instead of ending (`FAILED`): its tile is module 768088, kept while its owner still
     /// streams.
     pub(super) ended_failed: bool,
+    /// True when `ended_focus` is a recoverable failure (`EndReason::Failed`) that offers Retry.
+    pub(super) ended_retryable: bool,
     /// Native main window handle (HWND as usize on Windows), cached for occlusion/minimize checks so video only pauses
     /// when minimized, hidden, or substantially covered by an opaque foreground window on the same monitor.
     main_hwnd: usize,
@@ -2320,7 +2412,7 @@ impl Root {
         const FIXTURE_GUILD: u64 = 1_568_692_564_637_524_109;
         const FIXTURE_VOICE: u64 = 1_568_692_565_136_375_901;
         match words {
-            ["pending-watch"] => format!("pending watch {:?}; call {:?}",self.video.pending_watch,self.call.as_ref().map(|call|(call.guild,call.channel))),
+            ["pending-watch"] => format!("pending watch {:?}; pending join {:?}; call {:?}", self.video.pending_watch, self.video.pending_join_watch, self.call.as_ref().map(|call| (call.guild, call.channel))),
             // "Show Non-Video Participants" of the call's More menu, as its row sets it.
             ["non-video", value @ ("on" | "off")] => {
                 super::voice_view::set_call_setting(super::voice_view::SHOW_NON_VIDEO, *value == "on");
@@ -2667,10 +2759,12 @@ impl Root {
             self.close_go_live(cx);
         }
         self.video.pending_watch = None;
+        self.video.pending_join_watch = None;
         self.video.pending_restart = None;
         self.video.stream_director = None;
         self.video.ended_focus = None;
         self.video.ended_failed = false;
+        self.video.ended_retryable = false;
         self.video.watched_owners.clear();
         let keys: Vec<StreamKey> = self.video.streams.keys().copied().collect();
         for key in keys {
@@ -2700,17 +2794,17 @@ impl Root {
         if !keep {
             self.video.ended_focus = None;
             self.video.ended_failed = false;
+            self.video.ended_retryable = false;
         }
     }
 
     /// Close Stream of the ended stream's tile (`Xi` of module 401843, `STREAM_CLOSE`): the tile goes, and the view
-    /// with it.
+    /// falls back to another watched share or the grid.
     pub(super) fn close_ended_stream(&mut self, cx: &mut Context<Self>) {
         self.video.ended_failed = false;
-        if let Some(key) = self.video.ended_focus.take()
-            && self.vv.focus.tile == Some((key.owner(), super::video_tiles::TileKind::Stream))
-        {
-            self.vv.focus.tile = None;
+        self.video.ended_retryable = false;
+        if let Some(key) = self.video.ended_focus.take() {
+            self.apply_stream_focus_fallback(key.owner());
         }
         cx.notify();
     }
@@ -2783,6 +2877,15 @@ impl Root {
         let Some((me, session)) = self.stream_identity() else {
             return;
         };
+        if self
+            .video
+            .ended_focus
+            .is_some_and(|ended| ended.owner() == key.owner())
+        {
+            self.video.ended_focus = None;
+            self.video.ended_failed = false;
+            self.video.ended_retryable = false;
+        }
         if self.video.streams.contains_key(&key) {
             return;
         }
@@ -2953,7 +3056,13 @@ impl Root {
         }
         self.video
             .pending_watch
-            .filter(|(pending, _)| *pending == owner)
+            .filter(|pending| {
+                pending.owner == owner
+                    && self
+                        .call
+                        .as_ref()
+                        .is_some_and(|call| call.guild == pending.guild && call.channel == pending.channel)
+            })
             .map(|_| false)
     }
 
@@ -2967,6 +3076,42 @@ impl Root {
         let me = self.stores.current_user.as_ref()?.id;
         self.video_stream_of(me)
             .filter(|info| info.role == Role::Send)
+    }
+
+    /// Focuses `owner`'s stream tile directly without toggling back to the grid.
+    pub(super) fn focus_stream_tile(&mut self, owner: u64, cx: &mut Context<Self>) {
+        self.vv.focus.tile = Some((owner, super::video_tiles::TileKind::Stream));
+        self.vv.switcher.chooser_open = false;
+        self.voice_view_moved(cx);
+        cx.notify();
+    }
+
+    fn stop_watched_stream_raw(&mut self, owner: u64, cx: &mut Context<Self>) -> bool {
+        self.video.unwatched_by_hand.insert(owner);
+        let key = self
+            .video
+            .streams
+            .iter()
+            .find(|(key, live)| key.owner() == owner && live.last.role == Role::Watch)
+            .map(|(key, _)| *key);
+        if let Some(key) = key {
+            self.stream_stop_key(key, cx);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn apply_stream_focus_fallback(&mut self, stopped_owner: u64) {
+        let remaining: Vec<u64> = self
+            .video
+            .streams
+            .iter()
+            .filter(|(_, live)| live.last.role == Role::Watch)
+            .map(|(key, _)| key.owner())
+            .collect();
+        self.vv.focus.tile =
+            focus_fallback_after_stop(self.vv.focus.tile, stopped_owner, &remaining);
     }
 
     /// Watch Stream on a tile of `owner`'s stream in our call (`watchStream` of module 401843). Several streams
@@ -2983,49 +3128,90 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         self.video.unwatched_by_hand.remove(&owner);
-        let Some(call) = &self.call else {
+        if self
+            .video
+            .ended_focus
+            .is_some_and(|ended| ended.owner() == owner)
+        {
+            self.video.ended_focus = None;
+            self.video.ended_failed = false;
+            self.video.ended_retryable = false;
+        }
+        let Some((guild, channel, connected)) = self
+            .call
+            .as_ref()
+            .map(|call| (call.guild, call.channel, call.connected))
+        else {
             return;
         };
-        if !call.connected || self.stream_identity().is_none() {
-            // Voice must connect before Go Live streams open (`225123.js` / `505293.js`): queue
-            // the watch so `Event::Connected` launches it right after voice is up.
-            let others_count = self
-                .watched_streams()
-                .into_iter()
-                .filter(|(other, _)| *other != owner)
-                .count();
-            if !allows_multiple(force_multiple, others_count) {
-                self.vv.focus.tile = Some((owner, super::video_tiles::TileKind::Stream));
-                cx.notify();
-            }
-            self.video.pending_watch = Some((owner, force_multiple));
-            return;
-        }
-        let (guild, channel) = (call.guild, call.channel);
-        let others: Vec<u64> = self
-            .watched_streams()
-            .into_iter()
-            .map(|(other, _)| other)
-            .filter(|other| *other != owner)
+        let me = self.stores.current_user.as_ref().map(|user| user.id);
+        let own_stream_active = self.own_stream().is_some();
+        let ready = connected && self.stream_identity().is_some();
+        let already_watching = self
+            .video
+            .streams
+            .iter()
+            .any(|(key, live)| key.owner() == owner && live.last.role == Role::Watch);
+        let already_pending_same = self.video.pending_watch.is_some_and(|pending| {
+            pending.guild == guild && pending.channel == channel && pending.owner == owner
+        });
+        let other_watched: Vec<u64> = self
+            .video
+            .streams
+            .iter()
+            .filter(|(key, live)| key.owner() != owner && live.last.role == Role::Watch)
+            .map(|(key, _)| key.owner())
             .collect();
-        let multiple = allows_multiple(force_multiple, others.len());
-        if !multiple {
-            for other in others {
-                self.unwatch_stream_of(other, cx);
+        match decide_watch_action(
+            owner,
+            force_multiple,
+            me,
+            own_stream_active,
+            ready,
+            already_watching,
+            already_pending_same,
+            &other_watched,
+        ) {
+            WatchDecision::FocusOnly => {
+                self.focus_stream_tile(owner, cx);
             }
-            self.vv.focus.tile = Some((owner, super::video_tiles::TileKind::Stream));
-            cx.notify();
+            WatchDecision::NoOp => {}
+            WatchDecision::QueuePending { focus } => {
+                // Voice must connect before Go Live streams open (`225123.js` / `505293.js`): queue
+                // the watch bound to this call so `Event::Connected` launches it once voice is up.
+                self.video.pending_watch = Some(PendingWatch {
+                    guild,
+                    channel,
+                    owner,
+                    force_multiple,
+                });
+                if focus {
+                    self.focus_stream_tile(owner, cx);
+                } else {
+                    cx.notify();
+                }
+            }
+            WatchDecision::Subscribe { stop_others, focus } => {
+                // Discard any obsolete pending watch superseded by this explicit watch intent.
+                self.video.pending_watch = None;
+                for other in stop_others {
+                    self.stop_watched_stream_raw(other, cx);
+                }
+                if focus {
+                    self.focus_stream_tile(owner, cx);
+                }
+                let key = if guild != 0 {
+                    StreamKey::Guild {
+                        guild,
+                        channel,
+                        owner,
+                    }
+                } else {
+                    StreamKey::Call { channel, owner }
+                };
+                self.stream_watch(key, cx);
+            }
         }
-        let key = if guild != 0 {
-            StreamKey::Guild {
-                guild,
-                channel,
-                owner,
-            }
-        } else {
-            StreamKey::Call { channel, owner }
-        };
-        self.stream_watch(key, cx);
     }
 
     /// Module 505293 `x`: in a DM call every stream is watched without asking, and a watched stream that ended while
@@ -3076,18 +3262,33 @@ impl Root {
         owner: u64,
         cx: &mut Context<Self>,
     ) {
-        if self.call.as_ref().map(|c| (c.guild, c.channel)) != Some((guild, channel)) {
-            if guild == 0 {
-                self.join_dm_call(channel, false, cx);
-            } else {
-                self.join_voice(guild, channel, cx);
-            }
+        self.watch_stream_joining_with(guild, channel, owner, false, cx);
+    }
+
+    pub(super) fn watch_stream_joining_with(
+        &mut self,
+        guild: u64,
+        channel: u64,
+        owner: u64,
+        force_multiple: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.call.as_ref().map(|c| (c.guild, c.channel)) == Some((guild, channel)) {
+            self.watch_stream_with(owner, force_multiple, cx);
+            return;
         }
-        self.watch_stream_of(owner, cx);
+        if guild == 0 {
+            self.join_dm_call(channel, false, cx);
+            if self.call.as_ref().map(|c| (c.guild, c.channel)) == Some((0, channel)) {
+                self.watch_stream_with(owner, force_multiple, cx);
+            }
+        } else {
+            self.request_watch_voice_with(guild, channel, owner, force_multiple, cx);
+        }
     }
 
     /// Whether `owner` is live in the call here.
-    fn streams_in_call(&self, owner: u64) -> bool {
+    pub(super) fn streams_in_call(&self, owner: u64) -> bool {
         self.call.as_ref().is_some_and(|call| {
             self.stores
                 .voice_members(call.guild, call.channel)
@@ -3096,18 +3297,35 @@ impl Root {
         })
     }
 
-    /// Voice connected (and our voice state is present), or the call is gone: launch or drop the pending watch.
+    /// Voice connected (and our voice state is present), or the call changed/left: launch or drop the pending watch.
     pub(super) fn stream_pending_watch(&mut self, cx: &mut Context<Self>) {
-        let Some(call) = &self.call else {
+        let Some((guild, channel, connected)) = self
+            .call
+            .as_ref()
+            .map(|call| (call.guild, call.channel, call.connected))
+        else {
             self.video.pending_watch = None;
             return;
         };
-        if call.connected
-            && self.stream_identity().is_some()
-            && let Some((owner, multiple)) = self.video.pending_watch.take()
-            && self.streams_in_call(owner)
+        if self
+            .video
+            .pending_watch
+            .is_some_and(|pending| (pending.guild, pending.channel) != (guild, channel))
         {
-            self.watch_stream_with(owner, multiple, cx);
+            self.video.pending_watch = None;
+            return;
+        }
+        if connected
+            && self.stream_identity().is_some()
+            && let Some(pending) = self.video.pending_watch.take()
+        {
+            if self.streams_in_call(pending.owner) || self.video_stream_of(pending.owner).is_some()
+            {
+                self.watch_stream_with(pending.owner, pending.force_multiple, cx);
+            } else {
+                self.apply_stream_focus_fallback(pending.owner);
+                cx.notify();
+            }
         }
     }
 
@@ -3120,19 +3338,38 @@ impl Root {
         }
     }
 
-    /// Stops watching `owner`'s stream (the tile menu).
+    /// Stops watching `owner`'s stream (the tile menu, toolbar, or profile), cancelling only that owner's pending
+    /// or active watch and preserving voice, other watches, and the participant/camera tile.
     pub(super) fn unwatch_stream_of(&mut self, owner: u64, cx: &mut Context<Self>) {
         self.video.unwatched_by_hand.insert(owner);
-        let key = self
+        if self
             .video
-            .streams
-            .iter()
-            .find(|(key, live)| key.owner() == owner && live.last.role == Role::Watch)
-            .map(|(key, _)| *key);
-        if let Some(key) = key {
-            self.stream_stop_key(key, cx);
+            .pending_watch
+            .is_some_and(|pending| pending.owner == owner)
+        {
+            self.video.pending_watch = None;
+        }
+        if self
+            .video
+            .pending_join_watch
+            .is_some_and(|pending| pending.owner == owner)
+        {
+            self.video.pending_join_watch = None;
+        }
+        if self
+            .video
+            .ended_focus
+            .is_some_and(|ended| ended.owner() == owner)
+        {
+            self.video.ended_focus = None;
+            self.video.ended_failed = false;
+            self.video.ended_retryable = false;
+        }
+        if self.stop_watched_stream_raw(owner, cx) {
             self.possibly_show_feedback(super::feedback::Kind::Stream { streamer: false }, cx);
         }
+        self.apply_stream_focus_fallback(owner);
+        cx.notify();
     }
 
     /// The 30 second rendezvous bound: fails the stream when the gateway never names its server.
@@ -3535,28 +3772,30 @@ impl Root {
                 }
                 // Both roles: a stream that starts again shows its new pictures, never the last one of this session.
                 self.video_forget_stream(key.owner(), cx);
-                // `STREAM_DELETE` (module 616356): ENDED unless unavailable or unauthorized; kept only for the
-                // stream on screen (`b !== r && w(r)`), and never in a Stage (module 566331 closes it there).
-                if !tell_gateway
-                    && live.last.role == Role::Watch
-                    && focused
-                    && matches!(
-                        reason,
-                        EndReason::UserRequested | EndReason::Other | EndReason::RateLimited
-                    )
-                    && !self.is_stage_voice_channel(key.guild().unwrap_or(0), key.channel())
-                {
-                    self.video.ended_focus = Some(key);
-                    self.video.ended_failed = false;
-                }
-                // Module 768088: a watched stream on screen that failed stays as "Stream failed to start :(".
-                if matches!(reason, EndReason::Failed | EndReason::Unauthorized)
-                    && live.last.role == Role::Watch
-                    && focused
-                    && !self.is_stage_voice_channel(key.guild().unwrap_or(0), key.channel())
-                {
-                    self.video.ended_focus = Some(key);
-                    self.video.ended_failed = true;
+                let stage = self.is_stage_voice_channel(key.guild().unwrap_or(0), key.channel());
+                if live.last.role == Role::Watch {
+                    if is_normal_stream_end(reason, tell_gateway) {
+                        if self.video.ended_focus == Some(key) {
+                            self.video.ended_focus = None;
+                            self.video.ended_failed = false;
+                            self.video.ended_retryable = false;
+                        }
+                        // Normal end releases the ended share's resources, keeps the participant connected,
+                        // and falls back to another watched share or the grid when it was focused.
+                        self.apply_stream_focus_fallback(key.owner());
+                    } else if focused
+                        && !stage
+                        && matches!(
+                            reason,
+                            EndReason::Failed | EndReason::Unauthorized | EndReason::RateLimited
+                        )
+                    {
+                        self.video.ended_focus = Some(key);
+                        self.video.ended_failed = true;
+                        self.video.ended_retryable = matches!(reason, EndReason::Failed);
+                    } else if focused {
+                        self.apply_stream_focus_fallback(key.owner());
+                    }
                 }
                 live.controls.stop();
                 if reason == EndReason::CaptureDenied
@@ -3778,6 +4017,133 @@ mod tests {
         assert!(!super::allows_multiple(false, 1));
         assert!(super::allows_multiple(false, 2));
         assert!(super::allows_multiple(true, 0));
+    }
+
+    #[test]
+    fn direct_watch_action_table_matches_spec() {
+        use super::{WatchDecision, decide_watch_action};
+        // Watch A from grid/profile with nothing watched: subscribe and focus A directly.
+        assert_eq!(
+            decide_watch_action(10, false, Some(1), false, true, false, false, &[]),
+            WatchDecision::Subscribe {
+                stop_others: vec![],
+                focus: true,
+            }
+        );
+        // Watch B while only A is watched: replace A with B and focus B directly.
+        assert_eq!(
+            decide_watch_action(20, false, Some(1), false, true, false, false, &[10]),
+            WatchDecision::Subscribe {
+                stop_others: vec![10],
+                focus: true,
+            }
+        );
+        // Add B via eye-plus / Shift-click while A is watched: keep A, preserve focus (focus: false).
+        assert_eq!(
+            decide_watch_action(20, true, Some(1), false, true, false, false, &[10]),
+            WatchDecision::Subscribe {
+                stop_others: vec![],
+                focus: false,
+            }
+        );
+        // Watch C while A and B are watched: keep A and B, focus C immediately.
+        assert_eq!(
+            decide_watch_action(30, false, Some(1), false, true, false, false, &[10, 20]),
+            WatchDecision::Subscribe {
+                stop_others: vec![],
+                focus: true,
+            }
+        );
+        // View active share A: focus only, no unsubscribe or duplicate subscribe.
+        assert_eq!(
+            decide_watch_action(10, false, Some(1), false, true, true, false, &[20]),
+            WatchDecision::FocusOnly
+        );
+        // Repeat add on active share A: no-op.
+        assert_eq!(
+            decide_watch_action(10, true, Some(1), false, true, true, false, &[20]),
+            WatchDecision::NoOp
+        );
+        // Repeat pending watch while connecting: retain pending request without duplicating.
+        assert_eq!(
+            decide_watch_action(10, false, Some(1), false, false, false, true, &[]),
+            WatchDecision::FocusOnly
+        );
+        // New watch while connecting: queue bound pending watch and focus when not force_multiple.
+        assert_eq!(
+            decide_watch_action(10, false, Some(1), false, false, false, false, &[]),
+            WatchDecision::QueuePending { focus: true }
+        );
+        assert_eq!(
+            decide_watch_action(10, true, Some(1), false, false, false, false, &[]),
+            WatchDecision::QueuePending { focus: false }
+        );
+        // Own active broadcast stays separate from remote watch subscription.
+        assert_eq!(
+            decide_watch_action(1, false, Some(1), true, true, false, false, &[10]),
+            WatchDecision::FocusOnly
+        );
+        assert_eq!(
+            decide_watch_action(1, true, Some(1), true, true, false, false, &[10]),
+            WatchDecision::NoOp
+        );
+    }
+
+    #[test]
+    fn focus_fallback_and_normal_end_distinguish_background_and_failures() {
+        use super::{focus_fallback_after_stop, is_normal_stream_end};
+        use crate::ui::video_tiles::TileKind;
+        use dc_voice::streams::EndReason;
+
+        // Stopping focused B with A remaining falls back to A.
+        assert_eq!(
+            focus_fallback_after_stop(Some((20, TileKind::Stream)), 20, &[10, 30]),
+            Some((10, TileKind::Stream))
+        );
+        // Stopping focused B with none remaining falls back to grid.
+        assert_eq!(
+            focus_fallback_after_stop(Some((20, TileKind::Stream)), 20, &[]),
+            None
+        );
+        // Stopping background share B while A is focused leaves A alone.
+        assert_eq!(
+            focus_fallback_after_stop(Some((10, TileKind::Stream)), 20, &[10]),
+            Some((10, TileKind::Stream))
+        );
+        // Stopping B's stream while B's camera/profile tile is focused leaves camera/profile alone.
+        assert_eq!(
+            focus_fallback_after_stop(Some((20, TileKind::User)), 20, &[10]),
+            Some((20, TileKind::User))
+        );
+
+        // Normal remote stops vs recoverable failures / unauthorized / local stops.
+        assert!(is_normal_stream_end(EndReason::UserRequested, false));
+        assert!(is_normal_stream_end(EndReason::Other, false));
+        assert!(!is_normal_stream_end(EndReason::Failed, false));
+        assert!(!is_normal_stream_end(EndReason::Unauthorized, false));
+        assert!(!is_normal_stream_end(EndReason::RateLimited, false));
+        assert!(!is_normal_stream_end(EndReason::UserRequested, true));
+    }
+
+    #[test]
+    fn pending_watch_binds_call_source_and_mode() {
+        use super::PendingWatch;
+        let a = PendingWatch {
+            guild: 1,
+            channel: 2,
+            owner: 10,
+            force_multiple: false,
+        };
+        let b = PendingWatch {
+            channel: 3,
+            ..a
+        };
+        let c = PendingWatch {
+            force_multiple: true,
+            ..a
+        };
+        assert_ne!(a, b);
+        assert_ne!(a, c);
     }
 
     use super::*;

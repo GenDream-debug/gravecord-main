@@ -356,6 +356,29 @@ impl Root {
         })
     }
 
+    /// Resumes a stream watch that was deferred behind a blocked/ignored join confirmation alert.
+    pub(super) fn resume_pending_join_watch(
+        &mut self,
+        guild: Id,
+        channel: Id,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pending) = self.video.pending_join_watch else {
+            return;
+        };
+        if (pending.guild, pending.channel) != (guild, channel) {
+            return;
+        }
+        if self
+            .call
+            .as_ref()
+            .is_some_and(|call| (call.guild, call.channel) == (guild, channel))
+        {
+            self.video.pending_join_watch = None;
+            self.watch_stream_with(pending.owner, pending.force_multiple, cx);
+        }
+    }
+
     /// "Join" of module 525828 (`onDismissAndStay`, also its close): everyone shown counts as dismissed, and the
     /// join goes on past this question (`bypassBlockedWarningModal`, `bypassChangeModal`).
     pub(super) fn join_past_blocked(
@@ -368,6 +391,7 @@ impl Root {
         self.voice_alert = None;
         self.warning_dismissals.dismiss(&people, now_ms());
         self.join_voice(guild, channel, cx);
+        self.resume_pending_join_watch(guild, channel, cx);
     }
 
     /// "Stay here" of module 552258 (also its close): this person counts as dismissed.
@@ -720,7 +744,10 @@ impl Root {
                         "voice-join-blocked-dont",
                         dc_intl::t("rOXspL"),
                         modal::Tone::Primary,
-                        |this, _, _| this.voice_alert = None,
+                        |this, _, _| {
+                            this.voice_alert = None;
+                            this.video.pending_join_watch = None;
+                        },
                     ),
                 ],
                 close: Box::new(move |this, _, cx| {

@@ -285,10 +285,7 @@ impl Root {
         } else if self.context.in_popout && self.context.open.is_some() {
             self.context.open = None;
             self.context.in_popout = false;
-        } else {
-            let Some(view) = self.popout_chat.as_ref() else {
-                return false;
-            };
+        } else if let Some(view) = self.popout_chat.as_ref() {
             let edits_here = self.editing.as_ref().is_some_and(|(id, _)| {
                 self.stores
                     .messages
@@ -304,11 +301,19 @@ impl Root {
                 .filter(|view| view.draft.replying.is_some())
             {
                 view.draft.replying = None;
+            } else if self.vv.focus.tile.is_some() {
+                self.back_to_grid(window, cx);
+                return true;
             } else {
                 return false;
             }
             // Ending an edit or a reply hands focus back to the composer (module 699344).
             window.focus(&gpui::Focusable::focus_handle(composer.read(cx), cx), cx);
+        } else if self.vv.focus.tile.is_some() {
+            self.back_to_grid(window, cx);
+            return true;
+        } else {
+            return false;
         }
         cx.notify();
         true

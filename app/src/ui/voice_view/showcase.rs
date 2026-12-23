@@ -123,7 +123,7 @@ pub(super) fn compute_showcase_layout(width: f32, height: f32) -> ShowcaseLayout
         let card_width = avail_w.min(960.);
         let hero_width = (card_width * 0.39).clamp(330., 380.).min(card_width);
         let info_width = (card_width - hero_width).max(1.);
-        let card_height = avail_h.min(540.);
+        let card_height = avail_h.min(580.);
         let banner_height = (card_height * 0.27).clamp(112., 144.);
         let avatar_px = if card_height >= 480. && hero_width >= 364. {
             120.
@@ -746,6 +746,7 @@ impl Root {
         width: f32,
         count: usize,
         compact: bool,
+        show_members_toggle: bool,
         channel_name: String,
         user_title: String,
         cx: &mut Context<Self>,
@@ -911,12 +912,14 @@ impl Root {
             .text_color(color("--text-strong"))
             .child(self.header_stop(back, "focus-back", cx))
             .child(breadcrumb)
-            .child(self.with_tip(
-                "focus-members-tip",
-                Tip::text(label, Side::Bottom),
-                toggle,
-                cx,
-            ))
+            .when(show_members_toggle, |row| {
+                row.child(self.with_tip(
+                    "focus-members-tip",
+                    Tip::text(label, Side::Bottom),
+                    toggle,
+                    cx,
+                ))
+            })
             .into_any_element()
     }
 
@@ -978,7 +981,7 @@ impl Root {
         );
         let card_h = if layout.two_column {
             (height - layout.pad_y * 2. - safe.top - safe.bottom)
-                .clamp(280., 540.)
+                .clamp(280., 580.)
                 .min((height - 16.).max(1.))
         } else {
             (height - layout.pad_y * 2. - safe.top - safe.bottom)
@@ -1500,11 +1503,12 @@ impl Root {
                         34.,
                     )
                     .flex_1()
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.vv.focus.click(uid, TileKind::Stream);
-                        this.voice_view_moved(cx);
-                        cx.notify();
+                        this.focus_stream_tile(uid, cx);
                     })),
                 )
                 .child(
@@ -1540,11 +1544,12 @@ impl Root {
                         34.,
                     )
                     .flex_1()
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.vv.focus.click(uid, TileKind::Stream);
-                        this.voice_view_moved(cx);
-                        cx.notify();
+                        this.focus_stream_tile(uid, cx);
                     })),
                 )
                 .child(
@@ -1559,12 +1564,16 @@ impl Root {
                         34.,
                     )
                     .flex_1()
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.unwatch_stream_of(uid, cx);
                     })),
                 )
         } else {
+            let (guild, channel) = (data.guild_id.unwrap_or(0), data.channel_id);
             div().flex().child(
                 action_pill(
                     format!("showcase-watch-stream-{uid}"),
@@ -1577,9 +1586,12 @@ impl Root {
                     34.,
                 )
                 .flex_1()
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    this.watch_stream_of(uid, cx);
+                    this.watch_stream_joining_with(guild, channel, uid, false, cx);
                 })),
             )
         };
@@ -1677,6 +1689,7 @@ impl Root {
         let audio_strip = self.showcase_audio_status_strip(data, sp);
         let bio_section = self.showcase_bio_section(data, sp, bio_expanded, cx);
         let roles_section = self.showcase_roles_section(data, sp);
+        let live_stats_section = self.showcase_live_stats_section(data, sp);
         let activity_section = data
             .activity
             .as_ref()
@@ -1700,6 +1713,7 @@ impl Root {
             })
             .children(bio_section)
             .children(roles_section)
+            .child(live_stats_section)
             .children(activity_section);
 
         div()
@@ -1801,15 +1815,6 @@ impl Root {
                 sp.red_fg,
                 sp.red_bg,
                 sp.red_border,
-            ));
-        }
-        if let Some(secs) = audio.call_duration_secs {
-            chips.push(status_chip(
-                contract::format_elapsed(secs),
-                "events",
-                sp.text_muted,
-                sp.pill_bg,
-                sp.pill_border,
             ));
         }
 
@@ -1957,6 +1962,145 @@ impl Root {
                 )
                 .into_any_element(),
         )
+    }
+
+    fn showcase_live_stats_section(
+        &self,
+        data: &FocusedParticipantData,
+        sp: &ShowcasePalette,
+    ) -> AnyElement {
+        use contract::VoiceActivityState;
+
+        let it = dc_intl::locale().starts_with("it");
+        let label = |en: &'static str, ita: &'static str| if it { ita } else { en };
+        let stats = &data.live_stats;
+
+        let row = |k: &'static str, v: String, accent: Option<Rgba>| -> AnyElement {
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(sp.text_muted)
+                        .min_w(px(0.))
+                        .truncate()
+                        .child(k),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight(600.))
+                        .text_color(accent.unwrap_or(sp.text_strong))
+                        .child(v),
+                )
+                .into_any_element()
+        };
+
+        let (activity_text, activity_color) = match stats.voice_activity {
+            VoiceActivityState::SpeakingAndSoundboard => (
+                label("Speaking · Soundboard", "Parlando · Soundboard"),
+                Some(sp.green_fg),
+            ),
+            VoiceActivityState::Speaking => (dc_intl::tr("Speaking"), Some(sp.green_fg)),
+            VoiceActivityState::Soundboard => (dc_intl::tr("Soundboard"), Some(sp.link_color)),
+            VoiceActivityState::Deafened => (dc_intl::tr("Deafened"), Some(sp.red_fg)),
+            VoiceActivityState::LocallyMuted => (
+                label("Locally Muted", "Disattivato localmente"),
+                Some(sp.red_fg),
+            ),
+            VoiceActivityState::Muted => (dc_intl::tr("Muted"), Some(sp.red_fg)),
+            VoiceActivityState::Idle => (dc_intl::tr("Idle"), None),
+        };
+
+        let mut rows: Vec<AnyElement> = Vec::with_capacity(5);
+        if let Some(secs) = stats.time_in_channel_secs {
+            rows.push(row(
+                label("Time in Channel", "Tempo nel canale"),
+                contract::format_elapsed(secs),
+                None,
+            ));
+        }
+        rows.push(row(
+            label("Voice Activity", "Attività vocale"),
+            activity_text.to_owned(),
+            activity_color,
+        ));
+        if let Some(q) = stats.received_voice {
+            let lost_word = label("lost", "persi");
+            rows.push(row(
+                label("Received Voice (Local)", "Voce ricevuta (locale)"),
+                format!(
+                    "{} · {} {lost_word}",
+                    contract::format_jitter_ms(q.jitter_ms),
+                    q.packets_lost
+                ),
+                None,
+            ));
+        }
+        if let Some(cam) = stats.camera {
+            let cam_label = if cam.outbound {
+                label("Camera (Outgoing)", "Fotocamera (in uscita)")
+            } else {
+                label("Camera (Received)", "Fotocamera (ricevuta)")
+            };
+            rows.push(row(
+                cam_label,
+                contract::format_resolution_fps_measured(cam.width, cam.height, cam.fps),
+                None,
+            ));
+        }
+        if let Some(share) = stats.screen_share {
+            let share_label = if share.outbound {
+                label("Screen Share (Outgoing)", "Condivisione (in uscita)")
+            } else {
+                label("Screen Share (Received)", "Condivisione (ricevuta)")
+            };
+            rows.push(row(
+                share_label,
+                contract::format_resolution_fps_measured(share.width, share.height, share.fps),
+                None,
+            ));
+        }
+
+        let no_telemetry = stats.time_in_channel_secs.is_none()
+            && stats.received_voice.is_none()
+            && stats.camera.is_none()
+            && stats.screen_share.is_none();
+
+        div()
+            .id(SharedString::from(format!(
+                "showcase-live-stats-{}",
+                data.user_id
+            )))
+            .p(px(12.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(sp.panel_border)
+            .bg(sp.panel_bg)
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(section_heading(
+                label("Live Statistics", "Statistiche live"),
+                sp.text_muted,
+            ))
+            .children(rows)
+            .when(no_telemetry, |d| {
+                d.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(sp.text_muted)
+                        .child(label(
+                            "No live telemetry available at this client.",
+                            "Nessuna telemetria live disponibile su questo client.",
+                        )),
+                )
+            })
+            .into_any_element()
     }
 
     fn showcase_activity_card(
@@ -2624,7 +2768,7 @@ mod tests {
         let fhd = compute_showcase_layout(1920., 1080.);
         assert!(fhd.two_column);
         assert_eq!(fhd.card_width, 960.);
-        assert_eq!(fhd.card_height, 540.);
+        assert_eq!(fhd.card_height, 580.);
         assert!(fhd.hero_width >= 330. && fhd.hero_width <= 380.);
     }
 

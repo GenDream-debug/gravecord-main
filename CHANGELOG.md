@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.9 - 2026-12-23
+
+### Highlights
+- **Direct stream watch flow**: clicking an unwatched share from the grid or participant profile now starts playback directly in stream focus (joining its guild/channel first when needed), preserves `eye-plus` / Shift-click multi-watch add without switching focus, keeps existing watches under the automatic 3rd-stream rule, avoids toggling off active shares, and adds recoverable failure Retry alongside Back to Grid / Close Stream.
+- **Stream focus cleanup**: removed the redundant bottom thumbnail strip and floating members toggle during screen-share focus only (reclaiming `68 px` of height while preserving camera-only focus, participant profile showcase, and legitimate companion cameras in outer viewport coordinates). Extended Escape handling to DM calls and popout windows.
+- **Call grid reflow**: introduced shared `CallGridInsets` and area-maximizing video grid placement (`best_video_grid`) so mixed-grid layout and rendering agree 1:1 (fixing the `59 px` strip under-reservation), kept mixed voice strips and overflowing grids scrollable, and added non-color-only speaking/soundboard/compact `LIVE` indicators.
+- **Participant profile live statistics**: added a compact localized **Live Statistics** section between Roles and Audio showing participant-scoped time in channel (gated by `DURATION_EXPERIMENT` and member `VoiceState.connected_at`), voice activity (keeping soundboard distinct from speech), received voice jitter/packet loss at this client, and camera/screen-share resolution & FPS (labeled Received vs Outgoing), refreshed at most once per second with immediate invalidation on selection/reconnect/leave/restart.
+
 ## 0.6.8 - 2026-12-21
 
 ### Highlights

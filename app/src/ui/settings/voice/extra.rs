@@ -131,7 +131,7 @@ pub(super) enum Dialog {
         guild: Id,
         channel: Id,
         name: String,
-        watch: Option<Id>,
+        watch: Option<(Id, bool)>,
     },
     /// `dU`: what the notice's close button asks.
     Silence {
@@ -862,6 +862,18 @@ impl Root {
         owner: Id,
         cx: &mut Context<Self>,
     ) {
+        self.request_watch_voice_with(guild, channel, owner, false, cx);
+    }
+
+    pub(in crate::ui) fn request_watch_voice_with(
+        &mut self,
+        guild: Id,
+        channel: Id,
+        owner: Id,
+        force_multiple: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.video.pending_join_watch = None;
         self.request_join_voice(guild, channel, cx);
         if let Some(Dialog::SwitchChannel {
             guild: target_guild,
@@ -871,13 +883,33 @@ impl Root {
         }) = &mut self.voice.extra.dialog
             && (*target_guild, *target_channel) == (guild, channel)
         {
-            *watch = Some(owner);
+            *watch = Some((owner, force_multiple));
+        } else if matches!(
+            self.voice_alert,
+            Some(
+                crate::ui::voice_alerts::VoiceAlert::JoinBlocked {
+                    guild: target_guild,
+                    channel: target_channel,
+                    ..
+                } | crate::ui::voice_alerts::VoiceAlert::StageBlocked {
+                    guild: target_guild,
+                    channel: target_channel,
+                    ..
+                }
+            ) if (target_guild, target_channel) == (guild, channel)
+        ) {
+            self.video.pending_join_watch = Some(crate::ui::voice_video::PendingWatch {
+                guild,
+                channel,
+                owner,
+                force_multiple,
+            });
         } else if self
             .call
             .as_ref()
             .is_some_and(|call| (call.guild, call.channel) == (guild, channel))
         {
-            self.watch_stream_of(owner, cx);
+            self.watch_stream_with(owner, force_multiple, cx);
         }
     }
 
@@ -1306,8 +1338,8 @@ impl Root {
                                 move |this, _, cx| {
                                     this.close_voice_dialog(cx);
                                     this.join_voice(guild, channel, cx);
-                                    if let Some(owner) = watch {
-                                        this.watch_stream_of(owner, cx);
+                                    if let Some((owner, force_multiple)) = watch {
+                                        this.watch_stream_with(owner, force_multiple, cx);
                                     }
                                 },
                             ),

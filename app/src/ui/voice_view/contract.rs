@@ -176,6 +176,52 @@ pub(super) struct CosmeticsSummary {
     pub(super) editable: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum VoiceActivityState {
+    Idle,
+    Speaking,
+    Soundboard,
+    SpeakingAndSoundboard,
+    Muted,
+    LocallyMuted,
+    Deafened,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct ReceivedVoiceQuality {
+    pub(super) jitter_ms: f32,
+    pub(super) packets_lost: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct MediaStreamStats {
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) fps: u32,
+    pub(super) outbound: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct ParticipantLiveStats {
+    pub(super) time_in_channel_secs: Option<u64>,
+    pub(super) voice_activity: VoiceActivityState,
+    pub(super) received_voice: Option<ReceivedVoiceQuality>,
+    pub(super) camera: Option<MediaStreamStats>,
+    pub(super) screen_share: Option<MediaStreamStats>,
+}
+
+impl Default for ParticipantLiveStats {
+    fn default() -> Self {
+        Self {
+            time_in_channel_secs: None,
+            voice_activity: VoiceActivityState::Idle,
+            received_voice: None,
+            camera: None,
+            screen_share: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct FocusedParticipantData {
     pub(super) user_id: Id,
@@ -198,6 +244,7 @@ pub(super) struct FocusedParticipantData {
     pub(super) activity: Option<ActivitySnapshot>,
     pub(super) stream: StreamSnapshot,
     pub(super) audio: AudioSnapshot,
+    pub(super) live_stats: ParticipantLiveStats,
     pub(super) cosmetics: CosmeticsSummary,
     pub(super) ambient: AmbientPalette,
 }
@@ -235,6 +282,58 @@ pub(super) fn format_elapsed(secs: u64) -> String {
     } else {
         format!("{minutes:02}:{seconds:02}")
     }
+}
+
+/// Derives the participant's voice activity state, keeping soundboard playback distinct from speech.
+pub(super) fn voice_activity_state(audio: &AudioSnapshot) -> VoiceActivityState {
+    match (audio.speaking, audio.playing_soundboard) {
+        (true, true) => VoiceActivityState::SpeakingAndSoundboard,
+        (true, false) => VoiceActivityState::Speaking,
+        (false, true) => VoiceActivityState::Soundboard,
+        (false, false) => {
+            if audio.deafened || audio.self_deaf {
+                VoiceActivityState::Deafened
+            } else if audio.local_mute {
+                VoiceActivityState::LocallyMuted
+            } else if audio.muted || audio.self_mute {
+                VoiceActivityState::Muted
+            } else {
+                VoiceActivityState::Idle
+            }
+        }
+    }
+}
+
+/// Computes elapsed time in channel from a member's own `VoiceState.connected_at` (Unix seconds).
+/// Rejects unset/zero or invalid future timestamps (> now + 5s) and preserves a measured `0`.
+pub(super) fn member_time_in_channel_secs(
+    connected_at_unix_secs: Option<u64>,
+    now_unix_secs: u64,
+    permitted: bool,
+) -> Option<u64> {
+    if !permitted {
+        return None;
+    }
+    let connected = connected_at_unix_secs?;
+    if connected == 0 || connected > now_unix_secs.saturating_add(5) {
+        return None;
+    }
+    Some(now_unix_secs.saturating_sub(connected))
+}
+
+/// Formats measured audio jitter in milliseconds, preserving `0.0 ms`.
+pub(super) fn format_jitter_ms(jitter_ms: f32) -> String {
+    let clamped = if jitter_ms.is_finite() && jitter_ms >= 0. {
+        jitter_ms
+    } else {
+        0.
+    };
+    format!("{clamped:.1} ms")
+}
+
+/// Formats measured video resolution and FPS, preserving a measured `0 fps`.
+pub(super) fn format_resolution_fps_measured(width: u32, height: u32, fps: u32) -> String {
+    format!("{width}×{height} · {fps} fps")
 }
 
 /// Formats an optional custom status emoji + text cleanly.
@@ -316,5 +415,79 @@ mod tests {
             Some("🎧")
         );
         assert_eq!(format_custom_status(Some(""), Some("   ")), None);
+    }
+
+    #[test]
+    fn live_stat_helpers_preserve_zeroes_and_separate_soundboard_from_speech() {
+        let base = AudioSnapshot {
+            is_me: false,
+            muted: false,
+            deafened: false,
+            self_mute: false,
+            self_deaf: false,
+            local_mute: false,
+            speaking: false,
+            playing_soundboard: false,
+            camera_on: false,
+            volume_factor: 1.0,
+            volume_max_percent: 200,
+            auto_level: false,
+            dsp_mode_label: None,
+            call_duration_secs: None,
+        };
+        assert_eq!(voice_activity_state(&base), VoiceActivityState::Idle);
+        assert_eq!(
+            voice_activity_state(&AudioSnapshot {
+                speaking: true,
+                ..base.clone()
+            }),
+            VoiceActivityState::Speaking
+        );
+        assert_eq!(
+            voice_activity_state(&AudioSnapshot {
+                playing_soundboard: true,
+                ..base.clone()
+            }),
+            VoiceActivityState::Soundboard
+        );
+        assert_eq!(
+            voice_activity_state(&AudioSnapshot {
+                speaking: true,
+                playing_soundboard: true,
+                ..base.clone()
+            }),
+            VoiceActivityState::SpeakingAndSoundboard
+        );
+        assert_eq!(
+            voice_activity_state(&AudioSnapshot {
+                local_mute: true,
+                ..base.clone()
+            }),
+            VoiceActivityState::LocallyMuted
+        );
+        assert_eq!(
+            voice_activity_state(&AudioSnapshot {
+                self_mute: true,
+                ..base.clone()
+            }),
+            VoiceActivityState::Muted
+        );
+        assert_eq!(
+            voice_activity_state(&AudioSnapshot {
+                self_deaf: true,
+                ..base
+            }),
+            VoiceActivityState::Deafened
+        );
+
+        assert_eq!(member_time_in_channel_secs(Some(1000), 1000, true), Some(0));
+        assert_eq!(member_time_in_channel_secs(Some(1000), 1065, true), Some(65));
+        assert_eq!(member_time_in_channel_secs(Some(1000), 1065, false), None);
+        assert_eq!(member_time_in_channel_secs(Some(0), 1065, true), None);
+        assert_eq!(member_time_in_channel_secs(Some(2000), 1065, true), None);
+        assert_eq!(format_jitter_ms(0.0), "0.0 ms");
+        assert_eq!(format_jitter_ms(4.25), "4.2 ms");
+        assert_eq!(format_jitter_ms(f32::NAN), "0.0 ms");
+        assert_eq!(format_resolution_fps_measured(1280, 720, 0), "1280×720 · 0 fps");
     }
 }

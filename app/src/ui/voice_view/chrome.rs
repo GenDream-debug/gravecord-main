@@ -599,6 +599,19 @@ impl Root {
             .hover(|d| d.bg(color("--interactive-background-hover")))
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
+                if kind == TileKind::Stream {
+                    let me = this.stores.current_user.as_ref().map(|u| u.id);
+                    if Some(user) != me && this.video_stream_of(user).is_none() {
+                        let (guild, channel) = this.vv.shown_call;
+                        this.watch_stream_joining_with(guild, channel, user, false, cx);
+                    } else {
+                        this.focus_stream_tile(user, cx);
+                    }
+                    if this.vv.switcher.chooser_open {
+                        this.vv.switcher.chooser_open = false;
+                    }
+                    return;
+                }
                 if this.vv.focus.tile == Some((user, kind)) {
                     this.back_to_grid(window, cx);
                 } else {

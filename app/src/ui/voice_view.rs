@@ -855,6 +855,50 @@ pub(super) fn grid_layout(count: usize, width: f32, height: f32) -> GridLayout {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct CallGridInsets {
+    pub top: f32,
+    pub bottom: f32,
+    pub side: f32,
+}
+
+impl CallGridInsets {
+    pub(super) const fn guild() -> Self {
+        Self {
+            top: 56.,
+            bottom: 74.,
+            side: 8.,
+        }
+    }
+
+    pub(super) fn for_call(guild_grid: bool, outside: bool, height: f32) -> Self {
+        if outside {
+            let pad = if height < 280. { 12. } else { 24. };
+            return Self {
+                top: pad,
+                bottom: pad,
+                side: 8.,
+            };
+        }
+        if guild_grid {
+            return Self::guild();
+        }
+        if height < 280. {
+            Self {
+                top: 44.,
+                bottom: 64.,
+                side: 8.,
+            }
+        } else {
+            Self {
+                top: 52.,
+                bottom: 74.,
+                side: 8.,
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct SplitCallGridLayout {
     pub live_grid: Option<GridLayout>,
     pub voice_grid: Option<GridLayout>,
@@ -865,59 +909,132 @@ pub(super) fn is_live_call_tile(person: &Participant) -> bool {
     matches!(person.tile.kind, TileKind::Stream) || video_tiles::shows_video(&person.tile)
 }
 
-fn compact_card_grid(count: usize, width: f32, height: f32, max_w: f32, min_w: f32) -> GridLayout {
-    let n = count.max(1) as f32;
-    let available_w = (width - 16.).max(1.);
-    let available_h = (height - GRID_PAD * 2.).max(96.);
-    let base = grid_layout(count.max(1), width, height);
+/// Chooses the column/row grid that maximizes visible video area while preserving aspect ratio
+/// and fitting inside `(avail_w, avail_h)`. Ties favor fewer empty cells.
+fn best_video_grid(
+    count: usize,
+    avail_w: f32,
+    avail_h: f32,
+    aspect: f32,
+    pad_top: f32,
+    pad_bottom: f32,
+) -> GridLayout {
+    let n = count.max(1);
+    let safe_w = avail_w.max(1.);
+    let safe_h = avail_h.max(1.);
+    let safe_aspect = if aspect.is_finite() && aspect > 0. {
+        aspect
+    } else {
+        ASPECT
+    };
+
+    let mut best = (1usize, n, 1f32, 1f32, 0f32, usize::MAX);
+    for cols in 1..=n {
+        let rows = n.div_ceil(cols);
+        let max_w = ((safe_w - TILE_GAP * cols.saturating_sub(1) as f32) / cols as f32)
+            .floor()
+            .max(1.);
+        let max_h = ((safe_h - TILE_GAP * rows.saturating_sub(1) as f32) / rows as f32)
+            .floor()
+            .max(1.);
+        let tile_w = max_w.min((max_h * safe_aspect).floor()).max(1.);
+        let tile_h = (tile_w / safe_aspect).floor().max(1.);
+        let area = tile_w * tile_h;
+        let waste = cols * rows - n;
+        if area > best.4 + 0.5 || ((area - best.4).abs() <= 0.5 && waste < best.5) {
+            best = (cols, rows, tile_w, tile_h, area, waste);
+        }
+    }
+    let (columns, rows, tile_width, tile_height, _, _) = best;
+    let total_h = rows as f32 * tile_height + rows.saturating_sub(1) as f32 * TILE_GAP;
+    let centre = ((safe_h - total_h).max(0.) * 0.5).floor();
+    GridLayout {
+        columns,
+        rows,
+        tile_width,
+        tile_height,
+        pad_top: pad_top + centre,
+        pad_bottom,
+    }
+}
+
+fn compact_card_grid_with_insets(
+    count: usize,
+    width: f32,
+    height: f32,
+    max_w: f32,
+    min_w: f32,
+    insets: CallGridInsets,
+) -> GridLayout {
+    let n = count.max(1);
+    let available_w = (width - insets.side * 2.).max(1.);
+    let available_h = (height - insets.top - insets.bottom).max(72.);
+    let base = best_video_grid(n, available_w, available_h, 1. / 0.64, insets.top, insets.bottom);
     let tile_w = base
         .tile_width
         .clamp(min_w, max_w)
         .min(available_w)
         .floor()
         .max(1.);
-    let tile_h = (tile_w * 0.64).clamp(118., 200.).round();
-    let columns = columns_for(tile_w, available_w).max(1.);
-    let rows = (n / columns).ceil();
-    let row_height = tile_h + TILE_GAP;
-    let centre = f32::max(0., available_h - row_height * rows) / 2.;
+    let tile_h = (tile_w * 0.64).clamp(112., 198.).round();
+    let columns = columns_for(tile_w, available_w).max(1.) as usize;
+    let rows = n.div_ceil(columns);
+    let total_h = rows as f32 * tile_h + rows.saturating_sub(1) as f32 * TILE_GAP;
+    let centre = ((available_h - total_h).max(0.) * 0.5).floor();
     GridLayout {
-        columns: columns as usize,
-        rows: rows as usize,
+        columns,
+        rows,
         tile_width: tile_w.round(),
         tile_height: tile_h,
-        pad_top: GRID_PAD + centre,
-        pad_bottom: (GRID_PAD + centre - TILE_GAP).max(0.),
+        pad_top: insets.top + centre,
+        pad_bottom: insets.bottom,
     }
 }
 
 /// Tiered layout giving active live streams / webcams dominant space and keeping non-live
-/// voice-only participants as compact profile cards (never giant 16:9 billboards).
-pub(super) fn split_call_grid_layout(
+/// voice-only participants as compact scrollable profile cards (never giant 16:9 billboards).
+/// Uses the exact same insets for layout calculation and rendering to avoid double-counting or overflow.
+pub(super) fn split_call_grid_layout_with_insets(
     live_count: usize,
     voice_count: usize,
     width: f32,
     height: f32,
+    insets: CallGridInsets,
 ) -> SplitCallGridLayout {
+    let avail_w = (width - insets.side * 2.).max(1.);
     if live_count > 0 && voice_count > 0 {
-        let voice_h = (height * 0.24).clamp(108., 128.).round();
-        let strip_h = voice_h + 24.;
-        let live_h = (height - strip_h).max(180.);
-        let live_grid = grid_layout(live_count, width, live_h);
-        let available_w = (width - 32.).max(140.);
-        let voice_w = ((available_w - TILE_GAP * (voice_count.saturating_sub(1) as f32))
+        let strip_border = 1.;
+        let strip_pad_top = 8.;
+        let strip_pad_bottom = insets.bottom;
+        let voice_h = if height < 360. {
+            (height * 0.22).clamp(72., 96.).round()
+        } else {
+            (height * 0.19).clamp(84., 112.).round()
+        };
+        let reserved_strip_h = strip_border + strip_pad_top + voice_h + strip_pad_bottom;
+        let live_container_h = (height - reserved_strip_h).max(120.);
+        let live_gap_bottom = 8.;
+        let avail_live_h = (live_container_h - insets.top - live_gap_bottom).max(64.);
+        let live_grid = best_video_grid(
+            live_count,
+            avail_w,
+            avail_live_h,
+            ASPECT,
+            insets.top,
+            live_gap_bottom,
+        );
+        let voice_w = ((avail_w - TILE_GAP * (voice_count.saturating_sub(1) as f32))
             / voice_count as f32)
-            .clamp(148., 216.)
+            .clamp(136., 208.)
             .round();
-        let columns = columns_for(voice_w, (width - 16.).max(voice_w)).max(1.) as usize;
-        let rows = voice_count.div_ceil(columns);
+        let columns = columns_for(voice_w, avail_w.max(voice_w)).max(1.) as usize;
         let voice_grid = GridLayout {
             columns,
-            rows,
+            rows: 1,
             tile_width: voice_w,
             tile_height: voice_h,
-            pad_top: 8.,
-            pad_bottom: 12.,
+            pad_top: strip_pad_top,
+            pad_bottom: strip_pad_bottom,
         };
         SplitCallGridLayout {
             live_grid: Some(live_grid),
@@ -925,24 +1042,48 @@ pub(super) fn split_call_grid_layout(
             mixed: true,
         }
     } else if live_count > 0 {
+        let avail_h = (height - insets.top - insets.bottom).max(64.);
         SplitCallGridLayout {
-            live_grid: Some(grid_layout(live_count, width, height)),
+            live_grid: Some(best_video_grid(
+                live_count,
+                avail_w,
+                avail_h,
+                ASPECT,
+                insets.top,
+                insets.bottom,
+            )),
             voice_grid: None,
             mixed: false,
         }
     } else {
         SplitCallGridLayout {
             live_grid: None,
-            voice_grid: Some(compact_card_grid(
+            voice_grid: Some(compact_card_grid_with_insets(
                 voice_count.max(1),
                 width,
                 height,
-                316.,
+                308.,
                 156.,
+                insets,
             )),
             mixed: false,
         }
     }
+}
+
+pub(super) fn split_call_grid_layout(
+    live_count: usize,
+    voice_count: usize,
+    width: f32,
+    height: f32,
+) -> SplitCallGridLayout {
+    split_call_grid_layout_with_insets(
+        live_count,
+        voice_count,
+        width,
+        height,
+        CallGridInsets::guild(),
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -2094,12 +2235,11 @@ impl Root {
             .filter(|(at, _)| *at != index)
             .map(|(_, person)| person)
             .collect();
-        // Module 699707. The strip shows while the members are open and the area is over 384px high (`Q`); with it
-        // the tile keeps 140px clear above and under it (72 + 68) and sits 60px up, without it the tile takes the
-        // whole area, as large as its 16:9 fits.
-        // `showParticipants: participantsOpen && (!j || N)` of module 540462, `j` being the layouts that share the
-        // column with the chat (`MINIMUM`, `NORMAL`): there the focused tile has the whole area to itself.
-        let strip_shown = !self.vv.members_hidden
+        // Module 699707. For camera-only focus the strip shows while members are open and the area is over 384px high;
+        // during screen-share focus we never show the redundant thumbnail strip so the full frame uses the call surface.
+        let is_stream_focus = people[index].tile.kind == TileKind::Stream;
+        let strip_shown = !is_stream_focus
+            && !self.vv.members_hidden
             && !(self.vv.fullscreen && self.vv.shown_call.0 != 0)
             && height > 384.
             && width >= 140.
@@ -2232,6 +2372,10 @@ impl Root {
         shown: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        // Never show the floating members/strip toggle during screen-share focus.
+        if people[index].tile.kind == TileKind::Stream {
+            return None;
+        }
         let has_others = people.iter().enumerate().any(|(at, _)| at != index);
         // The toggle exists outside the layouts that share the column with a chat (`et`).
         if height <= 384. || width < 140. || !has_others || !self.call_layout_is_full() {
@@ -2651,7 +2795,8 @@ impl Root {
             guild != 0 && !self.vv.popout_render && focused.is_some() && !activity_stage;
         let windowed = guild_focus && !self.vv.fullscreen;
         let compact = windowed && focused::compact_chooser(width, height);
-        if !compact && !outside && !self.vv.popout_render {
+        let stream_focused = focused.is_some_and(|i| people[i].tile.kind == TileKind::Stream);
+        if (!compact || stream_focused) && !outside && !self.vv.popout_render {
             self.vv.switcher.chooser_open = false;
         }
         let members_toggle = (!activity_stage && !guild_focus)
@@ -2709,11 +2854,13 @@ impl Root {
                 }
             }
             let voice_extras = channel_activities.len() + usize::from(card);
-            let split = split_call_grid_layout(
+            let insets = CallGridInsets::for_call(guild_grid, outside, height);
+            let split = split_call_grid_layout_with_insets(
                 live_people.len(),
                 voice_people.len() + voice_extras,
                 width,
                 height,
+                insets,
             );
             if card {
                 self.request_image(ART_URL.to_owned(), ART_URL.to_owned());
@@ -2762,23 +2909,20 @@ impl Root {
                     voice_tiles.push(self.render_compact_invite_strip_tile(voice_layout, cx));
                 }
                 let live_rows = pack_rows(live_tiles, live_layout);
-                let voice_rows = if guild_grid {
-                    vec![
-                        div()
-                            .id("voice-grid-strip")
-                            .w_full()
-                            .flex()
-                            .gap(px(TILE_GAP))
-                            .when(voice_tiles.len() <= voice_layout.columns, |d| {
-                                d.justify_center()
-                            })
-                            .overflow_x_scroll()
-                            .children(voice_tiles)
-                            .into_any_element(),
-                    ]
-                } else {
-                    pack_rows(voice_tiles, voice_layout)
-                };
+                let total_voice_w = voice_tiles.len() as f32 * voice_layout.tile_width
+                    + voice_tiles.len().saturating_sub(1) as f32 * TILE_GAP;
+                let voice_fits = total_voice_w <= (width - insets.side * 2.);
+                let voice_rows = vec![
+                    div()
+                        .id("voice-grid-strip")
+                        .w_full()
+                        .flex()
+                        .gap(px(TILE_GAP))
+                        .when(voice_fits, |d| d.justify_center())
+                        .overflow_x_scroll()
+                        .children(voice_tiles)
+                        .into_any_element(),
+                ];
                 div()
                     .absolute()
                     .inset_0()
@@ -2788,31 +2932,24 @@ impl Root {
                     .overflow_hidden()
                     .child(
                         div()
+                            .id("call-live-rows")
                             .flex_1()
                             .min_h(px(0.))
-                            .px(px(8.))
-                            .pt(px(if guild_grid {
-                                (live_layout.pad_top - 6.).max(50.)
-                            } else {
-                                live_layout.pad_top
-                            }))
-                            .pb(px(8.))
+                            .px(px(insets.side))
+                            .pt(px(live_layout.pad_top))
+                            .pb(px(live_layout.pad_bottom))
                             .flex()
                             .flex_col()
                             .gap(px(TILE_GAP))
-                            .overflow_hidden()
+                            .overflow_y_scroll()
                             .children(live_rows),
                     )
                     .child(
                         div()
                             .flex_none()
-                            .px(px(8.))
+                            .px(px(insets.side))
                             .pt(px(voice_layout.pad_top))
-                            .pb(px(if guild_grid {
-                                74.
-                            } else {
-                                voice_layout.pad_bottom
-                            }))
+                            .pb(px(voice_layout.pad_bottom))
                             .border_t_1()
                             .border_color(gpui::rgba(0xffffff14))
                             .bg(gpui::rgba(0x00000028))
@@ -2842,15 +2979,14 @@ impl Root {
                 div()
                     .absolute()
                     .inset_0()
-                    .px(px(8.))
+                    .px(px(insets.side))
                     .pt(px(layout.pad_top))
                     .pb(px(layout.pad_bottom.max(0.)))
                     .flex()
                     .flex_col()
                     .gap(px(TILE_GAP))
                     .id("call-grid-rows")
-                    .when(guild_grid, |d| d.overflow_y_scroll())
-                    .when(!guild_grid, |d| d.overflow_hidden())
+                    .overflow_y_scroll()
                     .children(rows)
                     .into_any_element()
             }
@@ -3636,16 +3772,24 @@ impl Root {
                     .inset_0(),
                 )
             })
-            .when(waiting && !outside && !guild_tile, |this| {
-                // `handleSelectParticipant` on a stream nobody here watches: watch it, beside the others when
-                // shift is held (`forceMultiple: t.shiftKey`).
+            .when(waiting && !outside, |this| {
+                // Direct watch flow: clicking an unwatched stream tile watches it immediately and opens
+                // stream focus (joining its guild/channel first if needed). Shift-click adds beside existing
+                // watches without switching focus.
+                let (guild, channel) = self.vv.shown_call;
                 this.cursor_pointer().on_click(cx.listener(
                     move |this, event: &gpui::ClickEvent, _, cx| {
-                        this.watch_stream_with(user_id, event.modifiers().shift, cx);
+                        this.watch_stream_joining_with(
+                            guild,
+                            channel,
+                            user_id,
+                            event.modifiers().shift,
+                            cx,
+                        );
                     },
                 ))
             })
-            .when((!waiting || guild_tile) && !outside, |this| {
+            .when(!waiting && !outside, |this| {
                 this.cursor_pointer().on_click(cx.listener(
                     move |this, event: &gpui::ClickEvent, window, cx| {
                         if this.stream_zoom.take_moved() {
@@ -3653,22 +3797,26 @@ impl Root {
                             return;
                         }
                         if event.click_count() >= 2 {
-                            // `handleFullscreenParticipant` (module 540462): the tile is the selected one in Full
-                            // Screen, and the same tile again leaves both. The first press of the pair has already
-                            // run `handleSelectParticipant`, as a browser sends click before dblclick.
-                            let selected = this.vv.focus.tile == Some((user_id, kind));
-                            if double_click_toggles_selection(this.vv.fullscreen, selected) {
-                                this.vv.focus.click(user_id, kind);
-                            }
-                            this.toggle_call_fullscreen(window, cx);
-                        } else {
-                            if guild_tile && is_focus && !this.vv.fullscreen {
-                                this.back_to_grid(window, cx);
+                            // `handleFullscreenParticipant` (module 540462): keep active share focused when
+                            // toggling fullscreen from its own tile.
+                            if stream_tile && is_focus {
+                                this.toggle_call_fullscreen(window, cx);
                             } else {
-                                this.vv.focus.click(user_id, kind);
-                                if guild_tile && !this.vv.fullscreen {
-                                    window.focus(&this.stop("tool-focus-back", cx), cx);
+                                let selected = this.vv.focus.tile == Some((user_id, kind));
+                                if double_click_toggles_selection(this.vv.fullscreen, selected) {
+                                    this.vv.focus.click(user_id, kind);
                                 }
+                                this.toggle_call_fullscreen(window, cx);
+                            }
+                        } else if stream_tile {
+                            // Viewing an active share selects/retains focus without toggling back to the grid.
+                            this.focus_stream_tile(user_id, cx);
+                        } else if guild_tile && is_focus && !this.vv.fullscreen {
+                            this.back_to_grid(window, cx);
+                        } else {
+                            this.vv.focus.click(user_id, kind);
+                            if guild_tile && !this.vv.fullscreen {
+                                window.focus(&this.stop("tool-focus-back", cx), cx);
                             }
                         }
                         cx.notify();
@@ -3685,7 +3833,8 @@ impl Root {
             })
             .when(person.ended, |this| {
                 this.child(if phase == StreamTilePhase::Failed {
-                    self.stream_failed_content(layout.tile_width, cx)
+                    let can_retry = self.video.ended_retryable && self.streams_in_call(user_id);
+                    self.stream_failed_content(user_id, layout.tile_width, can_retry, cx)
                 } else {
                     self.ended_stream_content(layout.tile_width, cx)
                 })
@@ -3847,6 +3996,13 @@ impl Root {
                             .children(
                                 mark.map(|glyph| icon(glyph, 16., "--interactive-icon-default")),
                             )
+                            .when(
+                                person.speaking && !person.marks.mute && !person.marks.local_mute,
+                                |d| d.child(icon("voice_view_channel", 14., "--status-speaking")),
+                            )
+                            .when(person.playing_soundboard, |d| {
+                                d.child(icon("activity_music", 14., "--brand-500"))
+                            })
                             .child(
                                 div()
                                     .min_w(px(0.))
@@ -3855,7 +4011,28 @@ impl Root {
                             )
                             .when(person.tile.going_live && layout.tile_width > 200., |d| {
                                 d.child(live_indicator(None))
-                            }),
+                            })
+                            .when(
+                                person.tile.going_live
+                                    && layout.tile_width >= 136.
+                                    && layout.tile_width <= 200.,
+                                |d| {
+                                    d.child(
+                                        div()
+                                            .flex_none()
+                                            .px(px(5.))
+                                            .h(px(16.))
+                                            .rounded(px(4.))
+                                            .bg(gpui::rgb(0xF23F42))
+                                            .flex()
+                                            .items_center()
+                                            .text_size(px(9.5))
+                                            .font_weight(FontWeight(700.))
+                                            .text_color(rgba(0xffffffff))
+                                            .child(dc_intl::t("dI3q4h").to_uppercase()),
+                                    )
+                                },
+                            ),
                     )
                 })
                 .child(
@@ -4450,9 +4627,12 @@ impl Root {
                     .line_height(px(if small { 18. } else { 20. }))
                     .font_weight(FontWeight(500.))
                     .text_color(mid("--control-secondary-text-default"))
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.watch_stream_joining(guild, channel, owner, cx);
+                        this.watch_stream_joining_with(guild, channel, owner, false, cx);
                     }))
                     .child(dc_intl::tr(if width < 175. {
                         "Watch"
@@ -4461,7 +4641,7 @@ impl Root {
                     })),
             )
             // While another stream is watched: the eye that adds this one beside it (`forceMultiple`).
-            .when(self.in_a_stream(), |this| {
+            .when(!self.vv.outside && self.in_a_stream(), |this| {
                 this.gap(px(8.)).child(
                     self.with_tip(
                         format!("vstream-watch-multiple-tip-{owner}"),
@@ -4480,9 +4660,12 @@ impl Root {
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.watch_stream_with(owner, true, cx);
+                                this.watch_stream_joining_with(guild, channel, owner, true, cx);
                             }))
                             .child(icon(
                                 "voice_view_eye_plus",
@@ -4614,6 +4797,7 @@ impl Root {
                     width,
                     count,
                     compact,
+                    !crumb.stream,
                     name,
                     crumb.title.clone(),
                     cx,
@@ -4686,6 +4870,37 @@ impl Root {
                     .line_height(px(20.))
                     .font_weight(FontWeight(500.))
                     .text_color(mid("--text-strong"))
+                    .when(focus.is_some(), |row| {
+                        row.child(
+                            div()
+                                .id("call-back")
+                                .aria_label(dc_intl::tr("Grid View"))
+                                .flex_none()
+                                .h(px(28.))
+                                .px(px(8.))
+                                .rounded(px(6.))
+                                .border_1()
+                                .border_color(rgba(0xffffff24))
+                                .bg(rgba(0xffffff14))
+                                .hover(|s| s.bg(rgba(0xffffff22)))
+                                .flex()
+                                .items_center()
+                                .gap(px(5.))
+                                .cursor_pointer()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight(500.))
+                                .text_color(mid("--white"))
+                                .child(mid_icon("arrow_large_left", 14., "--white"))
+                                .child(dc_intl::tr("Grid View"))
+                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.back_to_grid(window, cx);
+                                })),
+                        )
+                    })
                     .child(match label {
                         Some(label) => div()
                             .id("call-header-channel-icon")
@@ -7735,5 +7950,65 @@ mod tests {
         assert!(super::stream_badge_visible(true, false));
         assert!(!super::stream_badge_visible(true, true));
         assert!(!super::stream_badge_visible(false, false));
+    }
+
+    #[test]
+    fn mixed_and_voice_grids_match_insets_and_maximize_video_across_viewports() {
+        let insets = super::CallGridInsets::guild();
+        for (w, h) in [(900., 600.), (1280., 885.), (1920., 1080.)] {
+            for chat in [false, true] {
+                let (chat_room, _) = super::voice_chat_layout(w, chat);
+                let cw = (w - chat_room).max(320.);
+                for live_count in [1usize, 2, 3, 4] {
+                    let mixed =
+                        super::split_call_grid_layout_with_insets(live_count, 5, cw, h, insets);
+                    assert!(mixed.mixed);
+                    let live = mixed.live_grid.expect("live grid");
+                    let voice = mixed.voice_grid.expect("voice grid");
+                    assert_eq!(voice.pad_bottom, insets.bottom);
+                    assert!(live.columns * live.rows >= live_count);
+                    let used_w = live.columns as f32 * live.tile_width
+                        + live.columns.saturating_sub(1) as f32 * super::TILE_GAP;
+                    assert!(used_w <= cw - insets.side * 2. + 0.01);
+                    let strip_total = 1. + voice.pad_top + voice.tile_height + voice.pad_bottom;
+                    let used_h = live.pad_top
+                        + live.rows as f32 * live.tile_height
+                        + live.rows.saturating_sub(1) as f32 * super::TILE_GAP
+                        + live.pad_bottom;
+                    assert!(
+                        used_h + strip_total <= h + 0.5,
+                        "overflow at {cw}x{h} live={live_count}: {used_h} + {strip_total} > {h}"
+                    );
+                    assert!((live.tile_width / live.tile_height - super::ASPECT).abs() < 0.02);
+                }
+                let voice_only = super::split_call_grid_layout_with_insets(0, 6, cw, h, insets);
+                assert!(!voice_only.mixed);
+                let vg = voice_only.voice_grid.expect("voice only grid");
+                assert!(vg.columns * vg.rows >= 6);
+                assert_eq!(vg.pad_bottom, insets.bottom);
+            }
+        }
+        // Position stability: Candidate sort_key depends only on kind/video/going_live/name/id.
+        let mut a = super::Candidate {
+            user: 10,
+            kind: super::TileKind::User,
+            name: "Alice".into(),
+            video: false,
+            going_live: false,
+            local_video_disabled: false,
+            connected: false,
+        };
+        let b = super::Candidate {
+            user: 20,
+            name: "Bob".into(),
+            ..a.clone()
+        };
+        let order_before = super::video_tiles::select(vec![b.clone(), a.clone()], true);
+        a.name = "Alice".into();
+        let order_after = super::video_tiles::select(vec![b, a], true);
+        assert_eq!(
+            order_before.iter().map(|c| c.user).collect::<Vec<_>>(),
+            order_after.iter().map(|c| c.user).collect::<Vec<_>>()
+        );
     }
 }

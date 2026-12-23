@@ -22,10 +22,21 @@ fn mid(name: &str) -> Rgba {
 }
 
 impl Root {
-    /// Module 768088 for a tile `width` wide.
-    pub(super) fn stream_failed_content(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
+    /// Module 768088 for a tile `width` wide, with optional Retry for recoverable failures and a clear Close action.
+    pub(super) fn stream_failed_content(
+        &self,
+        owner: u64,
+        width: f32,
+        can_retry: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         // `J` of module 200749.
         let small = width < 400.;
+        let retry_label = if dc_intl::locale().starts_with("it") {
+            "Riprova"
+        } else {
+            dc_intl::tr("Retry")
+        };
         let lead = dc_intl::format_runs("sXsgsP", &[("helpUrl", HELP_ARTICLE.to_owned().into())]);
         let mut text = String::new();
         let mut link = 0..0;
@@ -96,30 +107,67 @@ impl Root {
                 )
             })
             .child(
-                div().mt(px(16.)).child(
-                    div()
-                        .id("stream-failed-close")
-                        .h(px(if small { 32. } else { 40. }))
-                        .px(px(if small { 12. } else { 16. }))
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(mid("--control-secondary-border-default"))
-                        .bg(mid("--control-secondary-background-default"))
-                        .hover(|style| style.bg(mid("--control-secondary-background-hover")))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .text_size(px(if small { 14. } else { 16. }))
-                        .line_height(px(if small { 18. } else { 20. }))
-                        .font_weight(FontWeight(500.))
-                        .text_color(mid("--control-secondary-text-default"))
-                        .child(dc_intl::t("4EGMWL"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.close_ended_stream(cx);
-                        })),
-                ),
+                div()
+                    .mt(px(16.))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(8.))
+                    .when(can_retry, |row| {
+                        row.child(
+                            div()
+                                .id("stream-failed-retry")
+                                .h(px(if small { 32. } else { 40. }))
+                                .px(px(if small { 12. } else { 16. }))
+                                .rounded(px(8.))
+                                .bg(mid("--control-primary-background-default"))
+                                .hover(|style| style.bg(mid("--control-primary-background-hover")))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .text_size(px(if small { 14. } else { 16. }))
+                                .line_height(px(if small { 18. } else { 20. }))
+                                .font_weight(FontWeight(500.))
+                                .text_color(mid("--control-primary-text-default"))
+                                .child(retry_label)
+                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.watch_stream_of(owner, cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("stream-failed-close")
+                            .h(px(if small { 32. } else { 40. }))
+                            .px(px(if small { 12. } else { 16. }))
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(mid("--control-secondary-border-default"))
+                            .bg(mid("--control-secondary-background-default"))
+                            .hover(|style| style.bg(mid("--control-secondary-background-hover")))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .text_size(px(if small { 14. } else { 16. }))
+                            .line_height(px(if small { 18. } else { 20. }))
+                            .font_weight(FontWeight(500.))
+                            .text_color(mid("--control-secondary-text-default"))
+                            .child(dc_intl::t("4EGMWL"))
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.close_ended_stream(cx);
+                            })),
+                    ),
             )
             .into_any_element()
     }

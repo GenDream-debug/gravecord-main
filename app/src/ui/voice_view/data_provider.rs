@@ -9,15 +9,21 @@ use super::Participant;
 use super::Root;
 use super::contract::{
     ActivityKind, ActivitySnapshot, AmbientPalette, AudioSnapshot, BadgeChip, CosmeticsSummary,
-    FocusedParticipantData, RoleChip, StreamSnapshot, derive_ambient_palette,
+    FocusedParticipantData, MediaStreamStats, ParticipantLiveStats, ReceivedVoiceQuality, RoleChip,
+    StreamSnapshot, derive_ambient_palette, member_time_in_channel_secs, voice_activity_state,
 };
 use crate::plugins::local_cosmetics::UserCosmetics;
 use dc_state::{Id, presence::Presence};
-use dc_voice::{NoiseSuppressionMode, streams::Role};
+use dc_voice::{
+    NoiseSuppressionMode,
+    rtc_stats::RtcStatsSnapshot,
+    streams::{Role, StreamKey},
+};
 use gpui::SharedString;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use super::super::live_activity::asset_url;
 use super::super::local_cosmetics::MediaHydration;
@@ -128,10 +134,75 @@ impl FocusedProfileFetcher {
 
 type AmbientCacheKey = (Id, Option<[u32; 2]>, Option<u32>, Option<u32>);
 
-/// Memoized cache for derived `AmbientPalette` values so focused renders never recompute per frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct LiveStatsCacheKey {
+    pub(super) call_generation: u64,
+    pub(super) call_connected: bool,
+    pub(super) guild_id: Option<Id>,
+    pub(super) channel_id: Id,
+    pub(super) user_id: Id,
+    pub(super) stream_watching: bool,
+    pub(super) stream_active: bool,
+    pub(super) camera_on: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct LiveStatsCache {
+    key: Option<LiveStatsCacheKey>,
+    sampled_at: Option<Instant>,
+    stats: ParticipantLiveStats,
+}
+
+impl Default for LiveStatsCache {
+    fn default() -> Self {
+        Self {
+            key: None,
+            sampled_at: None,
+            stats: ParticipantLiveStats::default(),
+        }
+    }
+}
+
+impl LiveStatsCache {
+    /// Returns cached live statistics while refreshing numeric/elapsed metrics at most once per second.
+    /// Voice activity updates immediately on every call, and any change in key (selection, reconnect,
+    /// leave, stream restart, camera toggle) clears stale values immediately.
+    pub(super) fn get_or_refresh(
+        &mut self,
+        key: LiveStatsCacheKey,
+        now: Instant,
+        current_voice_activity: super::contract::VoiceActivityState,
+        sample: impl FnOnce() -> ParticipantLiveStats,
+    ) -> ParticipantLiveStats {
+        let same_key = self.key == Some(key);
+        let fresh = same_key
+            && self
+                .sampled_at
+                .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(1));
+        if fresh {
+            self.stats.voice_activity = current_voice_activity;
+            return self.stats;
+        }
+        let mut next = sample();
+        next.voice_activity = current_voice_activity;
+        self.key = Some(key);
+        self.sampled_at = Some(now);
+        self.stats = next;
+        next
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.key = None;
+        self.sampled_at = None;
+        self.stats = ParticipantLiveStats::default();
+    }
+}
+
+/// Memoized cache for derived `AmbientPalette` and 1 Hz throttled `ParticipantLiveStats`.
 #[derive(Debug, Default)]
 pub(super) struct FocusedDataCache {
     ambient: HashMap<AmbientCacheKey, AmbientPalette>,
+    pub(super) live_stats: LiveStatsCache,
     pub(super) cache_hits: u64,
     pub(super) cache_misses: u64,
 }
@@ -554,6 +625,132 @@ pub(super) fn build_cosmetics_summary(
     }
 }
 
+/// Extracts strictly participant-scoped live statistics from existing voice state and RTC snapshots.
+/// Never attributes the local call clock to another user, never exposes network identifiers or local
+/// transport ping as another user's latency, and preserves measured zeroes.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn extract_participant_live_stats(
+    user_id: Id,
+    is_me: bool,
+    guild: Option<Id>,
+    channel_id: Id,
+    audio: &AudioSnapshot,
+    member_connected_at_unix_secs: Option<u64>,
+    duration_permitted: bool,
+    self_call_duration_secs: Option<u64>,
+    now_unix_secs: u64,
+    stats: Option<&RtcStatsSnapshot>,
+) -> ParticipantLiveStats {
+    let time_in_channel_secs =
+        member_time_in_channel_secs(member_connected_at_unix_secs, now_unix_secs, duration_permitted)
+            .or_else(|| is_me.then_some(self_call_duration_secs).flatten());
+
+    let connected_stats = stats.filter(|s| s.connected);
+
+    let received_voice = if is_me {
+        None
+    } else {
+        connected_stats
+            .and_then(|s| s.inbound.get(&user_id))
+            .and_then(|u| u.audio.as_ref())
+            .filter(|a| a.jitter_ms.is_finite() && a.jitter_ms >= 0.)
+            .map(|a| ReceivedVoiceQuality {
+                jitter_ms: a.jitter_ms,
+                packets_lost: a.packets_lost,
+            })
+    };
+
+    let camera = if is_me {
+        if audio.camera_on {
+            connected_stats.and_then(|s| {
+                if let Some(v) = s.outbound.video.as_ref().filter(|v| v.width > 0 && v.height > 0) {
+                    Some(MediaStreamStats {
+                        width: v.width,
+                        height: v.height,
+                        fps: v.fps_encoded,
+                        outbound: true,
+                    })
+                } else {
+                    s.camera
+                        .as_ref()
+                        .filter(|c| c.captured && c.width > 0 && c.height > 0)
+                        .map(|c| MediaStreamStats {
+                            width: c.width,
+                            height: c.height,
+                            fps: c.fps,
+                            outbound: true,
+                        })
+                }
+            })
+        } else {
+            None
+        }
+    } else {
+        connected_stats
+            .and_then(|s| s.inbound.get(&user_id))
+            .and_then(|u| u.video.as_ref())
+            .filter(|v| v.width > 0 && v.height > 0)
+            .map(|v| MediaStreamStats {
+                width: v.width,
+                height: v.height,
+                fps: v.fps_decoded,
+                outbound: false,
+            })
+    };
+
+    let expected_key = match guild {
+        Some(gid) if gid != 0 => StreamKey::Guild {
+            guild: gid,
+            channel: channel_id,
+            owner: user_id,
+        }
+        .to_string(),
+        _ => StreamKey::Call {
+            channel: channel_id,
+            owner: user_id,
+        }
+        .to_string(),
+    };
+    let screen_share = connected_stats.and_then(|s| {
+        let stream = s.streams.iter().find(|st| {
+            st.stream_key == expected_key && st.owner_id == user_id && st.sending == is_me
+        })?;
+        if is_me {
+            stream
+                .outbound
+                .video
+                .as_ref()
+                .filter(|v| v.width > 0 && v.height > 0)
+                .map(|v| MediaStreamStats {
+                    width: v.width,
+                    height: v.height,
+                    fps: v.fps_encoded,
+                    outbound: true,
+                })
+        } else {
+            stream
+                .inbound
+                .get(&user_id)
+                .and_then(|u| u.video.as_ref())
+                .filter(|v| v.width > 0 && v.height > 0)
+                .map(|v| MediaStreamStats {
+                    width: v.width,
+                    height: v.height,
+                    fps: v.fps_decoded,
+                    outbound: false,
+                })
+        }
+    });
+
+    ParticipantLiveStats {
+        time_in_channel_secs,
+        voice_activity: voice_activity_state(audio),
+        received_voice,
+        camera,
+        screen_share,
+    }
+}
+
 impl Root {
     /// Lazily triggers a deduplicated, 5-minute TTL profile fetch for `(user, guild)`
     /// by reusing ONLY `Root::fetch_user_profile` + `profile_fetch::call_banner_route`.
@@ -671,7 +868,10 @@ impl Root {
             .stores
             .voice_states
             .get(&guild.unwrap_or(0))
-            .and_then(|list| list.iter().find(|s| s.user_id == user_id));
+            .and_then(|list| {
+                list.iter()
+                    .find(|s| s.user_id == user_id && s.channel_id == channel)
+            });
         let stream_info = self.video_stream_of(user_id);
         let stream = StreamSnapshot {
             active: person.tile.going_live || stream_info.is_some(),
@@ -697,12 +897,17 @@ impl Root {
             .get(&user_id)
             .copied()
             .unwrap_or((1.0, false));
-        let call_duration_secs = self
+        let matching_call = self
             .call
             .as_ref()
-            .filter(|call| call.channel == channel)
-            .and_then(|call| call.connected_at)
-            .map(|since| since.elapsed().as_secs());
+            .filter(|call| call.guild == guild.unwrap_or(0) && call.channel == channel);
+        let self_call_duration_secs = is_me
+            .then(|| {
+                matching_call
+                    .and_then(|call| call.connected_at)
+                    .map(|since| since.elapsed().as_secs())
+            })
+            .flatten();
         let audio = AudioSnapshot {
             is_me,
             muted: person.marks.mute,
@@ -729,7 +934,54 @@ impl Root {
             } else {
                 None
             },
-            call_duration_secs,
+            call_duration_secs: self_call_duration_secs,
+        };
+        let duration_permitted = guild.is_some_and(|gid| {
+            self.guild_experiment_on(super::super::voice_user_popout::DURATION_EXPERIMENT, gid)
+        });
+        let member_connected_at = voice_state.and_then(|s| s.connected_at);
+        let current_activity = voice_activity_state(&audio);
+        let live_stats = match matching_call {
+            Some(call) => {
+                let stats_key = LiveStatsCacheKey {
+                    call_generation: call.generation,
+                    call_connected: call.connected,
+                    guild_id: guild,
+                    channel_id: channel,
+                    user_id,
+                    stream_watching: stream.watching,
+                    stream_active: stream.active && !stream.ended,
+                    camera_on: audio.camera_on,
+                };
+                let now_unix = now_ms() / 1000;
+                self.vv.focused_cache.live_stats.get_or_refresh(
+                    stats_key,
+                    Instant::now(),
+                    current_activity,
+                    || {
+                        let snap = call.connected.then(|| call.controls.rtc_stats());
+                        extract_participant_live_stats(
+                            user_id,
+                            is_me,
+                            guild,
+                            channel,
+                            &audio,
+                            member_connected_at,
+                            duration_permitted,
+                            self_call_duration_secs,
+                            now_unix,
+                            snap.as_ref(),
+                        )
+                    },
+                )
+            }
+            None => {
+                self.vv.focused_cache.live_stats.clear();
+                ParticipantLiveStats {
+                    voice_activity: current_activity,
+                    ..ParticipantLiveStats::default()
+                }
+            }
         };
 
         let local_cosmetics = self.local_cosmetics_for(user_id);
@@ -779,6 +1031,7 @@ impl Root {
             activity,
             stream,
             audio,
+            live_stats,
             cosmetics,
             ambient,
         }
@@ -1077,5 +1330,270 @@ mod tests {
             true,
         );
         assert_eq!(muted.synced_status.as_deref(), Some("Hidden"));
+    }
+
+    #[test]
+    fn live_stats_ownership_clears_stale_values_and_separates_camera_from_share() {
+        use dc_voice::rtc_stats::{
+            InboundAudioStats, InboundUserStats, InboundVideoStats, OutboundStats,
+            OutboundVideoStats, StreamStats, TransportStats,
+        };
+
+        let remote_audio = AudioSnapshot {
+            is_me: false,
+            muted: false,
+            deafened: false,
+            self_mute: false,
+            self_deaf: false,
+            local_mute: false,
+            speaking: false,
+            playing_soundboard: false,
+            camera_on: true,
+            volume_factor: 1.0,
+            volume_max_percent: 200,
+            auto_level: false,
+            dsp_mode_label: None,
+            call_duration_secs: None,
+        };
+        let self_audio = AudioSnapshot {
+            is_me: true,
+            call_duration_secs: Some(999),
+            ..remote_audio.clone()
+        };
+
+        let mut inbound = HashMap::new();
+        // Participant 10 has zero jitter & zero loss (measured zeroes must be preserved) + camera.
+        inbound.insert(
+            10,
+            InboundUserStats {
+                audio: Some(InboundAudioStats {
+                    jitter_ms: 0.0,
+                    packets_lost: 0,
+                    ..Default::default()
+                }),
+                video: Some(InboundVideoStats {
+                    width: 640,
+                    height: 360,
+                    fps_decoded: 24,
+                    ..Default::default()
+                }),
+            },
+        );
+        // Participant 20 has non-zero jitter/loss and no camera.
+        inbound.insert(
+            20,
+            InboundUserStats {
+                audio: Some(InboundAudioStats {
+                    jitter_ms: 12.5,
+                    packets_lost: 7,
+                    ..Default::default()
+                }),
+                video: None,
+            },
+        );
+        let mut share_inbound = HashMap::new();
+        share_inbound.insert(
+            10,
+            InboundUserStats {
+                audio: None,
+                video: Some(InboundVideoStats {
+                    width: 1920,
+                    height: 1080,
+                    fps_decoded: 60,
+                    ..Default::default()
+                }),
+            },
+        );
+        let snap = RtcStatsSnapshot {
+            connected: true,
+            transport: TransportStats {
+                ping_ms: Some(42),
+                hostname: Some("secret.discord.media".into()),
+                local_address: Some("10.0.0.2:12345".into()),
+                ..Default::default()
+            },
+            outbound: OutboundStats {
+                audio: None,
+                video: Some(OutboundVideoStats {
+                    width: 1280,
+                    height: 720,
+                    fps_encoded: 30,
+                    ..Default::default()
+                }),
+            },
+            inbound,
+            streams: vec![StreamStats {
+                stream_key: "guild:5:7:10".into(),
+                owner_id: 10,
+                sending: false,
+                connected: true,
+                inbound: share_inbound,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        // Participant 10: own connected_at, zero jitter/loss preserved, camera != share.
+        let s10 = extract_participant_live_stats(
+            10,
+            false,
+            Some(5),
+            7,
+            &remote_audio,
+            Some(1000),
+            true,
+            Some(999),
+            1125,
+            Some(&snap),
+        );
+        assert_eq!(s10.time_in_channel_secs, Some(125));
+        assert_eq!(
+            s10.received_voice,
+            Some(ReceivedVoiceQuality {
+                jitter_ms: 0.0,
+                packets_lost: 0,
+            })
+        );
+        assert_eq!(
+            s10.camera,
+            Some(MediaStreamStats {
+                width: 640,
+                height: 360,
+                fps: 24,
+                outbound: false,
+            })
+        );
+        assert_eq!(
+            s10.screen_share,
+            Some(MediaStreamStats {
+                width: 1920,
+                height: 1080,
+                fps: 60,
+                outbound: false,
+            })
+        );
+
+        // Participant 20: distinct join time and quality, no camera/share, never uses local clock 999.
+        let s20 = extract_participant_live_stats(
+            20,
+            false,
+            Some(5),
+            7,
+            &remote_audio,
+            None,
+            true,
+            Some(999),
+            1125,
+            Some(&snap),
+        );
+        assert_eq!(s20.time_in_channel_secs, None);
+        assert_eq!(
+            s20.received_voice,
+            Some(ReceivedVoiceQuality {
+                jitter_ms: 12.5,
+                packets_lost: 7,
+            })
+        );
+        assert_eq!(s20.camera, None);
+        assert_eq!(s20.screen_share, None);
+
+        // Participant 30 without telemetry: all fields empty (zero leakage from 10/20/self).
+        let s30 = extract_participant_live_stats(
+            30,
+            false,
+            Some(5),
+            7,
+            &remote_audio,
+            Some(1000),
+            false, // experiment off
+            Some(999),
+            1125,
+            Some(&snap),
+        );
+        assert_eq!(s30.time_in_channel_secs, None);
+        assert_eq!(s30.received_voice, None);
+        assert_eq!(s30.camera, None);
+        assert_eq!(s30.screen_share, None);
+
+        // Self uses outbound camera and local call clock fallback, no inbound voice quality.
+        let sme = extract_participant_live_stats(
+            1,
+            true,
+            Some(5),
+            7,
+            &self_audio,
+            None,
+            false,
+            Some(999),
+            1125,
+            Some(&snap),
+        );
+        assert_eq!(sme.time_in_channel_secs, Some(999));
+        assert_eq!(sme.received_voice, None);
+        assert_eq!(
+            sme.camera,
+            Some(MediaStreamStats {
+                width: 1280,
+                height: 720,
+                fps: 30,
+                outbound: true,
+            })
+        );
+
+        // Cache throttles numeric refresh to 1 Hz while updating voice activity immediately
+        // and clearing immediately on selection/reconnect change.
+        let mut cache = LiveStatsCache::default();
+        let t0 = Instant::now();
+        let key_a = LiveStatsCacheKey {
+            call_generation: 1,
+            call_connected: true,
+            guild_id: Some(5),
+            channel_id: 7,
+            user_id: 10,
+            stream_watching: true,
+            stream_active: true,
+            camera_on: true,
+        };
+        let mut calls = 0;
+        let first = cache.get_or_refresh(
+            key_a,
+            t0,
+            super::super::contract::VoiceActivityState::Idle,
+            || {
+                calls += 1;
+                s10
+            },
+        );
+        assert_eq!(calls, 1);
+        assert_eq!(first.time_in_channel_secs, Some(125));
+
+        let within_sec = cache.get_or_refresh(
+            key_a,
+            t0 + Duration::from_millis(500),
+            super::super::contract::VoiceActivityState::Speaking,
+            || {
+                calls += 1;
+                s20
+            },
+        );
+        assert_eq!(calls, 1, "numeric sample throttled within 1s");
+        assert_eq!(
+            within_sec.voice_activity,
+            super::super::contract::VoiceActivityState::Speaking
+        );
+        assert_eq!(within_sec.time_in_channel_secs, Some(125));
+
+        let switched = cache.get_or_refresh(
+            LiveStatsCacheKey { user_id: 30, ..key_a },
+            t0 + Duration::from_millis(550),
+            super::super::contract::VoiceActivityState::Idle,
+            || {
+                calls += 1;
+                s30
+            },
+        );
+        assert_eq!(calls, 2, "selection switch invalidates cache immediately");
+        assert_eq!(switched.time_in_channel_secs, None);
+        assert_eq!(switched.received_voice, None);
     }
 }
