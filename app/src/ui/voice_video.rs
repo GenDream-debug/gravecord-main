@@ -3081,7 +3081,7 @@ impl Root {
     /// Focuses `owner`'s stream tile directly without toggling back to the grid.
     pub(super) fn focus_stream_tile(&mut self, owner: u64, cx: &mut Context<Self>) {
         self.vv.focus.tile = Some((owner, super::video_tiles::TileKind::Stream));
-        self.vv.switcher.chooser_open = false;
+        self.vv.close_chooser();
         self.voice_view_moved(cx);
         cx.notify();
     }

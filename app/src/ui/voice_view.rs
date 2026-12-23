@@ -568,6 +568,12 @@ pub(super) struct State {
     focused_fetcher: data_provider::FocusedProfileFetcher,
 }
 
+impl State {
+    pub(in crate::ui) fn close_chooser(&mut self) {
+        self.switcher.chooser_open = false;
+    }
+}
+
 impl Default for State {
     fn default() -> Self {
         Self {

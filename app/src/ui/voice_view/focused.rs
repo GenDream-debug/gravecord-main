@@ -129,7 +129,7 @@ pub(super) struct Strip {
 }
 
 impl Root {
-    pub(super) fn back_to_grid(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn back_to_grid(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((id, kind)) = self.vv.focus.tile {
             self.vv.focus.grid();
             self.vv.switcher.chooser_open = false;
@@ -202,7 +202,7 @@ impl Root {
                     .map(|(_, p)| p)
                     .collect();
                 let me = self.stores.current_user.as_ref().map(|user| user.id);
-                let order = super::call_cameras::companions(
+                let order = crate::ui::call_cameras::companions(
                     &person.tile,
                     others.iter().map(|p| (&p.tile, p.hidden || p.ended)),
                     me,
