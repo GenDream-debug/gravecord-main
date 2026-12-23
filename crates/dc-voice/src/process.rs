@@ -43,6 +43,8 @@ pub struct NoiseTelemetry {
     pub reduction_db: f32,
     pub vad_active: bool,
     pub vad_prob: f32,
+    pub gate_open: bool,
+    pub snr_db: f32,
     /// EMA-smoothed DSP processing time per 20 ms frame, in microseconds.
     pub frame_us: u32,
     /// Approximate algorithmic latency of the active suppression profile, in milliseconds.
@@ -54,6 +56,7 @@ pub struct NoiseTelemetry {
 /// The two Voice & Video choices the worker reads before every frame.
 pub struct ProcessingPrefs {
     suppression: AtomicU8,
+    isolation_strength: AtomicU32,
     echo: AtomicBool,
     room_echo: AtomicBool,
     /// `automaticGainControl`.
@@ -78,6 +81,8 @@ pub struct ProcessingPrefs {
     noise_reduction_db: AtomicU32,
     vad_prob: AtomicU32,
     vad_active: AtomicBool,
+    gate_open: AtomicBool,
+    snr_db: AtomicU32,
     bypass_dsp: AtomicBool,
     frame_us: AtomicU32,
 }
@@ -93,6 +98,8 @@ impl ProcessingPrefs {
     pub const fn new() -> Self {
         Self {
             suppression: AtomicU8::new(Suppression::KrispBalanced as u8),
+            // 0.70f32: balanced-strong background isolation by default.
+            isolation_strength: AtomicU32::new(0x3F33_3333),
             echo: AtomicBool::new(true),
             room_echo: AtomicBool::new(false),
             agc: AtomicBool::new(true),
@@ -111,15 +118,32 @@ impl ProcessingPrefs {
             noise_reduction_db: AtomicU32::new(0),
             vad_prob: AtomicU32::new(0),
             vad_active: AtomicBool::new(false),
+            gate_open: AtomicBool::new(false),
+            snr_db: AtomicU32::new(0),
             bypass_dsp: AtomicBool::new(false),
             frame_us: AtomicU32::new(0),
         }
     }
     pub fn suppression(&self) -> Suppression {
-        Suppression::ALL[self.suppression.load(Ordering::Acquire) as usize]
+        Suppression::ALL
+            .get(self.suppression.load(Ordering::Acquire) as usize)
+            .copied()
+            .unwrap_or_default()
     }
     pub fn set_suppression(&self, suppression: Suppression) {
         self.suppression.store(suppression as u8, Ordering::Release);
+    }
+    pub fn isolation_strength(&self) -> f32 {
+        f32::from_bits(self.isolation_strength.load(Ordering::Acquire)).clamp(0.0, 1.0)
+    }
+    pub fn set_isolation_strength(&self, strength: f32) {
+        let clamped = if strength.is_finite() {
+            strength.clamp(0.0, 1.0)
+        } else {
+            0.70
+        };
+        self.isolation_strength
+            .store(clamped.to_bits(), Ordering::Release);
     }
     pub fn echo_cancellation(&self) -> bool {
         self.echo.load(Ordering::Acquire)
@@ -198,8 +222,10 @@ impl ProcessingPrefs {
         denoised_db: f32,
         vad_prob: f32,
         vad_active: bool,
+        gate_open: bool,
+        snr_db: f32,
     ) {
-        let reduction = (raw_db - denoised_db).clamp(0.0, 45.0);
+        let reduction = (raw_db - denoised_db).clamp(0.0, 100.0);
         let prev_nr = f32::from_bits(self.noise_reduction_db.load(Ordering::Acquire));
         let smoothed_nr = prev_nr * 0.75 + reduction * 0.25;
         self.raw_level_db.store(raw_db.to_bits(), Ordering::Release);
@@ -209,6 +235,8 @@ impl ProcessingPrefs {
             .store(smoothed_nr.to_bits(), Ordering::Release);
         self.vad_prob.store(vad_prob.to_bits(), Ordering::Release);
         self.vad_active.store(vad_active, Ordering::Release);
+        self.gate_open.store(gate_open, Ordering::Release);
+        self.snr_db.store(snr_db.max(0.0).to_bits(), Ordering::Release);
     }
 
     pub fn test_bypass(&self) -> bool {
@@ -243,6 +271,8 @@ impl ProcessingPrefs {
             reduction_db: f32::from_bits(self.noise_reduction_db.load(Ordering::Acquire)),
             vad_active: self.vad_active.load(Ordering::Acquire),
             vad_prob: f32::from_bits(self.vad_prob.load(Ordering::Acquire)),
+            gate_open: self.gate_open.load(Ordering::Acquire),
+            snr_db: f32::from_bits(self.snr_db.load(Ordering::Acquire)),
             frame_us: self.frame_us.load(Ordering::Acquire),
             latency_ms,
             bypass_active,
@@ -706,21 +736,21 @@ impl Deep {
                 // rest of its output stayed current: after a few unmutes the voice went out twice, a lagging copy
                 // under the current one. A copy also restarts the recurrent and STFT state, which `init` keeps.
                 let fresh = model.clone();
-                let mut active = Suppression::KrispBalanced;
+                let mut active: Option<Suppression> = None;
                 thread_ready.store(true, Ordering::Release);
                 // The worker dropping its end ends the thread.
                 while let Ok(message) = frames.recv() {
                     match message {
                         ToDeep::Reset => {
                             model = fresh.clone();
-                            active = Suppression::KrispBalanced;
+                            active = None;
                         }
                         ToDeep::Frame(sequence, mut frame, mode) => {
-                            if active != mode {
+                            if active != Some(mode) {
                                 let (limit, beta) = mode.tuning(tuning.atten_lim_db);
                                 model.set_atten_lim(limit);
                                 model.set_pf_beta(beta);
-                                active = mode;
+                                active = Some(mode);
                             }
                             let started = Instant::now();
                             #[cfg(test)]
@@ -798,6 +828,10 @@ impl Deep {
         self.ready.load(Ordering::Acquire) && !self.failed.load(Ordering::Acquire)
     }
 
+    fn delay_hops(&self) -> usize {
+        (self.delay.load(Ordering::Acquire) as usize + BLOCK / 2) / BLOCK
+    }
+
     /// The frame through the model; or, while the model loads, warms up or is held after falling behind, through
     /// the standard suppressor, delayed as much as the model's output.
     fn process(&mut self, frame: &mut Frame) {
@@ -807,6 +841,7 @@ impl Deep {
             self.line.set_len(delay);
             self.level.gains.set_len(delay);
         }
+        let force_model = self.mode.bypasses_quiet_fallback();
         let captured = *frame;
         let delayed = self.line.shift(&captured);
         let (captured, gains) = self.level.fit(&captured);
@@ -820,7 +855,9 @@ impl Deep {
                 captured[BLOCK..].iter().fold(0.0f32, |m, s| m.max(s.abs())),
             ];
         }
-        apply_gain(&mut self.standard, frame);
+        if !self.mode.is_cascaded() {
+            apply_gain(&mut self.standard, frame);
+        }
         // Late answers are dropped, so the model can catch up.
         while self.receive.try_recv().is_ok() {}
         if !self.ready() {
@@ -839,7 +876,10 @@ impl Deep {
             // Until the microphone's speech level is known (400 ms of speech), the model's input could not be brought
             // to its level and a quiet microphone would come out of it at the attenuation limit: the standard
             // suppressor carries the voice, and the model starts afresh once the level is known.
-            DeepState::Warming { .. } if !self.level.confident() => self.reset_pending = true,
+            // High-isolation modes engage DeepFilterNet 3 immediately after warmup.
+            DeepState::Warming { .. } if !force_model && !self.level.confident() => {
+                self.reset_pending = true
+            }
             DeepState::Warming { left } => match self.enhance(captured) {
                 Some(mut enhanced) if left == 0 => {
                     unfit(&mut enhanced, &gains);
@@ -847,7 +887,7 @@ impl Deep {
                         debug!("DeepFilterNet keeps up again; standard noise suppression off");
                     }
                     self.state = DeepState::Model;
-                    model = Some((enhanced, 0.0));
+                    model = Some((enhanced, if force_model { 1.0 } else { 0.0 }));
                 }
                 Some(_) => self.state = DeepState::Warming { left: left - 1 },
                 None => self.fall_behind(),
@@ -855,7 +895,11 @@ impl Deep {
             DeepState::Model => match self.enhance(captured) {
                 Some(mut enhanced) => {
                     unfit(&mut enhanced, &gains);
-                    let heard = if self.quiet == Some(false) { 1.0 } else { 0.0 };
+                    let heard = if force_model || self.quiet == Some(false) {
+                        1.0
+                    } else {
+                        0.0
+                    };
                     model = Some((enhanced, heard));
                 }
                 None => self.fall_behind(),
@@ -879,7 +923,8 @@ impl Deep {
             return;
         };
         // Preserve soft syllables that the model misclassifies as noise. Blend a
-        // small amount of time-aligned input only within a detected phrase.
+        // small amount of time-aligned input only for Balanced/Studio; zero dry mix
+        // for Aggressive, HybridAdaptive, and TotalIsolation.
         let protect = matches!(
             self.mode,
             Suppression::KrispBalanced | Suppression::KrispStudio
@@ -890,7 +935,11 @@ impl Deep {
             *x += self.speech_mix * (raw - *x);
         }
         self.follow_level();
-        let to = if self.quiet == Some(false) { 1.0 } else { 0.0 };
+        let to = if force_model || self.quiet == Some(false) {
+            1.0
+        } else {
+            0.0
+        };
         #[cfg(test)]
         {
             self.last_used_model = to > 0.0;
@@ -1045,7 +1094,12 @@ pub(crate) struct Processor {
     /// Energy after echo cancellation and noise suppression, before gain control, since the last
     /// [`Processor::take_suppressed_energy`].
     suppressed: f64,
+    post_vad: sonora_agc2::vad_wrapper::VoiceActivityDetectorWrapper,
+    rn_vad_delay: std::collections::VecDeque<f32>,
+    frozen_agc_gain: f32,
     last_vad: f32,
+    last_gate_open: bool,
+    last_snr_db: f32,
 }
 
 pub(crate) fn webrtc(config: Config) -> AudioProcessing {
@@ -1163,12 +1217,53 @@ impl Processor {
             gain: None,
             settings: None,
             suppressed: 0.0,
+            post_vad: sonora_agc2::vad_wrapper::VoiceActivityDetectorWrapper::with_reset_period(
+                i32::MAX / 10 * 10,
+                sonora_simd::detect_backend(),
+                48_000,
+            ),
+            rn_vad_delay: std::collections::VecDeque::with_capacity(8),
+            frozen_agc_gain: 1.0,
             last_vad: 0.0,
+            last_gate_open: false,
+            last_snr_db: 0.0,
         }
     }
 
     pub(crate) fn last_vad(&self) -> f32 {
         self.last_vad
+    }
+
+    pub(crate) fn last_gate_open(&self) -> bool {
+        self.last_gate_open
+    }
+
+    pub(crate) fn last_snr_db(&self) -> f32 {
+        self.last_snr_db
+    }
+
+    pub(crate) fn hard_gate_active(&self) -> bool {
+        self.active.is_some_and(Suppression::uses_hard_gate)
+    }
+
+    fn analyze_post_vad(&mut self, frame: &Frame) -> [f32; 2] {
+        let mut vad = [0.0f32; 2];
+        for (slot, block) in vad.iter_mut().zip(frame.as_chunks::<BLOCK>().0) {
+            let scaled: [f32; BLOCK] = block.map(|s| {
+                if s.is_finite() {
+                    (s * 32_768.0).clamp(-32_768.0, 32_767.0)
+                } else {
+                    0.0
+                }
+            });
+            let p = self.post_vad.analyze(&scaled);
+            *slot = if p.is_finite() {
+                p.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+        }
+        vad
     }
 
     /// The energy between noise suppression and gain control since the last call, for the call's debug log.
@@ -1228,7 +1323,11 @@ impl Processor {
         self.rn = None;
         self.standard = None;
         self.settings = None;
+        self.rn_vad_delay.clear();
+        self.frozen_agc_gain = 1.0;
         self.last_vad = 0.0;
+        self.last_gate_open = false;
+        self.last_snr_db = 0.0;
         if self.room.is_some() {
             self.room = Some(crate::dereverb::Dereverb::new());
         }
@@ -1262,6 +1361,8 @@ impl Processor {
         if prefs.test_bypass() {
             frame.iter_mut().for_each(clean);
             self.last_vad = 0.0;
+            self.last_gate_open = true;
+            self.last_snr_db = 0.0;
             self.last_sample = frame[959];
             prefs.set_frame_us(started.elapsed().as_micros().min(u128::from(u32::MAX)) as u32);
             return;
@@ -1270,8 +1371,38 @@ impl Processor {
             prefs.set_frame_us(started.elapsed().as_micros().min(u128::from(u32::MAX)) as u32);
             return;
         };
+        let hard_gate = settings.suppression.uses_hard_gate();
+        // Lock AGC so it NEVER boosts silence or background noise when the gate is closed or AI VAD is low.
+        let agc_allowed = if hard_gate {
+            self.finish.is_open_or_holding() && self.last_vad >= 0.35
+        } else if settings.suppression != Suppression::Off {
+            self.last_vad >= 0.28
+        } else {
+            true
+        };
         if let Some(gain) = &mut self.gain {
-            apply_gain(gain, frame);
+            if agc_allowed {
+                let in_rms =
+                    (frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32).sqrt();
+                apply_gain(gain, frame);
+                if in_rms > 1e-4 {
+                    let out_rms =
+                        (frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32).sqrt();
+                    self.frozen_agc_gain = (out_rms / in_rms).clamp(0.25, 8.0);
+                }
+            } else if hard_gate && self.finish.is_audibly_open() {
+                for s in &mut *frame {
+                    *s *= self.frozen_agc_gain;
+                }
+            }
+        }
+        if hard_gate {
+            self.finish.apply_hard_gate_envelope(frame);
+            self.last_gate_open = self.finish.is_open_or_holding();
+            self.last_snr_db = self.finish.snr_db();
+        } else {
+            self.last_gate_open = self.last_vad >= 0.35;
+            self.last_snr_db = 0.0;
         }
         // The combined WebRTC echo/suppression path and AGC can change the first
         // sample independently of the engine crossfade. Smooth any residual step
@@ -1321,7 +1452,7 @@ impl Processor {
             }
         }
         let switched = self.active.is_some_and(|mode| mode != settings.suppression);
-        self.suppress(settings.suppression, frame);
+        self.suppress(settings.suppression, frame, prefs.isolation_strength());
         self.suppressed += frame
             .iter()
             .map(|s| f64::from(*s) * f64::from(*s))
@@ -1347,8 +1478,37 @@ impl Processor {
         };
         let mut denoised = *frame;
         denoised.iter_mut().for_each(clean);
+        let hard_gate = settings.suppression.uses_hard_gate();
+        let agc_allowed = if hard_gate {
+            self.finish.is_open_or_holding() && self.last_vad >= 0.35
+        } else if settings.suppression != Suppression::Off {
+            self.last_vad >= 0.28
+        } else {
+            true
+        };
         if let Some(gain) = &mut self.gain {
-            apply_gain(gain, frame);
+            if agc_allowed {
+                let in_rms =
+                    (frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32).sqrt();
+                apply_gain(gain, frame);
+                if in_rms > 1e-4 {
+                    let out_rms =
+                        (frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32).sqrt();
+                    self.frozen_agc_gain = (out_rms / in_rms).clamp(0.25, 8.0);
+                }
+            } else if hard_gate && self.finish.is_audibly_open() {
+                for s in &mut *frame {
+                    *s *= self.frozen_agc_gain;
+                }
+            }
+        }
+        if hard_gate {
+            self.finish.apply_hard_gate_envelope(frame);
+            self.last_gate_open = self.finish.is_open_or_holding();
+            self.last_snr_db = self.finish.snr_db();
+        } else {
+            self.last_gate_open = self.last_vad >= 0.35;
+            self.last_snr_db = 0.0;
         }
         if switched {
             for (i, x) in frame[..96].iter_mut().enumerate() {
@@ -1383,26 +1543,47 @@ impl Processor {
         if mode.uses_pre_hpf() {
             self.pre.process(frame);
         }
-        if mode == Suppression::HybridAdaptive {
-            let mut rn_probe = *frame;
-            let vad = if let Some(rn) = &mut self.rn {
-                rn.process(&mut rn_probe)
+        if mode.is_cascaded() {
+            // Cascaded dual-AI suppression: RNNoise v0.2 (full 480-sample chunking with +-32768 scaling)
+            // feeds directly into DeepFilterNet 3 (unlimited attenuation >= 100 dB, zero dry mix).
+            let rn_vad = if let Some(rn) = &mut self.rn {
+                rn.process(frame)
             } else {
                 [0.0; 2]
             };
+            let deep_ready = self.deep.as_ref().is_some_and(Deep::ready);
+            let delay_hops = self.deep.as_ref().map_or(0, Deep::delay_hops);
             if let Some(deep) = &mut self.deep {
                 deep.mode = mode;
                 deep.process(frame);
-            } else {
-                *frame = rn_probe;
             }
-            return vad;
+            if !deep_ready {
+                return rn_vad;
+            }
+            let mut aligned_rn_vad = [0.0f32; 2];
+            while self.rn_vad_delay.len() > delay_hops {
+                self.rn_vad_delay.pop_front();
+            }
+            while self.rn_vad_delay.len() < delay_hops {
+                self.rn_vad_delay.push_front(0.0);
+            }
+            for (slot, p) in aligned_rn_vad.iter_mut().zip(rn_vad) {
+                self.rn_vad_delay.push_back(p);
+                *slot = self.rn_vad_delay.pop_front().unwrap_or(0.0);
+            }
+            let post_vad = self.analyze_post_vad(frame);
+            return if mode == Suppression::TotalIsolation {
+                [0, 1].map(|i| aligned_rn_vad[i].min((post_vad[i] * 1.15).min(1.0)))
+            } else {
+                [0, 1].map(|i| (0.55 * aligned_rn_vad[i] + 0.45 * post_vad[i]).clamp(0.0, 1.0))
+            };
         }
         if mode.is_deep() {
             if let Some(deep) = &mut self.deep {
                 deep.mode = mode;
                 deep.process(frame);
             }
+            return self.analyze_post_vad(frame);
         } else if mode.is_rn() {
             if let Some(rn) = &mut self.rn {
                 return rn.process(frame);
@@ -1412,11 +1593,14 @@ impl Processor {
             && let Some(ns) = &mut self.standard
         {
             apply_gain(ns, frame);
+            return self.analyze_post_vad(frame);
+        } else if mode == Suppression::Standard {
+            return self.analyze_post_vad(frame);
         }
-        [0.0; 2]
+        self.analyze_post_vad(frame)
     }
 
-    fn suppress(&mut self, mode: Suppression, frame: &mut Frame) {
+    fn suppress(&mut self, mode: Suppression, frame: &mut Frame, isolation_strength: f32) {
         let input = *frame;
         let old = self.active;
         let mut outgoing = input;
@@ -1430,7 +1614,13 @@ impl Processor {
                 && !shared
             {
                 let vad = self.engine(m, &mut outgoing);
-                self.finish.apply(m, &mut outgoing, &self.history[1], vad);
+                if m.uses_hard_gate() {
+                    self.finish
+                        .analyze_hard_gate(m, &mut outgoing, vad, isolation_strength);
+                    self.finish.apply_hard_gate_envelope(&mut outgoing);
+                } else {
+                    self.finish.apply_non_gate(m, &mut outgoing, &self.history[1]);
+                }
             }
             if mode.is_deep() {
                 if self.deep.is_none() {
@@ -1462,6 +1652,9 @@ impl Processor {
             } else {
                 self.rn = None;
             }
+            if old.is_some_and(Suppression::is_cascaded) != mode.is_cascaded() {
+                self.rn_vad_delay.clear();
+            }
             if mode != Suppression::Standard {
                 self.standard = None;
             }
@@ -1475,9 +1668,19 @@ impl Processor {
         self.last_vad = vad[0].max(vad[1]);
         if let (Some(m), Some(mut finish)) = (old, previous) {
             outgoing = *frame;
-            finish.apply(m, &mut outgoing, &self.history[1], vad);
+            if m.uses_hard_gate() {
+                finish.analyze_hard_gate(m, &mut outgoing, vad, isolation_strength);
+                finish.apply_hard_gate_envelope(&mut outgoing);
+            } else {
+                finish.apply_non_gate(m, &mut outgoing, &self.history[1]);
+            }
         }
-        self.finish.apply(mode, frame, &self.history[1], vad);
+        if mode.uses_hard_gate() {
+            self.finish
+                .analyze_hard_gate(mode, frame, vad, isolation_strength);
+        } else {
+            self.finish.apply_non_gate(mode, frame, &self.history[1]);
+        }
         if old.is_some() && old != Some(mode) {
             for (i, (out, from)) in frame.iter_mut().zip(outgoing).enumerate() {
                 let t = i as f32 / 959.0;
@@ -1972,12 +2175,14 @@ mod tests {
     #[test]
     fn telemetry_records_noise_reduction_and_vad() {
         let prefs = ProcessingPrefs::new();
-        prefs.set_noise_telemetry(-32.0, -52.0, 0.85, true);
+        prefs.set_noise_telemetry(-32.0, -52.0, 0.85, true, true, 18.0);
         let t = prefs.telemetry();
         assert_eq!(t.raw_db, -32.0);
         assert_eq!(t.denoised_db, -52.0);
         assert!(t.reduction_db > 0.0);
         assert!(t.vad_active);
+        assert!(t.gate_open);
+        assert!((t.snr_db - 18.0).abs() < 1e-5);
         assert!((t.vad_prob - 0.85).abs() < 1e-5);
         assert_eq!(t.latency_ms, Suppression::KrispBalanced.algo_latency_ms());
         assert!(!t.bypass_active);
@@ -2014,6 +2219,7 @@ mod tests {
             Suppression::KrispAggressive,
             Suppression::KrispStudio,
             Suppression::HybridAdaptive,
+            Suppression::TotalIsolation,
         ] {
             prefs.set_suppression(mode);
             let mut frame: Frame = std::array::from_fn(|i| {

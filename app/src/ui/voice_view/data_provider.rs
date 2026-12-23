@@ -563,6 +563,7 @@ pub(super) fn noise_mode_label(mode: NoiseSuppressionMode) -> Option<SharedStrin
         NoiseSuppressionMode::KrispAggressive => Some(SharedString::from("Krisp Aggressive")),
         NoiseSuppressionMode::KrispStudio => Some(SharedString::from("Krisp Studio")),
         NoiseSuppressionMode::HybridAdaptive => Some(SharedString::from("Hybrid Adaptive")),
+        NoiseSuppressionMode::TotalIsolation => Some(SharedString::from("Total Isolation")),
     }
 }
 
@@ -1288,6 +1289,10 @@ mod tests {
         assert_eq!(
             noise_mode_label(NoiseSuppressionMode::HybridAdaptive).as_deref(),
             Some("Hybrid Adaptive")
+        );
+        assert_eq!(
+            noise_mode_label(NoiseSuppressionMode::TotalIsolation).as_deref(),
+            Some("Total Isolation")
         );
     }
 

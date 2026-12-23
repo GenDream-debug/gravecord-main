@@ -35,6 +35,21 @@ const BAD_PING: u32 = 250;
 const BAD_LOSS: u32 = 10;
 /// A popout closed by a press on its own button stays closed for the click that follows.
 const REOPEN_GUARD: Duration = Duration::from_millis(400);
+/// UI display order in Settings and the quick voice bar popout (independent of storage discriminants).
+pub(super) const NOISE_UI_ORDER: [Mode; 11] = [
+    Mode::TotalIsolation,
+    Mode::HybridAdaptive,
+    Mode::KrispAggressive,
+    Mode::KrispBalanced,
+    Mode::KrispStudio,
+    Mode::KrispLight,
+    Mode::RnNoise2Aggressive,
+    Mode::RnNoise2Balanced,
+    Mode::RnNoise2Light,
+    Mode::Standard,
+    Mode::Off,
+];
+
 pub(super) fn noise_label(mode: Mode) -> &'static str {
     match mode {
         Mode::Off => "Off",
@@ -47,6 +62,7 @@ pub(super) fn noise_label(mode: Mode) -> &'static str {
         Mode::KrispAggressive => "Krisp — Aggressive",
         Mode::KrispStudio => "Krisp — Studio",
         Mode::HybridAdaptive => "Hybrid — Adaptive",
+        Mode::TotalIsolation => "Total Isolation — Zero Background",
     }
 }
 
@@ -56,12 +72,15 @@ pub(super) fn noise_description(mode: Mode) -> &'static str {
         Mode::Standard => "Reduce steady noise with low CPU use.",
         Mode::RnNoise2Light => "Keep whispers and laughter natural.",
         Mode::RnNoise2Balanced => "Filter fans and hum for everyday calls.",
-        Mode::RnNoise2Aggressive => "Soften rumble and typing between words.",
+        Mode::RnNoise2Aggressive => "Strong AI filtering with hard near-field gate to true silence.",
         Mode::KrispLight => "Keep a warm voice with gentle filtering.",
-        Mode::KrispBalanced => "Isolate speech in a busy room.",
-        Mode::KrispAggressive => "Cut loud noise and quiet the pauses.",
+        Mode::KrispBalanced => "Isolate speech in a busy room with 95 Hz pre-filter.",
+        Mode::KrispAggressive => "DeepFilterNet 3 max attenuation with hard near-field gate.",
         Mode::KrispStudio => "Add vocal clarity and soften peaks.",
-        Mode::HybridAdaptive => "RNNoise 2.0 VAD + DeepFilterNet adaptive blend.",
+        Mode::HybridAdaptive => "RNNoise 2.0 → DeepFilterNet 3 cascade with hard near-field gate.",
+        Mode::TotalIsolation => {
+            "RNNoise 2.0 + DeepFilterNet 3 cascade with hard near-field gate to true silence."
+        }
     }
 }
 
@@ -1331,10 +1350,13 @@ impl Root {
             .overflow_y_scroll()
             .flex()
             .flex_col();
-        for mode in Mode::ALL {
+        for mode in NOISE_UI_ORDER {
             if matches!(
                 mode,
-                Mode::RnNoise2Light | Mode::KrispLight | Mode::HybridAdaptive
+                Mode::TotalIsolation
+                    | Mode::KrispAggressive
+                    | Mode::RnNoise2Aggressive
+                    | Mode::Standard
             ) {
                 rows = rows.child(
                     div()
@@ -1345,9 +1367,10 @@ impl Root {
                         .text_color(color("--text-subtle"))
                         .font_weight(FontWeight(600.))
                         .child(match mode {
-                            Mode::RnNoise2Light => "RNNoise 2.0",
-                            Mode::KrispLight => "Krisp · DeepFilterNet",
-                            _ => "Hybrid · Adaptive",
+                            Mode::TotalIsolation => "Maximum Isolation",
+                            Mode::KrispAggressive => "Krisp · DeepFilterNet",
+                            Mode::RnNoise2Aggressive => "RNNoise 2.0",
+                            _ => "Basic",
                         }),
                 );
             }
@@ -1426,6 +1449,31 @@ impl Root {
                     }),
             )
             .child(rows)
+            .when(active != Mode::Off, |popout| {
+                let pct = (dc_voice::prefs().processing.isolation_strength() * 100.0).round();
+                popout.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .text_size(px(12.))
+                                .text_color(color("--text-subtle"))
+                                .child("Background Cut")
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight(600.))
+                                        .text_color(color("--text-strong"))
+                                        .child(format!("{pct:.0}%")),
+                                ),
+                        )
+                        .child(self.isolation_strength_slider(NOISE_WIDTH - 30., cx)),
+                )
+            })
             .child(
                 div()
                     .text_size(px(12.))
@@ -1492,13 +1540,55 @@ impl Root {
                     .w(px(METER))
                     .h(px(20.)),
             );
-        div()
+        let telem = dc_voice::prefs().processing.telemetry();
+        let row = div()
             .h(px(40.))
             .flex()
             .items_center()
             .gap(px(8.))
             .child(button)
-            .child(meter)
+            .child(meter);
+        if !testing {
+            return row.into_any_element();
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(row)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_size(px(11.))
+                    .text_color(color("--text-subtle"))
+                    .child(format!(
+                        "Raw {:.0} → Clean {:.0} dB",
+                        telem.raw_db, telem.denoised_db
+                    ))
+                    .child(
+                        div()
+                            .px(px(5.))
+                            .py(px(1.))
+                            .rounded(px(4.))
+                            .bg(if telem.gate_open {
+                                color("--green-360")
+                            } else {
+                                color("--background-mod-normal")
+                            })
+                            .text_color(if telem.gate_open {
+                                gpui::white().into()
+                            } else {
+                                color("--text-subtle")
+                            })
+                            .child(if telem.gate_open {
+                                "Gate: OPEN"
+                            } else {
+                                "Gate: CLOSED"
+                            }),
+                    ),
+            )
             .into_any_element()
     }
 

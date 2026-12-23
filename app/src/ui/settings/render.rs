@@ -1580,8 +1580,8 @@ impl Root {
             Node::Select {
                 key, label, badge, ..
             } if *key == super::voice::NOISE => {
-                use super::super::voice_panel::{noise_description, noise_label};
-                let rows = dc_voice::NoiseSuppressionMode::ALL
+                use super::super::voice_panel::{NOISE_UI_ORDER, noise_description, noise_label};
+                let rows = NOISE_UI_ORDER
                     .into_iter()
                     .map(|mode| OptionRow {
                         index: mode as usize,
@@ -2098,7 +2098,8 @@ mod voice_tests {
             assert!(names.insert(noise_label(mode)));
             assert!(!noise_description(mode).is_empty());
         }
-        assert_eq!(names.len(), 10);
+        assert_eq!(names.len(), 11);
+        assert!(names.contains("Total Isolation — Zero Background"));
         assert!(names.contains("Hybrid — Adaptive"));
     }
 

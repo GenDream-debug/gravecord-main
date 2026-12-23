@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 pub(super) const PROFILE: &str = "voice_input_profile_setting";
 pub(super) const SENSITIVITY: &str = "voice_input_sensitivity_field_set";
 pub(super) const NOISE: &str = "voice_noise_suppression_setting";
+pub(super) const ISOLATION_STRENGTH: &str = "voice_isolation_strength_setting";
 pub(super) const ECHO: &str = "voice_echo_cancellation_setting";
 /// `getArticleURL(VOICE_VIDEO_TROUBLESHOOTING)` with the page's own query (`oo` in module 158935).
 const TROUBLESHOOTING_GUIDE: &str = "https://support.discord.com/hc/en-us/articles/360045138471?utm_source=discord&utm_medium=blog&utm_campaign=2020-06_help-voice-video&utm_content=--t%3Apm";
@@ -53,6 +54,7 @@ pub(super) const ADVANCED_ACCORDION: &str = "input_profile_voice_advanced_accord
 
 /// Where the choices are kept in storage.json, beside the user panel's devices and volumes (`audio.input_device`...).
 const NOISE_STORED: &str = "audio.noise_suppression";
+const ISOLATION_STRENGTH_STORED: &str = "audio.isolation_strength";
 const LAST_NOISE: &str = "audio.last_noise_suppression";
 const PRESET_NOISE: &str = "audio.preset_noise_suppression";
 
@@ -129,6 +131,11 @@ fn store_soundmoji_volume(fraction: f32) {
     );
 }
 
+/// Background Cut / Isolation Strength slider inserted right after Noise Suppression.
+static ISOLATION_STRENGTH_ROW: Node = Node::Custom {
+    key: ISOLATION_STRENGTH,
+    height: 68.,
+};
 /// The rows module 158935 adds under Push to Talk while it is on (`ae`, `at`); the generated page has neither.
 static KEYBIND_ROW: Node = Node::Custom {
     key: KEYBIND,
@@ -209,6 +216,7 @@ pub(super) struct Stored {
     pub hide_mouse_button: bool,
     pub echo: bool,
     pub suppression: Mode,
+    pub isolation_strength: f32,
     last_noise: Mode,
     // Override only suppression while retaining the preset's other controls.
     preset_noise: Option<Mode>,
@@ -232,6 +240,7 @@ impl Default for Stored {
             hide_mouse_button: false,
             echo: true,
             suppression: Mode::default(),
+            isolation_strength: 0.70,
             last_noise: Mode::default(),
             preset_noise: None,
             room_echo: false,
@@ -250,6 +259,7 @@ pub(super) struct Effective {
     pub delay: f32,
     pub echo: bool,
     pub suppression: Mode,
+    pub isolation_strength: f32,
     pub room_echo: bool,
     pub agc: bool,
 }
@@ -267,6 +277,7 @@ impl Stored {
             delay: self.delay,
             echo: self.echo,
             suppression: self.suppression,
+            isolation_strength: self.isolation_strength,
             room_echo: self.room_echo,
             agc: self.agc,
         };
@@ -363,6 +374,9 @@ impl Stored {
             Mode::Off => noise.last,
             mode => mode,
         };
+        if let Some(strength) = float_of(ISOLATION_STRENGTH_STORED) {
+            stored.isolation_strength = (strength as f32).clamp(0.0, 1.0);
+        }
         if let Some(on) = bool_of(ROOM_ECHO_STORED) {
             stored.room_echo = on;
         }
@@ -402,7 +416,7 @@ impl Stored {
     }
 
     /// What `save` writes: every choice under its storage.json key.
-    fn values(&self) -> [(&'static str, serde_json::Value); 14] {
+    fn values(&self) -> [(&'static str, serde_json::Value); 15] {
         [
             (PROFILE_STORED, json!(self.profile.label())),
             (PUSH_TO_TALK_STORED, json!(self.push_to_talk)),
@@ -414,6 +428,7 @@ impl Stored {
             (HIDE_BUTTON_STORED, json!(self.hide_mouse_button)),
             (ECHO_STORED, json!(self.echo)),
             (NOISE_STORED, json!(self.suppression)),
+            (ISOLATION_STRENGTH_STORED, json!(self.isolation_strength)),
             (LAST_NOISE, json!(self.last_noise)),
             (PRESET_NOISE, json!(self.preset_noise)),
             (ROOM_ECHO_STORED, json!(self.room_echo)),
@@ -440,6 +455,7 @@ const STORED_KEYS: [&str; 9] = [
 fn push(effective: &Effective) {
     let processing = &dc_voice::prefs().processing;
     processing.set_suppression(effective.suppression);
+    processing.set_isolation_strength(effective.isolation_strength);
     processing.set_echo_cancellation(effective.echo);
     processing.set_room_echo(effective.room_echo);
     processing.set_automatic_gain_control(effective.agc);
@@ -1271,6 +1287,7 @@ impl Root {
     /// except under Studio, its keybind and delay only while the mode is push to talk.
     pub(super) fn voice_row_shown(&self, key: &str) -> bool {
         match key {
+            ISOLATION_STRENGTH => self.noise_mode() != Mode::Off,
             SENSITIVITY | ECHO | AGC | ADVANCED | BYPASS => self.voice_custom_profile(),
             key if key == super::render::ROOM_ECHO_KEY => self.voice_custom_profile(),
             PUSH_TO_TALK => self.voice.stored.profile != Profile::Studio,
@@ -1294,6 +1311,7 @@ impl Root {
     /// Rows drawn after `key` that the generated page lacks.
     pub(super) fn voice_rows_after(&self, key: &str) -> Vec<&'static Node> {
         match key {
+            NOISE => vec![&ISOLATION_STRENGTH_ROW],
             ECHO => vec![&super::render::ROOM_ECHO],
             PUSH_TO_TALK => vec![&KEYBIND_ROW, &HIDE_BUTTON_ROW, &DELAY_ROW],
             _ => Vec::new(),
@@ -2097,6 +2115,16 @@ impl Root {
             INPUT_SELECT => self.device_select(Side::Input, width, cx),
             OUTPUT_SELECT => self.device_select(Side::Output, width, cx),
             MIC_TEST => self.mic_test_row(width, window, cx),
+            ISOLATION_STRENGTH => self.slider_row(
+                ISOLATION_STRENGTH,
+                "Background Cut / Isolation Strength",
+                &[(
+                    "Controls how aggressively background noise, keyboard clicks, and distant voices are gated to silence.",
+                    false,
+                )],
+                width,
+                cx,
+            ),
             KEYBIND => self.keybind_row(width, cx),
             "camera_video_preview" => self.camera_preview_row(cx),
             "camera_selection_setting" => self.camera_select_row(false, cx),
@@ -2287,6 +2315,7 @@ impl Root {
             SOUNDBOARD_VOLUME => volume_to_slider(soundboard_volume()) / 100.,
             SOUNDMOJI_VOLUME => volume_to_slider(soundmoji_volume()) / 100.,
             SENSITIVITY => (self.voice.stored.threshold + 100.) / 100.,
+            ISOLATION_STRENGTH => self.voice.stored.isolation_strength,
             extra::ATTENUATION => self.attenuation_fraction(),
             extra::STREAM_ATTEN_STRENGTH => self.stream_attenuation_fraction(),
             _ => super::controls::spec(key)
@@ -2303,6 +2332,7 @@ impl Root {
             RELEASE_DELAY => delay_bubble((fraction * 2000.).round()),
             SOUNDBOARD_VOLUME | SOUNDMOJI_VOLUME => volume_bubble(fraction),
             SENSITIVITY => sensitivity_bubble(fraction * 100.),
+            ISOLATION_STRENGTH => format!("{}%", to_fixed((fraction * 100.).round(), 0)),
             // The default `formatValue`: the position as a percentage.
             extra::ATTENUATION => format!("{}%", to_fixed(fraction * 100., 0)),
             extra::STREAM_ATTEN_STRENGTH => format!("{}%", to_fixed(fraction * 99. + 1., 0)),
@@ -2310,6 +2340,24 @@ impl Root {
                 .map(|spec| (spec.format)(spec.value_at(fraction)))
                 .unwrap_or_default(),
         }
+    }
+
+    /// Compact Background Cut / Isolation Strength slider for the quick voice bar popout.
+    pub(in crate::ui) fn isolation_strength_slider(
+        &self,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.slider(
+            ISOLATION_STRENGTH,
+            self.slider_fraction(ISOLATION_STRENGTH),
+            width,
+            color("--slider-track-background"),
+            color("--background-brand"),
+            None,
+            false,
+            cx,
+        )
     }
 
     /// The soundmoji popout's Soundmoji Volume (456086 `J`): the same 310592 slider as the setting, from 0 to 100,
@@ -2563,6 +2611,10 @@ impl Root {
         }
         if follows_drag(key) {
             store_slider_volume(key, fraction);
+        } else if key == ISOLATION_STRENGTH {
+            dc_voice::prefs()
+                .processing
+                .set_isolation_strength(fraction);
         }
         self.show_slider_bubble(key);
         cx.notify();
@@ -2587,6 +2639,10 @@ impl Root {
         let fraction = ((current + direction as f32).clamp(0., steps)) / steps;
         if follows_drag(key) {
             store_slider_volume(key, fraction);
+        } else if key == ISOLATION_STRENGTH {
+            dc_voice::prefs()
+                .processing
+                .set_isolation_strength(fraction);
         }
         self.commit_slider(key, fraction);
         cx.notify();
@@ -2609,6 +2665,14 @@ impl Root {
                     .stored
                     .set_mode(mode, |stored| stored.threshold = threshold);
                 self.voice_commit();
+            }
+            ISOLATION_STRENGTH => {
+                let strength = fraction.clamp(0.0, 1.0);
+                self.voice.stored.isolation_strength = strength;
+                dc_voice::prefs()
+                    .processing
+                    .set_isolation_strength(strength);
+                self.voice.stored.save();
             }
             extra::ATTENUATION => self.commit_attenuation(fraction),
             extra::STREAM_ATTEN_STRENGTH => {
@@ -3165,17 +3229,33 @@ impl Root {
                                         .px(px(6.))
                                         .py(px(1.))
                                         .rounded(px(4.))
-                                        .bg(if telem.vad_active {
+                                        .bg(if telem.bypass_active {
+                                            color("--yellow-300")
+                                        } else if telem.gate_open {
                                             color("--green-360")
                                         } else {
                                             color("--background-mod-normal")
                                         })
-                                        .text_color(if telem.vad_active {
+                                        .text_color(if telem.bypass_active {
+                                            color("--primary-800")
+                                        } else if telem.gate_open {
                                             gpui::white().into()
                                         } else {
                                             color("--text-subtle")
                                         })
-                                        .child(if telem.vad_active { "Speech" } else { "Quiet" }),
+                                        .child(if telem.bypass_active {
+                                            "Bypass".to_owned()
+                                        } else if telem.gate_open {
+                                            format!(
+                                                "Gate: OPEN · VAD {:.0}%",
+                                                telem.vad_prob * 100.0
+                                            )
+                                        } else {
+                                            format!(
+                                                "Gate: CLOSED · VAD {:.0}%",
+                                                telem.vad_prob * 100.0
+                                            )
+                                        }),
                                 ),
                         ),
                 )

@@ -227,6 +227,78 @@ impl Gate {
         (shown, speaking)
     }
 
+    /// One frame through the detector using clean post-AI audio + AI speech probability.
+    /// Raw noisy input is never allowed to open the gate when a suppression mode is active.
+    pub fn update_with_ai(
+        &mut self,
+        frame: &Frame,
+        prefs: &ProcessingPrefs,
+        ai_vad: f32,
+        hard_gate_active: bool,
+        hard_gate_open: bool,
+    ) -> (f32, bool) {
+        if prefs.test_bypass() {
+            return self.update(frame, prefs);
+        }
+        let level = self.level(frame);
+        let shown = if level.is_finite() {
+            level.max(FLOOR_DB)
+        } else {
+            FLOOR_DB
+        };
+        if prefs.push_to_talk() {
+            return (shown, self.push_to_talk(prefs));
+        }
+        if !prefs.auto_threshold() {
+            let mut speaking = false;
+            for _ in frame.as_chunks::<BLOCK>().0 {
+                let speech = prefs.threshold_db() <= level && (!hard_gate_active || hard_gate_open);
+                self.since_speech = if speech {
+                    0
+                } else {
+                    self.since_speech.saturating_add(1)
+                };
+                speaking |= self.since_speech < self.tuning.trailing;
+            }
+            return (shown, speaking);
+        }
+        if hard_gate_active {
+            if hard_gate_open {
+                self.since_speech = 0;
+                return (shown, true);
+            } else {
+                self.since_speech = self.tuning.trailing;
+                return (shown, false);
+            }
+        }
+        let advanced = prefs.advanced_voice_activity();
+        let suppression_active = prefs.suppression() != crate::NoiseSuppressionMode::Off;
+        let mut speaking = false;
+        for block in frame.as_chunks::<BLOCK>().0 {
+            let webrtc = self.webrtc.process(&crate::webrtc_vad::to_i16(block));
+            let speech = if advanced {
+                let rnn_prob = self.rnn_probability(block);
+                let prob = if suppression_active {
+                    rnn_prob.max(ai_vad)
+                } else {
+                    rnn_prob
+                };
+                self.last_probability = prob;
+                let open = self.since_speech < self.tuning.trailing;
+                prob >= self.tuning.activation || (open && webrtc && prob >= 0.20)
+            } else {
+                webrtc
+            };
+            self.since_speech = if speech {
+                0
+            } else {
+                self.since_speech.saturating_add(1)
+            };
+            speaking |= self.since_speech < self.tuning.trailing;
+        }
+        (shown, speaking)
+    }
+
     /// Push to talk: open while the keybind is held and for the release delay after (`pttReleaseDelay`).
     fn push_to_talk(&mut self, prefs: &ProcessingPrefs) -> bool {
         let held = prefs.push_to_talk_held();

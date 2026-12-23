@@ -36,6 +36,12 @@ const MAX_BEHIND: i64 = 5;
 /// The most a fast microphone's surplus is remembered, in frames.
 const MAX_AHEAD: i64 = -50;
 
+/// True when every sample is zero or below -100 dBFS (exact silence / residual floor).
+#[inline]
+fn frame_is_silent(frame: &Frame) -> bool {
+    frame.iter().all(|s| !s.is_finite() || s.abs() <= 1e-5)
+}
+
 /// One microphone frame from the audio worker, processed, and whether the voice gate lets it out.
 #[derive(Clone, Copy)]
 pub(crate) struct Captured {
@@ -158,6 +164,10 @@ impl SendPacer {
                 },
                 Err(_) => break,
             };
+            let board_active = board.queued();
+            if !board_active && captured.open && frame_is_silent(&captured.frame) {
+                captured.open = false;
+            }
             if allow_board {
                 board.mix(&mut captured);
             }
@@ -225,6 +235,10 @@ impl SendPacer {
                 },
                 Err(_) => break,
             };
+            let board_active = board.queued();
+            if !board_active && captured.open && frame_is_silent(&captured.frame) {
+                captured.open = false;
+            }
             board.mix(&mut captured);
             frames += 1;
             if captured.open {
@@ -812,5 +826,22 @@ pub(crate) mod tests {
         }
         assert!(matches!(steps[0], Step::Silence { .. }));
         assert!(tick > STALL_TICKS as u64, "closed after {tick} ticks");
+    }
+
+    #[test]
+    fn empty_mic_frames_are_not_transmitted_unless_soundboard_active() {
+        let (send, receive) = sync_channel::<Captured>(16);
+        let start = Instant::now();
+        let mut pacer = SendPacer::new(0);
+        let mut steps = Vec::new();
+        let mut board = crate::soundboard_tx::SoundboardTx::default();
+
+        // Gate reports open, but frame is digital silence and SoundboardTx is idle: nothing sent.
+        send.try_send(captured(0.0, true)).unwrap();
+        let _ = pacer.tick_with_board(&receive, true, start, &mut steps, &mut board);
+        assert!(
+            steps.iter().all(|s| !matches!(s, Step::Voice { .. })),
+            "silent mic frame must not be transmitted when soundboard is idle"
+        );
     }
 }

@@ -99,12 +99,13 @@ impl Prefs {
             .map(|slot| *slot)
             .unwrap_or_default();
         format!(
-            "input_device={:?} output_device={:?} input_gain={:.3} output_gain={:.3} suppression={:?} echo={} room_echo={} agc={} ptt={} ptt_delay_ms={} threshold_db={:.1} auto_threshold={} advanced_vad={} attenuation={}%/self={}/others={} qos={} recording={}",
+            "input_device={:?} output_device={:?} input_gain={:.3} output_gain={:.3} suppression={:?} isolation={:.2} echo={} room_echo={} agc={} ptt={} ptt_delay_ms={} threshold_db={:.1} auto_threshold={} advanced_vad={} attenuation={}%/self={}/others={} qos={} recording={}",
             self.input_device(),
             self.output_device(),
             self.input_gain(),
             self.output_gain(),
             p.suppression(),
+            p.isolation_strength(),
             p.echo_cancellation(),
             p.room_echo(),
             p.automatic_gain_control(),
@@ -857,16 +858,27 @@ pub(crate) fn process_frame_inner(
     update_meter: bool,
 ) -> bool {
     let raw_db = frame_rms_db(frame);
-    // A manual threshold is calibrated against the microphone. If it listens after noise
-    // suppression, changing filters can close it on a quiet syllable at the very same input level.
-    let manual = (!processing.auto_threshold() && !processing.push_to_talk())
-        .then(|| voice.update(frame, processing));
     processor.capture(frame, processing);
     let denoised_db = frame_rms_db(frame);
-    let (level, open) = manual.unwrap_or_else(|| voice.update(frame, processing));
+    let hard_gate_active = !processing.test_bypass() && processor.hard_gate_active();
+    let hard_gate_open = processor.last_gate_open();
+    let (level, open) = voice.update_with_ai(
+        frame,
+        processing,
+        processor.last_vad(),
+        hard_gate_active,
+        hard_gate_open,
+    );
     if update_meter {
         processing.set_meter(level, open);
-        processing.set_noise_telemetry(raw_db, denoised_db, processor.last_vad(), open);
+        processing.set_noise_telemetry(
+            raw_db,
+            denoised_db,
+            processor.last_vad(),
+            open,
+            open,
+            processor.last_snr_db(),
+        );
     }
     open
 }

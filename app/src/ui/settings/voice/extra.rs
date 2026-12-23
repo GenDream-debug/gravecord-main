@@ -87,6 +87,7 @@ const RESET_KEYS: &[&str] = &[
     "audio.push_to_talk_hide_mouse_button",
     "audio.echo_cancellation",
     "audio.noise_suppression",
+    "audio.isolation_strength",
     super::LAST_NOISE,
     super::PRESET_NOISE,
     "audio.room_echo",
