@@ -76,7 +76,7 @@ impl Root {
         let Some(cfg) = active_sound() else {
             return false;
         };
-        if self.self_deaf {
+        if self.self_deaf || self.self_mute || self.engine_mute() || crate::plugins::bypassed() {
             return false;
         }
         let mut body = json!({ "sound_id": cfg.sound_id });
@@ -109,13 +109,29 @@ impl Root {
         true
     }
 
-    pub(in crate::ui) fn finish_leave_after_exit_sound(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn finish_leave_after_exit_sound(
+        &mut self,
+        session_gen: u64,
+        guild: Id,
+        channel: Id,
+        cx: &mut Context<Self>,
+    ) {
+        let deadline = std::time::Instant::now()
+            + Duration::from_millis(crate::soundboard::call_events::EXIT_SOUNDS_DELAY_MS);
         cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(750))
-                .await;
+            let wait = deadline.saturating_duration_since(std::time::Instant::now());
+            if !wait.is_zero() {
+                cx.background_executor().timer(wait).await;
+            }
             let _ = this.update(cx, |this, cx| {
-                this.finish_leave_voice(cx);
+                if this
+                    .soundboard
+                    .private
+                    .call_event_lifecycle
+                    .fire_leave_timer(session_gen, guild, channel, None, None)
+                {
+                    this.finish_leave_voice(cx);
+                }
             });
         })
         .detach();

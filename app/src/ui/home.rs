@@ -178,6 +178,9 @@ fn far_dm_row(height: gpui::Pixels) -> AnyElement {
 
 impl Root {
     pub(super) fn select_home(&mut self, channel: Option<Id>) {
+        if self.stores.current_user.is_none() {
+            self.user_navigated_before_cache = true;
+        }
         let same_channel = channel == self.channel;
         let timed = crate::latency::enabled()
             && channel.is_some_and(|channel| channel != 0)

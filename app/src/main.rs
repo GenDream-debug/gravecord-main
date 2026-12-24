@@ -505,26 +505,60 @@ fn block_on_within<F: std::future::Future>(
     handle.block_on(async move { tokio::time::timeout(limit, work).await })
 }
 
-/// Waits for the core faces to be registered; on offline cold starts falls back to system fonts
-/// instead of aborting with no window, and marks them for background retry on reconnect.
+/// Waits briefly for a background cache load result up to `grace` without blocking GPUI indefinitely.
+/// Returns `Ok(cached)` if the load completed within `grace`, or `Err(rx)` so the caller can apply
+/// the result later if it arrives.
+fn poll_cache_within<T>(
+    mut rx: tokio::sync::oneshot::Receiver<T>,
+    grace: std::time::Duration,
+) -> std::result::Result<T, tokio::sync::oneshot::Receiver<T>> {
+    let deadline = std::time::Instant::now() + grace;
+    loop {
+        match rx.try_recv() {
+            Ok(value) => return Ok(value),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed) => return Err(rx),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {
+                let now = std::time::Instant::now();
+                if now >= deadline {
+                    return Err(rx);
+                }
+                std::thread::sleep(
+                    std::time::Duration::from_millis(1).min(deadline.saturating_duration_since(now)),
+                );
+            }
+        }
+    }
+}
+
+/// How long window creation waits for an already-started disk cache read before painting immediately.
+const CACHE_JOIN_GRACE: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// Waits for local cached core font registration only; when absent, marks them missing so GPUI
+/// paints immediately with system fallback fonts and fetches real faces in the background.
 pub(crate) fn join_fonts(fonts: &RefCell<Option<std::thread::JoinHandle<Result<()>>>>) {
     let Some(task) = fonts.borrow_mut().take() else {
         return;
     };
-    match task.join() {
+    let waiting = std::time::Instant::now();
+    let result = task.join();
+    start_trace::took("dur_fonts_wait", waiting);
+    match result {
         Ok(Ok(())) => {
             CORE_FONTS_MISSING.store(false, std::sync::atomic::Ordering::Release);
+            start_trace::mark("fonts_added");
             if cfg!(feature = "capture") {
                 DEFERRED_FONTS_REGISTERED.store(true, std::sync::atomic::Ordering::Release);
             }
         }
         Ok(Err(error)) => {
-            tracing::warn!(%error, "gg sans unavailable at launch; falling back to system font until online");
+            tracing::warn!(%error, "gg sans unavailable locally at launch; rendering with system fallback while loading in background");
             CORE_FONTS_MISSING.store(true, std::sync::atomic::Ordering::Release);
+            start_trace::mark("fonts_fallback");
         }
         Err(_) => {
-            tracing::warn!("font loader thread failed; falling back to system font until online");
+            tracing::warn!("font loader thread failed; rendering with system fallback while loading in background");
             CORE_FONTS_MISSING.store(true, std::sync::atomic::Ordering::Release);
+            start_trace::mark("fonts_fallback");
         }
     }
 }
@@ -539,13 +573,15 @@ fn fetch_font_paths(handle: Option<&tokio::runtime::Handle>, core: bool) -> Opti
         }
     };
     if let Some(handle) = handle {
-        handle.block_on(fut).ok()
+        block_on_within(handle, CORE_FONT_TIMEOUT, fut).ok()?.ok()
     } else {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .ok()?;
-        rt.block_on(fut).ok()
+        rt.block_on(async move { tokio::time::timeout(CORE_FONT_TIMEOUT, fut).await })
+            .ok()?
+            .ok()
     }
 }
 
@@ -587,6 +623,9 @@ fn spawn_background_font_load(cx: &mut App, handle: Option<tokio::runtime::Handl
                 Ok(()) => {
                     if batch.includes_core {
                         CORE_FONTS_MISSING.store(false, Ordering::Release);
+                        start_trace::mark("fonts_added");
+                        #[cfg(feature = "capture")]
+                        perf::mark(&perf::FONTS_MS);
                     }
                     if batch.includes_deferred {
                         DEFERRED_FONTS_REGISTERED.store(true, Ordering::Release);
@@ -781,23 +820,27 @@ fn run() -> Result<()> {
         }
         _ => None,
     };
-    let cache_task = match &start {
+    let cache_rx = match &start {
         shell::Start::Token(token) if !handing_over => {
             let account = ui::start_cache::token_account(token.expose());
             let requests = session.as_ref().map(|session| session.requests.clone());
-            Some(std::thread::spawn(move || {
-                let cached = ui::start_cache::load(account);
-                // The page of the channel the app opens on is asked for as soon as that channel is known: the
-                // one the cache kept (it is the place last shown), else the saved place's.
-                let channel = cached
-                    .as_ref()
-                    .and_then(|cached| cached.messages.as_ref().map(|(channel, _)| *channel))
-                    .or_else(ui::start_cache::saved_channel);
-                if let (Some(channel), Some(requests)) = (channel, requests) {
-                    let _ = requests.send(net::Request::PrefetchMessages { channel });
-                }
-                cached
-            }))
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let _ = std::thread::Builder::new()
+                .name("start-cache".to_owned())
+                .spawn(move || {
+                    let cached = ui::start_cache::load(account);
+                    // The page of the channel the app opens on is asked for as soon as that channel is known: the
+                    // one the cache kept (it is the place last shown), else the saved place's.
+                    let channel = cached
+                        .as_ref()
+                        .and_then(|cached| cached.messages.as_ref().map(|(channel, _)| *channel))
+                        .or_else(ui::start_cache::saved_channel);
+                    if let (Some(channel), Some(requests)) = (channel, requests) {
+                        let _ = requests.send(net::Request::PrefetchMessages { channel });
+                    }
+                    let _ = tx.send(cached);
+                });
+            Some(rx)
         }
         _ => None,
     };
@@ -834,10 +877,9 @@ fn run() -> Result<()> {
             cx.set_cursor_hide_mode(gpui::CursorHideMode::Never);
             // Keeps the decoded pictures within their budget (`ui/image_cache.rs`).
             ui::image_cache::start(cx);
-            // Core faces (`gg sans` and `gg mono`) finish reading and register beside window creation and shell build,
-            // and are joined before the initial paint so the first frame always shapes with the real faces.
+            // Only register locally cached core faces on the startup path. Missing fonts render with
+            // system fallback immediately and download in the background without blocking first paint.
             let text_system = cx.text_system().clone();
-            let font_handle = handle.clone();
             let fonts_added = std::thread::spawn(move || -> Result<()> {
                 let cached = font_read_task
                     .and_then(|task| task.join().ok())
@@ -849,22 +891,10 @@ fn run() -> Result<()> {
                             fonts::load_cached_core_paths()
                         }
                     });
-                let paths = match cached {
-                    Some(paths) => paths,
-                    None => {
-                        // The fonts are public files: no login is needed (or known) yet.
-                        // Cap the wait so an offline first start shows the window cleanly instead of hanging.
-                        let font_client = dc_http::Client::new(Token::new(""), Identity::new())?;
-                        let fetch = async {
-                            if cfg!(feature = "capture") {
-                                fonts::load_all_paths(&font_client).await
-                            } else {
-                                fonts::load_core_paths(&font_client).await
-                            }
-                        };
-                        block_on_within(&font_handle, CORE_FONT_TIMEOUT, fetch)
-                            .context("timed out fetching core fonts")??
-                    }
+                let Some(paths) = cached else {
+                    return Err(anyhow::anyhow!(
+                        "cached core fonts absent; deferring download to background"
+                    ));
                 };
                 start_trace::mark("fonts_read");
                 #[cfg(feature = "capture")]
@@ -874,6 +904,7 @@ fn run() -> Result<()> {
                 text_system
                     .add_font_files(paths)
                     .context("gg sans must load")?;
+                start_trace::mark("fonts_added");
                 #[cfg(feature = "capture")]
                 perf::checkpoint("fonts_added");
                 Ok(())
@@ -968,14 +999,24 @@ fn run() -> Result<()> {
                             editor::install_ime_input(window);
                             notifications::observe_window(window);
                             start_trace::mark("window_created");
-                            let cached = cache_task.and_then(|task| task.join().ok()).flatten();
+                            let cache_wait = std::time::Instant::now();
+                            let preloaded = match cache_rx {
+                                Some(rx) => match poll_cache_within(rx, CACHE_JOIN_GRACE) {
+                                    Ok(cached) => shell::PreloadedCache::Ready(cached),
+                                    Err(rx) => {
+                                        start_trace::mark("cache_deferred");
+                                        shell::PreloadedCache::Pending(rx)
+                                    }
+                                },
+                                None => shell::PreloadedCache::Ready(None),
+                            };
+                            start_trace::took("dur_cache_wait", cache_wait);
                             start_trace::mark("cache_joined");
                             let shell = cx.new(|cx| {
-                                shell::Shell::new(handle, start, cached, session, window, cx)
+                                shell::Shell::new(handle, start, preloaded, session, window, cx)
                             });
-                            // Ensure core fonts are registered before GPUI's initial paint runs.
+                            // Join local-only font registration (never blocks on network); falls back to system fonts immediately.
                             join_fonts(&main_fonts);
-                            start_trace::mark("fonts_added");
                             shell
                         },
                     )
@@ -1001,12 +1042,14 @@ fn run() -> Result<()> {
                 perf::mark(&perf::WINDOW_MS);
                 #[cfg(feature = "capture")]
                 perf::checkpoint("window");
-                // Register secondary faces (italic, 800, mono, display) off the startup critical path and re-shape windows,
-                // ensuring core upright faces are always registered first if startup timed out or was offline.
-                #[cfg(not(feature = "capture"))]
-                spawn_background_font_load(cx, Some(deferred_handle));
-                #[cfg(feature = "capture")]
-                let _ = deferred_handle;
+                // Load missing core faces (and in non-capture builds secondary faces) off the startup critical path.
+                if !cfg!(feature = "capture")
+                    || CORE_FONTS_MISSING.load(std::sync::atomic::Ordering::Acquire)
+                {
+                    spawn_background_font_load(cx, Some(deferred_handle));
+                } else {
+                    let _ = deferred_handle;
+                }
                 // Run-key refresh runs off the startup critical path.
                 let _ = std::thread::Builder::new()
                     .name("post-start".to_owned())
@@ -1374,5 +1417,67 @@ mod tests {
         assert!(log.contains("fatal startup error: app/assets not found: disk gone"));
         assert!(log.trim_end().ends_with("second"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn poll_cache_within_returns_ready_value_immediately() {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tx.send(42u32).unwrap();
+        let res = poll_cache_within(rx, std::time::Duration::from_millis(25));
+        assert!(matches!(res, Ok(42)));
+    }
+
+    #[test]
+    fn poll_cache_within_yields_pending_receiver_on_slow_cache() {
+        let (tx, rx) = tokio::sync::oneshot::channel::<u32>();
+        let started = std::time::Instant::now();
+        let res = poll_cache_within(rx, std::time::Duration::from_millis(12));
+        let elapsed = started.elapsed();
+        assert!(elapsed >= std::time::Duration::from_millis(10));
+        assert!(elapsed < std::time::Duration::from_millis(250));
+        let mut late_rx = match res {
+            Err(rx) => rx,
+            Ok(_) => panic!("expected pending receiver"),
+        };
+        tx.send(99).unwrap();
+        assert_eq!(late_rx.try_recv().ok(), Some(99));
+    }
+
+    #[test]
+    fn startup_input_completes_before_stalled_font_download_and_slow_cache() {
+        let (cache_tx, cache_rx) = tokio::sync::oneshot::channel::<u32>();
+        let font_finished = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let font_done_bg = std::sync::Arc::clone(&font_finished);
+        let font_thread = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            font_done_bg.store(true, std::sync::atomic::Ordering::Release);
+        });
+
+        let started = std::time::Instant::now();
+        let mut late_rx = match poll_cache_within(cache_rx, std::time::Duration::from_millis(20)) {
+            Err(rx) => rx,
+            Ok(_) => panic!("expected slow cache to defer"),
+        };
+        let input_handled_at = started.elapsed();
+        assert!(
+            !font_finished.load(std::sync::atomic::Ordering::Acquire),
+            "initial input must be handled before stalled font download completes"
+        );
+        assert!(input_handled_at < std::time::Duration::from_millis(100));
+
+        cache_tx.send(777).unwrap();
+        assert_eq!(late_rx.try_recv().ok(), Some(777));
+        let _ = font_thread.join();
+        assert!(font_finished.load(std::sync::atomic::Ordering::Acquire));
+    }
+
+    #[test]
+    fn poll_cache_within_returns_err_immediately_when_sender_dropped() {
+        let (tx, rx) = tokio::sync::oneshot::channel::<u32>();
+        drop(tx);
+        let started = std::time::Instant::now();
+        let res = poll_cache_within(rx, std::time::Duration::from_millis(50));
+        assert!(res.is_err());
+        assert!(started.elapsed() < std::time::Duration::from_millis(40));
     }
 }

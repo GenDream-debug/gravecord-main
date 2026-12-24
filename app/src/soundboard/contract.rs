@@ -11,6 +11,318 @@ pub const PRIVATE_SOUNDBOARD_STORAGE_KEY: &str = "soundboard.private_library";
 /// Subdirectory under `%LOCALAPPDATA%\gravecord\` storing private sound audio files.
 pub const PRIVATE_SOUNDBOARD_DIR_NAME: &str = "private_soundboard";
 
+/// Subdirectory inside `private_soundboard/` holding independent Join/Leave Call audio snapshots.
+pub const CALL_EVENTS_DIR_NAME: &str = "call_events";
+
+/// Maximum duration of a preloaded call-event sound held in memory (60 s at 48 kHz mono).
+pub const MAX_CALL_EVENT_PCM_SAMPLES: usize = 48_000 * 60;
+
+/// Canonical stable identity for a local My Sounds entry in call-event slots.
+pub fn local_sound_identity(id: &str) -> String {
+    format!("local:{id}")
+}
+
+/// Which independent call-event sound slot is targeted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CallEventSlotKind {
+    Join,
+    Leave,
+}
+
+impl CallEventSlotKind {
+    pub const ALL: [Self; 2] = [Self::Join, Self::Leave];
+
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Join => 0,
+            Self::Leave => 1,
+        }
+    }
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Join => "join",
+            Self::Leave => "leave",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Join => "Join Call",
+            Self::Leave => "Leave Call",
+        }
+    }
+
+    pub const fn badge(self) -> &'static str {
+        match self {
+            Self::Join => "JOIN",
+            Self::Leave => "LEAVE",
+        }
+    }
+}
+
+/// Persists only stable public HTTPS URLs (never signed URLs, secrets, credentials, or local paths).
+pub fn sanitize_public_source_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = super::online::validate_safe_https_url(trimmed).ok()?;
+    let has_temp_param = parsed.query_pairs().any(|(k, _)| {
+        let lower = k.to_ascii_lowercase();
+        matches!(
+            lower.as_str(),
+            "sig"
+                | "signature"
+                | "expires"
+                | "expire"
+                | "exp"
+                | "token"
+                | "auth"
+                | "key"
+                | "x-amz-signature"
+                | "x-amz-credential"
+                | "x-amz-security-token"
+                | "x-goog-signature"
+                | "x-goog-credential"
+        )
+    });
+    if has_temp_param {
+        return None;
+    }
+    Some(parsed.to_string())
+}
+
+/// Configuration for one independent call-event sound slot (`join` or `leave`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CallEventSoundSlot {
+    pub enabled: bool,
+    pub sound_id: Option<String>,
+    pub title: String,
+    pub source_url: Option<String>,
+    pub cached_file: Option<String>,
+    pub duration_ms: u32,
+    #[serde(default = "default_gain")]
+    pub gain: f32,
+}
+
+impl Default for CallEventSoundSlot {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            sound_id: None,
+            title: String::new(),
+            source_url: None,
+            cached_file: None,
+            duration_ms: 0,
+            gain: 1.0,
+        }
+    }
+}
+
+impl CallEventSoundSlot {
+    /// True when the slot has both a stable identity and a validated cached filename.
+    pub fn is_assigned(&self) -> bool {
+        self.sound_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+            && self
+                .cached_file
+                .as_deref()
+                .is_some_and(super::store::is_safe_rel_filename)
+    }
+
+    /// True when this slot matches `identity` (e.g. `OnlineSoundItem::fingerprint()` or `local:<id>`).
+    pub fn matches_identity(&self, identity: &str) -> bool {
+        self.sound_id.as_deref() == Some(identity)
+    }
+
+    /// Clamps numeric fields, validates relative filenames and public URLs, and prevents empty slots from being enabled.
+    pub fn sanitized(&mut self) {
+        self.sound_id = self
+            .sound_id
+            .take()
+            .map(|s| s.trim().chars().take(160).collect::<String>())
+            .filter(|s| !s.is_empty());
+        self.title = self.title.trim().chars().take(64).collect();
+        self.source_url = self
+            .source_url
+            .take()
+            .and_then(|u| sanitize_public_source_url(&u));
+        self.cached_file = self
+            .cached_file
+            .take()
+            .map(|f| f.trim().to_owned())
+            .filter(|f| super::store::is_safe_rel_filename(f));
+        self.gain = clean_f32(self.gain, 0.0, 2.0, 1.0);
+        if !self.is_assigned() {
+            self.enabled = false;
+        }
+    }
+}
+
+/// Independent Join Call and Leave Call sound slots stored under `soundboard.private_library`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CallEventSounds {
+    #[serde(default, deserialize_with = "deserialize_resilient_call_event_slot")]
+    pub join: CallEventSoundSlot,
+    #[serde(default, deserialize_with = "deserialize_resilient_call_event_slot")]
+    pub leave: CallEventSoundSlot,
+}
+
+impl CallEventSounds {
+    pub fn slot(&self, kind: CallEventSlotKind) -> &CallEventSoundSlot {
+        match kind {
+            CallEventSlotKind::Join => &self.join,
+            CallEventSlotKind::Leave => &self.leave,
+        }
+    }
+
+    pub fn slot_mut(&mut self, kind: CallEventSlotKind) -> &mut CallEventSoundSlot {
+        match kind {
+            CallEventSlotKind::Join => &mut self.join,
+            CallEventSlotKind::Leave => &mut self.leave,
+        }
+    }
+
+    pub fn sanitized(&mut self) {
+        self.join.sanitized();
+        self.leave.sanitized();
+    }
+
+    /// True when either slot currently references `filename` (case-insensitive).
+    pub fn references_file(&self, filename: &str) -> bool {
+        let target = filename.trim();
+        if target.is_empty() {
+            return false;
+        }
+        self.join
+            .cached_file
+            .as_deref()
+            .is_some_and(|f| f.eq_ignore_ascii_case(target))
+            || self
+                .leave
+                .cached_file
+                .as_deref()
+                .is_some_and(|f| f.eq_ignore_ascii_case(target))
+    }
+
+    /// Returns `(join_badge, leave_badge)` where `Some(true)` = assigned & On, `Some(false)` = assigned & Off.
+    pub fn badges_for_identity(&self, identity: &str) -> (Option<bool>, Option<bool>) {
+        let join = self.join.matches_identity(identity).then_some(self.join.enabled);
+        let leave = self
+            .leave
+            .matches_identity(identity)
+            .then_some(self.leave.enabled);
+        (join, leave)
+    }
+
+    /// Returns `(join_badge, leave_badge)` matching either `local:<id>` or an optional online fingerprint.
+    pub fn badges_for_private(&self, id: &str, fingerprint: Option<&str>) -> (Option<bool>, Option<bool>) {
+        let local = local_sound_identity(id);
+        let matches = |slot: &CallEventSoundSlot| {
+            slot.matches_identity(&local)
+                || fingerprint.is_some_and(|fp| slot.matches_identity(fp))
+        };
+        (
+            matches(&self.join).then_some(self.join.enabled),
+            matches(&self.leave).then_some(self.leave.enabled),
+        )
+    }
+}
+
+fn parse_resilient_call_event_slot(value: &serde_json::Value) -> CallEventSoundSlot {
+    let Some(obj) = value.as_object() else {
+        return CallEventSoundSlot::default();
+    };
+    let mut slot = CallEventSoundSlot::default();
+    if let Some(v) = obj.get("enabled").and_then(serde_json::Value::as_bool) {
+        slot.enabled = v;
+    }
+    if let Some(v) = obj.get("sound_id").and_then(serde_json::Value::as_str) {
+        slot.sound_id = Some(v.to_owned());
+    }
+    if let Some(v) = obj.get("title").and_then(serde_json::Value::as_str) {
+        slot.title = v.to_owned();
+    }
+    if let Some(v) = obj.get("source_url").and_then(serde_json::Value::as_str) {
+        slot.source_url = Some(v.to_owned());
+    }
+    if let Some(v) = obj.get("cached_file").and_then(serde_json::Value::as_str) {
+        slot.cached_file = Some(v.to_owned());
+    }
+    if let Some(v) = obj.get("duration_ms").and_then(serde_json::Value::as_u64) {
+        slot.duration_ms = v.min(u32::MAX as u64) as u32;
+    }
+    if let Some(v) = obj.get("gain").and_then(serde_json::Value::as_f64) {
+        slot.gain = clean_f32(v as f32, 0.0, 2.0, 1.0);
+    }
+    slot.sanitized();
+    slot
+}
+
+fn deserialize_resilient_call_event_slot<'de, D>(
+    deserializer: D,
+) -> Result<CallEventSoundSlot, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer).unwrap_or(serde_json::Value::Null);
+    Ok(parse_resilient_call_event_slot(&value))
+}
+
+fn deserialize_resilient_call_event_sounds<'de, D>(
+    deserializer: D,
+) -> Result<CallEventSounds, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer).unwrap_or(serde_json::Value::Null);
+    let Some(obj) = value.as_object() else {
+        return Ok(CallEventSounds::default());
+    };
+    let join = obj
+        .get("join")
+        .map(parse_resilient_call_event_slot)
+        .unwrap_or_default();
+    let leave = obj
+        .get("leave")
+        .map(parse_resilient_call_event_slot)
+        .unwrap_or_default();
+    Ok(CallEventSounds { join, leave })
+}
+
+/// Sanitizes a raw `soundboard.private_library` JSON value so malformed `call_event_sounds`
+/// fields never cause `get_typed_or_default` to discard the whole library.
+pub fn isolate_library_json(mut value: serde_json::Value) -> serde_json::Value {
+    let Some(obj) = value.as_object_mut() else {
+        return value;
+    };
+    if let Some(raw_call_events) = obj.get("call_event_sounds") {
+        let clean = match raw_call_events.as_object() {
+            Some(ce) => CallEventSounds {
+                join: ce
+                    .get("join")
+                    .map(parse_resilient_call_event_slot)
+                    .unwrap_or_default(),
+                leave: ce
+                    .get("leave")
+                    .map(parse_resilient_call_event_slot)
+                    .unwrap_or_default(),
+            },
+            None => CallEventSounds::default(),
+        };
+        if let Ok(encoded) = serde_json::to_value(clean) {
+            obj.insert("call_event_sounds".to_owned(), encoded);
+        } else {
+            obj.remove("call_event_sounds");
+        }
+    }
+    value
+}
+
 /// Inline share token prefix embedded in Discord message content.
 pub const SOUND_SHARE_PREFIX: &str = "gravecord-sound:v1:";
 
@@ -363,6 +675,8 @@ pub struct PrivateSoundLibrary {
     pub monitor_muted: bool,
     pub last_tab: SoundboardPopoutTab,
     pub sounds: Vec<PrivateSoundEntry>,
+    #[serde(default, deserialize_with = "deserialize_resilient_call_event_sounds")]
+    pub call_event_sounds: CallEventSounds,
 }
 
 impl Default for PrivateSoundLibrary {
@@ -377,6 +691,7 @@ impl Default for PrivateSoundLibrary {
             monitor_muted: false,
             last_tab: SoundboardPopoutTab::MySounds,
             sounds: Vec::new(),
+            call_event_sounds: CallEventSounds::default(),
         }
     }
 }
@@ -410,6 +725,7 @@ impl PrivateSoundLibrary {
         for sound in &mut self.sounds {
             sound.sanitized();
         }
+        self.call_event_sounds.sanitized();
     }
 
     /// Finds a sound entry by its id.
@@ -672,4 +988,121 @@ pub enum SoundboardUiAction {
         id: PrivateSoundId,
         position: (f32, f32),
     },
+    SetCallEventFromOnline {
+        slot: CallEventSlotKind,
+        item: OnlineSoundItem,
+    },
+    SetCallEventFromPrivate {
+        slot: CallEventSlotKind,
+        sound_id: PrivateSoundId,
+    },
+    ToggleCallEvent {
+        slot: CallEventSlotKind,
+    },
+    PreviewCallEvent {
+        slot: CallEventSlotKind,
+    },
+    ClearCallEvent {
+        slot: CallEventSlotKind,
+    },
+}
+
+#[cfg(test)]
+mod call_event_contract_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_library_json_defaults_call_event_slots_with_gain_one() {
+        let raw = serde_json::json!({
+            "schema_version": 1,
+            "categories": ["Memes", "SFX"],
+            "tx_volume": 0.72,
+            "monitor_volume": 0.45,
+            "sounds": []
+        });
+        let lib = isolate_library_json(raw);
+        assert_eq!(lib.categories, vec!["Memes", "SFX"]);
+        assert!((lib.tx_volume - 0.72).abs() < 1e-4);
+        assert!((lib.monitor_volume - 0.45).abs() < 1e-4);
+        assert!(!lib.call_event_sounds.join.enabled);
+        assert_eq!(lib.call_event_sounds.join.sound_id, None);
+        assert_eq!(lib.call_event_sounds.join.gain, 1.0);
+        assert!(!lib.call_event_sounds.leave.enabled);
+        assert_eq!(lib.call_event_sounds.leave.gain, 1.0);
+    }
+
+    #[test]
+    fn malformed_join_slot_preserves_leave_slot_and_library_settings() {
+        let raw = serde_json::json!({
+            "categories": ["Custom"],
+            "tx_volume": 0.8,
+            "monitor_muted": true,
+            "call_event_sounds": {
+                "join": {
+                    "enabled": "not-a-bool",
+                    "gain": "loud",
+                    "duration_ms": -5
+                },
+                "leave": {
+                    "enabled": true,
+                    "sound_id": "online:abc",
+                    "title": "Bye",
+                    "source_url": "https://example.com/bye.mp3",
+                    "cached_file": "leave-123.wav",
+                    "duration_ms": 1200,
+                    "gain": 0.65
+                }
+            }
+        });
+        let lib = isolate_library_json(raw);
+        assert_eq!(lib.categories, vec!["Custom"]);
+        assert!((lib.tx_volume - 0.8).abs() < 1e-4);
+        assert!(lib.monitor_muted);
+        assert!(!lib.call_event_sounds.join.enabled);
+        assert_eq!(lib.call_event_sounds.join.gain, 1.0);
+        assert!(lib.call_event_sounds.leave.enabled);
+        assert_eq!(lib.call_event_sounds.leave.sound_id.as_deref(), Some("online:abc"));
+        assert_eq!(lib.call_event_sounds.leave.title, "Bye");
+        assert_eq!(lib.call_event_sounds.leave.duration_ms, 1200);
+        assert!((lib.call_event_sounds.leave.gain - 0.65).abs() < 1e-4);
+    }
+
+    #[test]
+    fn sanitize_public_source_url_rejects_http_local_and_signed_urls() {
+        assert_eq!(
+            sanitize_public_source_url(Some("https://cdn.example.com/a.mp3".to_owned())),
+            Some("https://cdn.example.com/a.mp3".to_owned())
+        );
+        assert_eq!(
+            sanitize_public_source_url(Some("http://cdn.example.com/a.mp3".to_owned())),
+            None
+        );
+        assert_eq!(
+            sanitize_public_source_url(Some("C:\\Users\\test\\sound.wav".to_owned())),
+            None
+        );
+        assert_eq!(
+            sanitize_public_source_url(Some("https://cdn.example.com/a.mp3?X-Amz-Signature=deadbeef".to_owned())),
+            None
+        );
+        assert_eq!(
+            sanitize_public_source_url(Some("https://cdn.example.com/a.mp3?token=secret".to_owned())),
+            None
+        );
+        assert_eq!(
+            sanitize_public_source_url(Some("https://cdn.example.com/a.mp3?Expires=12345".to_owned())),
+            None
+        );
+    }
+
+    #[test]
+    fn call_event_badges_match_shared_and_local_identities() {
+        let mut sounds = CallEventSounds::default();
+        sounds.join.sound_id = Some(local_sound_identity("abc"));
+        sounds.join.enabled = true;
+        sounds.leave.sound_id = Some(local_sound_identity("abc"));
+        sounds.leave.enabled = false;
+        assert_eq!(sounds.badges_for_identity(&local_sound_identity("abc")), (Some(true), Some(false)));
+        assert_eq!(sounds.badges_for_identity("online:xyz"), (None, None));
+    }
 }

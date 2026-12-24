@@ -1066,6 +1066,27 @@ impl Root {
         self.stores.current_user.is_some() && !self.hydrated_from_cache
     }
 
+    /// Applies a cache snapshot that finished loading after the window opened.
+    /// Discards the snapshot if live READY already arrived, a cache was already applied,
+    /// or the user has already navigated away.
+    pub(crate) fn apply_late_cache(
+        &mut self,
+        mut cached: Cached,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.stores.current_user.is_some() || self.user_navigated_before_cache {
+            return false;
+        }
+        let pictures = std::mem::take(&mut cached.pictures);
+        self.add_start_pictures(pictures);
+        self.decode_start_pictures(window, cx);
+        self.splash.done = true;
+        self.apply_cache(cached, cx);
+        crate::start_trace::mark("late_cache_applied");
+        true
+    }
+
     /// Applies the cache before the gateway answers: the same stores, filled the way READY fills them, and the
     /// server and channel the app opens on. The real READY that follows replaces them as a reconnect's does.
     pub(crate) fn apply_cache(&mut self, cached: Cached, cx: &mut Context<Self>) {
@@ -1196,7 +1217,8 @@ impl Root {
             return;
         }
         mark("first_render");
-        if self.stores.current_user.is_some() {
+        let has_user = self.stores.current_user.is_some();
+        if has_user {
             mark("frame_user");
         }
         let messages = self
@@ -1208,6 +1230,9 @@ impl Root {
             if reached("msgs_applied") {
                 mark("frame_live_messages");
             }
+        }
+        if !self.splash_covers() && (has_user || has_messages) {
+            mark("first_useful_frame");
         }
         if !self.stores.private_channels.is_empty() {
             mark("frame_dm_list");
@@ -1967,5 +1992,17 @@ mod tests {
         let bytes = compressed.expect("compressed ready bytes");
         let decoded = decode_zstd_json_bytes(&bytes, MAX_READY_BYTES + 1024).unwrap();
         assert_eq!(decoded["ready"], expected);
+    }
+
+    #[test]
+    fn corrupt_cache_files_return_none_without_panicking() {
+        let dir =
+            std::env::temp_dir().join(format!("gravecord-corrupt-cache-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join(READY_FILE);
+        std::fs::write(&path, b"not-valid-zstd-json-data").unwrap();
+        assert!(load_ready_from(&path, MAX_READY_BYTES + 1024).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

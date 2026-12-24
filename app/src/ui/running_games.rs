@@ -652,7 +652,7 @@ impl Root {
             let _ = this.update(cx, |this, cx| {
                 // `selectVoiceChannel(null)`.
                 if this.call.is_some() {
-                    this.leave_voice(cx);
+                    this.leave_voice_immediate(cx);
                     cx.notify();
                 }
             });

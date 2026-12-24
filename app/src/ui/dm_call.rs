@@ -561,7 +561,7 @@ impl Root {
         };
         self.dmc.idle_timer = None;
         self.emit_idle_disconnect_notice(channel, cx);
-        self.leave_voice(cx);
+        self.leave_voice_immediate(cx);
     }
 
     /// Arms or cancels the 180-second alone-in-DM-call idle timer (`CallIdleManager`, module `566458`).
@@ -1001,7 +1001,7 @@ impl Root {
                     self.select_home(Some(channel));
                     self.emit_idle_disconnect_notice(channel, cx);
                     if self.call.is_some() {
-                        self.leave_voice(cx);
+                        self.leave_voice_immediate(cx);
                     }
                     self.dmc.idle_timer = None;
                 }

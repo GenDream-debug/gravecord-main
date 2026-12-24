@@ -532,6 +532,26 @@ impl Root {
             .private
             .local_handles
             .retain(|h| !h.is_finished() && !h.is_stopped());
+        if self
+            .soundboard
+            .private
+            .call_event_lifecycle
+            .is_leaving_with_new_sound()
+        {
+            let leave_id = self
+                .soundboard
+                .private
+                .library
+                .call_event_sounds
+                .leave
+                .sound_id
+                .as_deref()
+                .unwrap_or("call_event:leave");
+            if sound_id == leave_id {
+                self.finish_leave_voice(cx);
+                return;
+            }
+        }
         cx.notify();
     }
 
@@ -2640,7 +2660,11 @@ impl Root {
                         self.reset_private_scroll();
                         self.backfill_missing_sound_metadata();
                     }
-                    SoundboardPopoutTab::ServerSounds => {}
+                    SoundboardPopoutTab::ServerSounds => {
+                        if let Some(picker) = self.soundboard.picker.as_ref() {
+                            picker.scroll.set_offset(gpui::point(px(0.), px(0.)));
+                        }
+                    }
                 }
                 cx.notify();
             }
@@ -2678,7 +2702,680 @@ impl Root {
                     cx,
                 );
             }
+            SoundboardUiAction::SetCallEventFromOnline { slot, item } => {
+                self.assign_call_event_from_online(slot, item, cx);
+            }
+            SoundboardUiAction::SetCallEventFromPrivate { slot, sound_id } => {
+                self.assign_call_event_from_private(slot, &sound_id, cx);
+            }
+            SoundboardUiAction::ToggleCallEvent { slot } => {
+                self.toggle_call_event(slot, cx);
+            }
+            SoundboardUiAction::PreviewCallEvent { slot } => {
+                self.preview_call_event(slot, cx);
+            }
+            SoundboardUiAction::ClearCallEvent { slot } => {
+                self.clear_call_event(slot, cx);
+            }
         }
+    }
+
+    /// Preloads bounded 48 kHz mono PCM for enabled Join/Leave Call slots once in the background
+    /// after the first useful frame, even if the Soundboard panel is closed. Never fetches online.
+    pub(in crate::ui) fn preload_enabled_call_event_sounds(&mut self, cx: &mut Context<Self>) {
+        if self.soundboard.private.call_events_preloaded {
+            return;
+        }
+        self.soundboard.private.call_events_preloaded = true;
+        let Some(dir) = store::call_events_dir() else {
+            return;
+        };
+        for slot in crate::soundboard::contract::CallEventSlotKind::ALL {
+            let idx = slot.index();
+            let cfg = self.soundboard.private.library.call_event_sounds.slot(slot).clone();
+            if !cfg.enabled || !cfg.is_assigned() || self.soundboard.private.call_event_pcm[idx].is_some() {
+                continue;
+            }
+            let rev = self.soundboard.private.call_event_revs[idx];
+            let dir_c = dir.clone();
+            let expected_file = cfg.cached_file.clone();
+            cx.spawn(async move |this, cx| {
+                let res = cx
+                    .background_executor()
+                    .spawn(async move { store::load_call_event_pcm(&dir_c, &cfg) })
+                    .await;
+                let _ = this.update(cx, |root, _| {
+                    let current = root.soundboard.private.library.call_event_sounds.slot(slot);
+                    if root.soundboard.private.call_event_revs[idx] != rev
+                        || current.cached_file != expected_file
+                    {
+                        return;
+                    }
+                    if let Ok(pcm) = res {
+                        root.soundboard.private.call_event_pcm[idx] = Some(pcm);
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    /// Schedules the single delayed Join Call sound after actual TX readiness + 400 ms.
+    pub(in crate::ui) fn schedule_join_call_event_sound(
+        &mut self,
+        guild: dc_state::Id,
+        channel: dc_state::Id,
+        cx: &mut Context<Self>,
+    ) {
+        let join_idx = crate::soundboard::contract::CallEventSlotKind::Join.index();
+        let slot_cfg = self
+            .soundboard
+            .private
+            .library
+            .call_event_sounds
+            .join
+            .clone();
+        if !crate::plugin_on!("ExternalSoundboard")
+            || crate::plugins::bypassed()
+            || !slot_cfg.enabled
+            || !slot_cfg.is_assigned()
+        {
+            return;
+        }
+        let session_gen = self.soundboard.private.call_event_lifecycle.session_gen();
+        let slot_rev = self.soundboard.private.call_event_revs[join_idx];
+        cx.spawn(async move |this, cx| {
+            // Wait up to 2 s for actual TX readiness after initial mixer flush.
+            let ready_deadline = std::time::Instant::now() + Duration::from_millis(2000);
+            loop {
+                let status = this
+                    .update(cx, |root, _| {
+                        let call = root.call.as_ref()?;
+                        if call.guild != guild
+                            || call.channel != channel
+                            || !call.connected
+                            || root.soundboard.private.call_event_lifecycle.session_gen() != session_gen
+                            || root.soundboard.private.call_event_revs[join_idx] != slot_rev
+                            || root.soundboard.private.call_event_lifecycle.is_leaving()
+                        {
+                            return Some(false);
+                        }
+                        if call.controls.soundboard_tx_ready() {
+                            Some(true)
+                        } else {
+                            None
+                        }
+                    })
+                    .ok()
+                    .flatten();
+                match status {
+                    Some(true) => break,
+                    Some(false) => return,
+                    None if std::time::Instant::now() >= ready_deadline => return,
+                    None => cx.background_executor().timer(Duration::from_millis(25)).await,
+                }
+            }
+            let armed = this
+                .update(cx, |root, _| {
+                    let now_ms = crate::start_trace::now_ms();
+                    root.soundboard
+                        .private
+                        .call_event_lifecycle
+                        .on_connected_ready(now_ms, slot_rev)
+                        .is_some()
+                })
+                .unwrap_or(false);
+            if !armed {
+                return;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(
+                    crate::soundboard::call_events::JOIN_READY_DELAY_MS,
+                ))
+                .await;
+            let _ = this.update(cx, |root, _| {
+                let current_rev = root.soundboard.private.call_event_revs[join_idx];
+                if !root.soundboard.private.call_event_lifecycle.take_matching_join(
+                    session_gen,
+                    guild,
+                    channel,
+                    slot_rev,
+                    current_rev,
+                ) {
+                    return;
+                }
+                let Some(call) = root.call.as_ref() else {
+                    return;
+                };
+                if call.guild != guild || call.channel != channel || !call.connected {
+                    return;
+                }
+                let slot = &root.soundboard.private.library.call_event_sounds.join;
+                let pcm = root.soundboard.private.call_event_pcm[join_idx].clone();
+                let gate = crate::soundboard::call_events::CallEventTxGate {
+                    external_soundboard_on: crate::plugin_on!("ExternalSoundboard"),
+                    global_plugins_bypassed: crate::plugins::bypassed(),
+                    private_tx_allowed: root.private_tx_allowed(),
+                    self_mute: root.self_mute,
+                    self_deaf: root.self_deaf,
+                    engine_mute: root.engine_mute(),
+                    soundboard_disabled: root.soundboard_disabled().is_some(),
+                    is_stage: root.is_stage_voice_channel(guild, channel),
+                    tx_volume: root.soundboard.private.library.tx_volume,
+                    slot_enabled: slot.enabled,
+                    slot_gain: slot.gain,
+                    transport_ready: call.controls.soundboard_tx_ready(),
+                    has_pcm: pcm.is_some(),
+                };
+                let (Some(tx_gain), Some(pcm)) = (gate.tx_gain(), pcm) else {
+                    return;
+                };
+                let handle = Handle::new();
+                let spec = dc_voice::SoundboardPlaySpec {
+                    sound_id: slot
+                        .sound_id
+                        .clone()
+                        .unwrap_or_else(|| "call_event:join".to_owned()),
+                    name: slot.title.clone(),
+                    trim_start_ms: 0,
+                    trim_end_ms: None,
+                    fade_in_ms: 0,
+                    fade_out_ms: 0,
+                    gain: tx_gain,
+                    loop_enabled: false,
+                    mix_mode: dc_voice::SoundboardMixMode::Replace,
+                };
+                if !call
+                    .controls
+                    .try_send_soundboard_pcm(pcm.clone(), spec.clone(), handle.clone())
+                {
+                    handle.stop();
+                    return;
+                }
+                let mon_vol = if root.soundboard.private.library.monitor_muted || root.self_deaf {
+                    0.0
+                } else {
+                    root.soundboard.private.library.monitor_volume.clamp(0.0, 1.0)
+                };
+                let mon_gain = (slot.gain.clamp(0.0, 2.0) * mon_vol).clamp(0.0, 1.0);
+                if mon_gain > 0.0 {
+                    let mon_spec = dc_voice::SoundboardPlaySpec {
+                        gain: mon_gain,
+                        ..spec
+                    };
+                    let rendered = dc_voice::render_trimmed_pcm(&pcm, &mon_spec);
+                    if !rendered.is_empty() {
+                        let decoded = Arc::new(Decoded {
+                            rate: audio_io::SOUNDBOARD_SAMPLE_RATE,
+                            channels: 1,
+                            samples: rendered,
+                        });
+                        let factor = crate::ui::soundboard::engine_factor(
+                            mon_gain,
+                            dc_voice::prefs().output_gain(),
+                        );
+                        sound::play(decoded, factor, Output::Voice, &handle);
+                    }
+                }
+                root.soundboard.private.call_event_join_handle = Some(handle);
+            });
+        })
+        .detach();
+    }
+
+    fn enqueue_call_event_cleanup(&mut self, old_file: Option<String>, cx: &mut Context<Self>) {
+        let Some(name) = old_file.filter(|f| store::is_safe_rel_filename(f)) else {
+            return;
+        };
+        if self
+            .soundboard
+            .private
+            .library
+            .call_event_sounds
+            .references_file(&name)
+        {
+            return;
+        }
+        let target_gen = crate::storage::dirty_generation();
+        self.soundboard
+            .private
+            .pending_call_event_cleanups
+            .push((name, target_gen));
+        let Some(dir) = store::call_events_dir() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            // Wait until storage::set has flushed to disk so a crash or rollback never leaves a dangling reference.
+            for _ in 0..12 {
+                if crate::storage::flushed_generation() >= target_gen {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(250))
+                    .await;
+            }
+            if crate::storage::flushed_generation() < target_gen {
+                return;
+            }
+            let _ = this.update(cx, |root, _| {
+                let flushed = crate::storage::flushed_generation();
+                let mut remaining = Vec::new();
+                let lib = &root.soundboard.private.library;
+                for (file, gen) in root.soundboard.private.pending_call_event_cleanups.drain(..) {
+                    if flushed >= gen {
+                        let _ = store::remove_call_event_file_if_unreferenced(lib, &dir, &file);
+                    } else {
+                        remaining.push((file, gen));
+                    }
+                }
+                root.soundboard.private.pending_call_event_cleanups = remaining;
+            });
+        })
+        .detach();
+    }
+
+    fn assign_call_event_from_online(
+        &mut self,
+        slot: crate::soundboard::contract::CallEventSlotKind,
+        item: OnlineSoundItem,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(dir) = store::call_events_dir() else {
+            self.show_toast("Call sounds folder unavailable".to_owned(), ToastIcon::Clock, cx);
+            return;
+        };
+        let idx = slot.index();
+        self.soundboard.private.call_event_revs[idx] =
+            self.soundboard.private.call_event_revs[idx].wrapping_add(1);
+        let my_rev = self.soundboard.private.call_event_revs[idx];
+        self.soundboard.private.call_event_loading[idx] = true;
+        self.soundboard.private.call_event_error[idx] = None;
+        let clip_cache = self.soundboard.private.online.clip_cache.clone();
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let dir_for_bg = dir.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let cached = clip_cache.lock().ok().and_then(|mut c| c.get(&item.id));
+                    let (bytes, ext) = match cached {
+                        Some(pair) => pair,
+                        None => {
+                            let downloaded = online::download_online_audio(&item)?;
+                            if let Ok(mut c) = clip_cache.lock() {
+                                c.insert(item.id.clone(), downloaded.0.clone(), downloaded.1);
+                            }
+                            downloaded
+                        }
+                    };
+                    store::cache_online_call_event_sound(&dir_for_bg, slot, &item, &bytes, ext)
+                })
+                .await;
+            let _ = this.update(cx, |root, cx| {
+                if root.soundboard.private.call_event_revs[idx] != my_rev {
+                    if let Ok((stale_slot, _)) = res
+                        && let Some(stale_file) = stale_slot.cached_file.as_deref()
+                    {
+                        let _ = store::remove_call_event_file_if_unreferenced(
+                            &root.soundboard.private.library,
+                            &dir,
+                            stale_file,
+                        );
+                    }
+                    return;
+                }
+                root.soundboard.private.call_event_loading[idx] = false;
+                match res {
+                    Ok((new_slot, pcm)) => {
+                        let old_file = root
+                            .soundboard
+                            .private
+                            .library
+                            .call_event_sounds
+                            .slot(slot)
+                            .cached_file
+                            .clone();
+                        *root
+                            .soundboard
+                            .private
+                            .library
+                            .call_event_sounds
+                            .slot_mut(slot) = new_slot;
+                        root.soundboard.private.call_event_pcm[idx] = Some(pcm);
+                        root.soundboard.private.call_event_error[idx] = None;
+                        root.save_private_library();
+                        root.enqueue_call_event_cleanup(old_file, cx);
+                        root.show_toast(
+                            format!("Set as {} sound", slot.label()),
+                            ToastIcon::Bookmark,
+                            cx,
+                        );
+                    }
+                    Err(err) => {
+                        root.soundboard.private.call_event_error[idx] = Some(err.clone());
+                        root.show_toast(err, ToastIcon::Clock, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn assign_call_event_from_private(
+        &mut self,
+        slot: crate::soundboard::contract::CallEventSlotKind,
+        sound_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(entry) = self.soundboard.private.library.find(sound_id).cloned() else {
+            return;
+        };
+        let (Some(dir), Some(private_dir)) =
+            (store::call_events_dir(), store::private_soundboard_dir())
+        else {
+            self.show_toast("Call sounds folder unavailable".to_owned(), ToastIcon::Clock, cx);
+            return;
+        };
+        let idx = slot.index();
+        self.soundboard.private.call_event_revs[idx] =
+            self.soundboard.private.call_event_revs[idx].wrapping_add(1);
+        let my_rev = self.soundboard.private.call_event_revs[idx];
+        self.soundboard.private.call_event_loading[idx] = true;
+        self.soundboard.private.call_event_error[idx] = None;
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let dir_for_bg = dir.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    store::cache_private_call_event_snapshot(&dir_for_bg, &private_dir, slot, &entry)
+                })
+                .await;
+            let _ = this.update(cx, |root, cx| {
+                if root.soundboard.private.call_event_revs[idx] != my_rev {
+                    if let Ok((stale_slot, _)) = res
+                        && let Some(stale_file) = stale_slot.cached_file.as_deref()
+                    {
+                        let _ = store::remove_call_event_file_if_unreferenced(
+                            &root.soundboard.private.library,
+                            &dir,
+                            stale_file,
+                        );
+                    }
+                    return;
+                }
+                root.soundboard.private.call_event_loading[idx] = false;
+                match res {
+                    Ok((new_slot, pcm)) => {
+                        let old_file = root
+                            .soundboard
+                            .private
+                            .library
+                            .call_event_sounds
+                            .slot(slot)
+                            .cached_file
+                            .clone();
+                        *root
+                            .soundboard
+                            .private
+                            .library
+                            .call_event_sounds
+                            .slot_mut(slot) = new_slot;
+                        root.soundboard.private.call_event_pcm[idx] = Some(pcm);
+                        root.soundboard.private.call_event_error[idx] = None;
+                        root.save_private_library();
+                        root.enqueue_call_event_cleanup(old_file, cx);
+                        root.show_toast(
+                            format!("Set as {} sound", slot.label()),
+                            ToastIcon::Bookmark,
+                            cx,
+                        );
+                    }
+                    Err(err) => {
+                        root.soundboard.private.call_event_error[idx] = Some(err.clone());
+                        root.show_toast(err, ToastIcon::Clock, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn toggle_call_event(
+        &mut self,
+        slot: crate::soundboard::contract::CallEventSlotKind,
+        cx: &mut Context<Self>,
+    ) {
+        let idx = slot.index();
+        let assigned = self
+            .soundboard
+            .private
+            .library
+            .call_event_sounds
+            .slot(slot)
+            .is_assigned();
+        if !assigned {
+            return;
+        }
+        self.soundboard.private.call_event_revs[idx] =
+            self.soundboard.private.call_event_revs[idx].wrapping_add(1);
+        let my_rev = self.soundboard.private.call_event_revs[idx];
+        let next_enabled = !self
+            .soundboard
+            .private
+            .library
+            .call_event_sounds
+            .slot(slot)
+            .enabled;
+        self.soundboard
+            .private
+            .library
+            .call_event_sounds
+            .slot_mut(slot)
+            .enabled = next_enabled;
+        self.soundboard.private.call_event_error[idx] = None;
+        self.save_private_library();
+
+        if next_enabled && self.soundboard.private.call_event_pcm[idx].is_none() {
+            if let Some(dir) = store::call_events_dir() {
+                let cfg = self
+                    .soundboard
+                    .private
+                    .library
+                    .call_event_sounds
+                    .slot(slot)
+                    .clone();
+                let expected_file = cfg.cached_file.clone();
+                cx.spawn(async move |this, cx| {
+                    let res = cx
+                        .background_executor()
+                        .spawn(async move { store::load_call_event_pcm(&dir, &cfg) })
+                        .await;
+                    let _ = this.update(cx, |root, _| {
+                        if root.soundboard.private.call_event_revs[idx] != my_rev {
+                            return;
+                        }
+                        if root
+                            .soundboard
+                            .private
+                            .library
+                            .call_event_sounds
+                            .slot(slot)
+                            .cached_file
+                            != expected_file
+                        {
+                            return;
+                        }
+                        if let Ok(pcm) = res {
+                            root.soundboard.private.call_event_pcm[idx] = Some(pcm);
+                        }
+                    });
+                })
+                .detach();
+            }
+        } else if !next_enabled
+            && slot == crate::soundboard::contract::CallEventSlotKind::Leave
+            && self
+                .soundboard
+                .private
+                .call_event_lifecycle
+                .is_leaving_with_new_sound()
+        {
+            self.soundboard.private.call_event_lifecycle.abort_leaving();
+            self.finish_leave_voice(cx);
+            return;
+        }
+        cx.notify();
+    }
+
+    fn preview_call_event(
+        &mut self,
+        slot: crate::soundboard::contract::CallEventSlotKind,
+        cx: &mut Context<Self>,
+    ) {
+        if self.soundboard.private.preview_call_event_slot == Some(slot)
+            && self
+                .soundboard
+                .private
+                .active_preview
+                .as_ref()
+                .is_some_and(|p| p.is_active())
+        {
+            if let Some(prev) = self.soundboard.private.active_preview.take() {
+                prev.stop();
+            }
+            self.soundboard.private.preview_call_event_slot = None;
+            cx.notify();
+            return;
+        }
+        let idx = slot.index();
+        let cfg = self
+            .soundboard
+            .private
+            .library
+            .call_event_sounds
+            .slot(slot)
+            .clone();
+        if !cfg.is_assigned() {
+            return;
+        }
+        let mon_vol = self
+            .soundboard
+            .private
+            .library
+            .monitor_volume
+            .clamp(0.1, 1.0);
+        let spec = dc_voice::SoundboardPlaySpec {
+            sound_id: format!("call_event_preview:{}", slot.key()),
+            name: if cfg.title.is_empty() {
+                slot.label().to_owned()
+            } else {
+                cfg.title.clone()
+            },
+            trim_start_ms: 0,
+            trim_end_ms: None,
+            fade_in_ms: 0,
+            fade_out_ms: 0,
+            gain: cfg.gain.clamp(0.0, 2.0),
+            loop_enabled: false,
+            mix_mode: dc_voice::SoundboardMixMode::Replace,
+        };
+        if let Some(pcm) = self.soundboard.private.call_event_pcm[idx].clone() {
+            if let Some(prev) = self.soundboard.private.active_preview.take() {
+                prev.stop();
+            }
+            let handle = dc_voice::play_local_preview(pcm, spec, mon_vol);
+            self.soundboard.private.active_preview = Some(handle);
+            self.soundboard.private.preview_call_event_slot = Some(slot);
+            self.start_private_telemetry_pulse(cx);
+            cx.notify();
+            return;
+        }
+        let Some(dir) = store::call_events_dir() else {
+            return;
+        };
+        let rev = self.soundboard.private.call_event_revs[idx];
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { store::load_call_event_pcm(&dir, &cfg) })
+                .await;
+            let _ = this.update(cx, |root, cx| {
+                if root.soundboard.private.call_event_revs[idx] != rev {
+                    return;
+                }
+                match res {
+                    Ok(pcm) => {
+                        root.soundboard.private.call_event_pcm[idx] = Some(pcm.clone());
+                        if let Some(prev) = root.soundboard.private.active_preview.take() {
+                            prev.stop();
+                        }
+                        let handle = dc_voice::play_local_preview(pcm, spec, mon_vol);
+                        root.soundboard.private.active_preview = Some(handle);
+                        root.soundboard.private.preview_call_event_slot = Some(slot);
+                        root.start_private_telemetry_pulse(cx);
+                    }
+                    Err(err) => {
+                        root.soundboard.private.call_event_error[idx] = Some(err.clone());
+                        root.show_toast(err, ToastIcon::Clock, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn clear_call_event(
+        &mut self,
+        slot: crate::soundboard::contract::CallEventSlotKind,
+        cx: &mut Context<Self>,
+    ) {
+        let idx = slot.index();
+        self.soundboard.private.call_event_revs[idx] =
+            self.soundboard.private.call_event_revs[idx].wrapping_add(1);
+        self.soundboard.private.call_event_loading[idx] = false;
+        self.soundboard.private.call_event_error[idx] = None;
+        self.soundboard.private.call_event_pcm[idx] = None;
+        if self.soundboard.private.preview_call_event_slot == Some(slot) {
+            if let Some(prev) = self.soundboard.private.active_preview.take() {
+                prev.stop();
+            }
+            self.soundboard.private.preview_call_event_slot = None;
+        }
+        let old_file = self
+            .soundboard
+            .private
+            .library
+            .call_event_sounds
+            .slot(slot)
+            .cached_file
+            .clone();
+        *self
+            .soundboard
+            .private
+            .library
+            .call_event_sounds
+            .slot_mut(slot) = crate::soundboard::contract::CallEventSoundSlot::default();
+        self.save_private_library();
+        self.enqueue_call_event_cleanup(old_file, cx);
+
+        if slot == crate::soundboard::contract::CallEventSlotKind::Leave
+            && self
+                .soundboard
+                .private
+                .call_event_lifecycle
+                .is_leaving_with_new_sound()
+        {
+            self.soundboard.private.call_event_lifecycle.abort_leaving();
+            self.finish_leave_voice(cx);
+            return;
+        }
+        cx.notify();
     }
 
     pub(in crate::ui) fn handle_trimmer_local_event(

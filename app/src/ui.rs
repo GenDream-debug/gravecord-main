@@ -2508,6 +2508,7 @@ pub struct Root {
     /// Bounded automatic retry count per channel after `Update::MessagesFailed`.
     messages_retry_attempts: HashMap<Id, u8>,
     hydrated_from_cache: bool,
+    user_navigated_before_cache: bool,
     /// Members the start cache brought (server, user): asked for again once the gateway is up, so none stays as the
     /// last run knew it.
     start_members: Vec<(Id, Id)>,
@@ -2550,6 +2551,23 @@ impl Root {
             this.better_backreading_save_current();
             this.flush_audio_sync();
             crate::storage::flush();
+            if !this.soundboard.private.pending_call_event_cleanups.is_empty()
+                && let Some(dir) = crate::soundboard::store::call_events_dir()
+            {
+                let flushed = crate::storage::flushed_generation();
+                let lib = this.soundboard.private.library.clone();
+                let mut remaining = Vec::new();
+                for (file, gen) in this.soundboard.private.pending_call_event_cleanups.drain(..) {
+                    if flushed >= gen {
+                        let _ = crate::soundboard::store::remove_call_event_file_if_unreferenced(
+                            &lib, &dir, &file,
+                        );
+                    } else {
+                        remaining.push((file, gen));
+                    }
+                }
+                this.soundboard.private.pending_call_event_cleanups = remaining;
+            }
             plugin_hooks::message_logger_enhanced_flush();
             let requests = this.requests.clone();
             let executor = cx.background_executor().clone();
@@ -3236,6 +3254,7 @@ impl Root {
             ready: false,
             messages_retry_attempts: HashMap::new(),
             hydrated_from_cache: false,
+            user_navigated_before_cache: false,
             start_members: Vec::new(),
             start_member_list: None,
             member_list_saved: None,
@@ -20189,7 +20208,10 @@ impl Render for Root {
         }
         self.sync_external_board();
         self.sync_local_cosmetics(cx);
-        self.ensure_private_hotkeys_synced();
+        if crate::start_trace::reached("first_useful_frame") {
+            self.ensure_private_hotkeys_synced();
+            self.preload_enabled_call_event_sounds(cx);
+        }
         self.dismiss_layers_on_navigation(cx);
         self.group_dm_flow_toast(cx);
         window.set_ui_zoom(self.zoom_factor(), cx);

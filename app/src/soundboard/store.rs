@@ -3,24 +3,42 @@
 
 use super::audio_io::validate_audio_magic;
 use super::contract::{
-    ACCENT_PALETTE, DEFAULT_CATEGORIES, OnlineSoundItem, PRIVATE_SOUNDBOARD_DIR_NAME,
+    ACCENT_PALETTE, CALL_EVENTS_DIR_NAME, CallEventSlotKind, CallEventSoundSlot,
+    DEFAULT_CATEGORIES, MAX_CALL_EVENT_PCM_SAMPLES, OnlineSoundItem, PRIVATE_SOUNDBOARD_DIR_NAME,
     PRIVATE_SOUNDBOARD_STORAGE_KEY, PrivateSoundEditDraft, PrivateSoundEntry, PrivateSoundLibrary,
-    SUPPORTED_AUDIO_EXTENSIONS,
+    SUPPORTED_AUDIO_EXTENSIONS, isolate_library_json, local_sound_identity,
 };
 use std::collections::HashSet;
 use std::io::{Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 /// Returns `%LOCALAPPDATA%\gravecord\private_soundboard` (or profile/capture equivalent).
 pub fn private_soundboard_dir() -> Option<PathBuf> {
     crate::storage::data_dir().map(|d| d.join(PRIVATE_SOUNDBOARD_DIR_NAME))
 }
 
+/// Returns `%LOCALAPPDATA%\gravecord\private_soundboard\call_events` (or profile/capture equivalent).
+pub fn call_events_dir() -> Option<PathBuf> {
+    private_soundboard_dir().map(|d| d.join(CALL_EVENTS_DIR_NAME))
+}
+
+/// Safely resolves `call_events_dir/<cached_file>` only when `cached_file` passes [`is_safe_rel_filename`].
+pub fn resolve_call_event_path(dir: &Path, cached_file: &str) -> Option<PathBuf> {
+    if !is_safe_rel_filename(cached_file) {
+        return None;
+    }
+    Some(dir.join(cached_file))
+}
+
 /// Loads the persisted [`PrivateSoundLibrary`] from `storage.json` and sanitizes all fields.
+/// Isolates malformed `call_event_sounds` slot data before deserializing so sibling fields are preserved.
 /// Also migrates away any legacy `"Search"` category entries once and persists the cleanup.
 pub fn load_library() -> PrivateSoundLibrary {
-    let mut lib: PrivateSoundLibrary =
-        crate::storage::get_typed_or_default(PRIVATE_SOUNDBOARD_STORAGE_KEY);
+    let mut lib: PrivateSoundLibrary = crate::storage::get(PRIVATE_SOUNDBOARD_STORAGE_KEY)
+        .map(isolate_library_json)
+        .and_then(|value| serde_json::from_value::<PrivateSoundLibrary>(value).ok())
+        .unwrap_or_default();
     let had_legacy_search = lib
         .categories
         .iter()
@@ -34,6 +52,214 @@ pub fn load_library() -> PrivateSoundLibrary {
         save_library(&lib);
     }
     lib
+}
+
+/// Encodes mono 48 kHz `f32` PCM into a compact 16-bit PCM WAV byte buffer for independent call-event snapshots.
+pub fn encode_wav_i16_48k_mono(pcm: &[f32]) -> Vec<u8> {
+    let sample_rate: u32 = super::audio_io::SOUNDBOARD_SAMPLE_RATE;
+    let num_channels: u16 = 1;
+    let bits_per_sample: u16 = 16;
+    let block_align: u16 = num_channels * (bits_per_sample / 8);
+    let byte_rate: u32 = sample_rate * u32::from(block_align);
+    let data_bytes = (pcm.len().saturating_mul(2)).min(u32::MAX as usize) as u32;
+    let riff_size = 36u32.saturating_add(data_bytes);
+
+    let mut out = Vec::with_capacity(44 + data_bytes as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&riff_size.to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&num_channels.to_le_bytes());
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&byte_rate.to_le_bytes());
+    out.extend_from_slice(&block_align.to_le_bytes());
+    out.extend_from_slice(&bits_per_sample.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_bytes.to_le_bytes());
+    for &sample in pcm.iter().take((data_bytes / 2) as usize) {
+        let clamped = if sample.is_finite() {
+            sample.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+        let s16 = (clamped * 32_767.0).round().clamp(-32_768.0, 32_767.0) as i16;
+        out.extend_from_slice(&s16.to_le_bytes());
+    }
+    out
+}
+
+/// Computes duration in milliseconds from a decoded 48 kHz mono PCM buffer.
+fn pcm_duration_ms(pcm: &[f32]) -> u32 {
+    if pcm.is_empty() {
+        return 0;
+    }
+    let ms = ((pcm.len() as u64).saturating_mul(1000)
+        / u64::from(super::audio_io::SOUNDBOARD_SAMPLE_RATE))
+    .min(u32::MAX as u64) as u32;
+    ms.max(1)
+}
+
+/// Caps decoded PCM to [`MAX_CALL_EVENT_PCM_SAMPLES`] for bounded background preload memory.
+fn bound_call_event_pcm(mut pcm: Vec<f32>) -> Arc<[f32]> {
+    if pcm.len() > MAX_CALL_EVENT_PCM_SAMPLES {
+        pcm.truncate(MAX_CALL_EVENT_PCM_SAMPLES);
+    }
+    Arc::from(pcm)
+}
+
+/// Validates magic bytes and atomically writes a unique call-event audio file inside `dir`.
+pub fn write_call_event_bytes_atomic(
+    dir: &Path,
+    slot: CallEventSlotKind,
+    ext: &str,
+    bytes: &[u8],
+) -> Result<String, String> {
+    let Some(magic_ext) = validate_audio_magic(bytes) else {
+        return Err("Invalid audio data.".to_owned());
+    };
+    let final_ext = if magic_ext == "ogg" && ext.eq_ignore_ascii_case("opus") {
+        "opus"
+    } else {
+        magic_ext
+    };
+    let filename = format!("{}-{}.{}", slot.key(), uuid::Uuid::new_v4(), final_ext);
+    if !is_safe_rel_filename(&filename) {
+        return Err("Generated invalid cache filename.".to_owned());
+    }
+    write_bytes_atomic(dir, &filename, bytes)?;
+    Ok(filename)
+}
+
+/// Removes `cached_file` from `dir` only if it is a safe relative filename and neither slot references it.
+pub fn remove_call_event_file_if_unreferenced(
+    lib: &PrivateSoundLibrary,
+    dir: &Path,
+    cached_file: &str,
+) -> bool {
+    if !is_safe_rel_filename(cached_file) || lib.call_event_sounds.references_file(cached_file) {
+        return false;
+    }
+    let Some(path) = resolve_call_event_path(dir, cached_file) else {
+        return false;
+    };
+    if !path.is_file() {
+        return false;
+    }
+    std::fs::remove_file(path).is_ok()
+}
+
+/// Validates, decodes, bounds, and atomically caches an online sound for a call-event slot.
+pub fn cache_online_call_event_sound(
+    dir: &Path,
+    slot: CallEventSlotKind,
+    item: &OnlineSoundItem,
+    bytes: &[u8],
+    ext: &str,
+) -> Result<(CallEventSoundSlot, Arc<[f32]>), String> {
+    if bytes.is_empty() {
+        return Err("Downloaded audio is empty.".to_owned());
+    }
+    if bytes.len() > super::contract::MAX_ONLINE_DOWNLOAD_BYTES {
+        return Err("Audio exceeds 10 MiB limit.".to_owned());
+    }
+    let Some(magic_ext) = validate_audio_magic(bytes) else {
+        return Err("Downloaded response is not valid audio.".to_owned());
+    };
+    let pcm_raw = dc_voice::decode_audio_to_48k_mono(bytes, Some(if ext.is_empty() { magic_ext } else { ext }))
+        .map_err(|e| e.to_owned())?;
+    if pcm_raw.is_empty() {
+        return Err("Audio contains no playable samples.".to_owned());
+    }
+    let duration_ms = pcm_duration_ms(&pcm_raw);
+    let pcm = bound_call_event_pcm(pcm_raw);
+    let cached_file = write_call_event_bytes_atomic(dir, slot, ext, bytes)?;
+    // Never persist short-lived signed URLs or endpoints.
+    let source_url = if item.signed_url_endpoint.is_none() && !item.audio_url.trim().is_empty() {
+        Some(item.audio_url.clone())
+    } else {
+        None
+    };
+    let mut cfg = CallEventSoundSlot {
+        enabled: true,
+        sound_id: Some(item.fingerprint()),
+        title: item.title.clone(),
+        source_url,
+        cached_file: Some(cached_file),
+        duration_ms,
+        gain: 1.0,
+    };
+    cfg.sanitized();
+    Ok((cfg, pcm))
+}
+
+/// Caches an independent snapshot of a local My Sounds entry honoring trim, fades, and effective gain.
+/// Plays once even if the source loops; leaves the source file untouched; avoids double gain/norm.
+pub fn cache_private_call_event_snapshot(
+    dir: &Path,
+    private_dir: &Path,
+    slot: CallEventSlotKind,
+    entry: &PrivateSoundEntry,
+) -> Result<(CallEventSoundSlot, Arc<[f32]>), String> {
+    let src_path = resolve_sound_path(private_dir, entry)
+        .ok_or_else(|| "Invalid source sound path.".to_owned())?;
+    let analysis = super::audio_io::decode_and_analyze_file(&src_path)?;
+    let spec = dc_voice::SoundboardPlaySpec {
+        sound_id: entry.id.clone(),
+        name: entry.name.clone(),
+        trim_start_ms: entry.trim_start_ms,
+        trim_end_ms: entry.trim_end_ms,
+        fade_in_ms: entry.fade_in_ms,
+        fade_out_ms: entry.fade_out_ms,
+        gain: entry.effective_gain(),
+        loop_enabled: false,
+        mix_mode: dc_voice::SoundboardMixMode::Replace,
+    };
+    let rendered = dc_voice::render_trimmed_pcm(&analysis.pcm_48k_mono, &spec);
+    if rendered.is_empty() {
+        return Err("Selected audio trim is empty.".to_owned());
+    }
+    let duration_ms = pcm_duration_ms(&rendered);
+    // Use lossless PCM WAV for short clips (<= 15 s) and compact Ogg Opus for longer clips.
+    let (bytes, ext) = if rendered.len() <= super::audio_io::SOUNDBOARD_SAMPLE_RATE as usize * 15 {
+        (encode_wav_i16_48k_mono(&rendered), "wav")
+    } else {
+        let opus = dc_voice::encode_ogg_opus_48k_mono(&rendered, 96_000)
+            .map_err(|e| format!("Could not encode snapshot: {e}"))?;
+        (opus, "ogg")
+    };
+    let cached_file = write_call_event_bytes_atomic(dir, slot, ext, &bytes)?;
+    let pcm = bound_call_event_pcm(rendered);
+    let mut cfg = CallEventSoundSlot {
+        enabled: true,
+        sound_id: Some(local_sound_identity(&entry.id)),
+        title: entry.name.clone(),
+        source_url: None,
+        cached_file: Some(cached_file),
+        duration_ms,
+        // Effective gain and auto-normalization are already baked into the snapshot.
+        gain: 1.0,
+    };
+    cfg.sanitized();
+    Ok((cfg, pcm))
+}
+
+/// Loads and decodes a cached call-event audio file from `dir` without touching the network.
+pub fn load_call_event_pcm(dir: &Path, slot: &CallEventSoundSlot) -> Result<Arc<[f32]>, String> {
+    let filename = slot
+        .cached_file
+        .as_deref()
+        .ok_or_else(|| "No cached call-event file.".to_owned())?;
+    let path = resolve_call_event_path(dir, filename)
+        .ok_or_else(|| "Unsafe call-event cache path.".to_owned())?;
+    let bytes = std::fs::read(&path).map_err(|e| format!("Could not read cached sound: {e}"))?;
+    let ext = path.extension().and_then(|e| e.to_str());
+    let pcm_raw = dc_voice::decode_audio_to_48k_mono(&bytes, ext).map_err(|e| e.to_owned())?;
+    if pcm_raw.is_empty() {
+        return Err("Cached audio is empty.".to_owned());
+    }
+    Ok(bound_call_event_pcm(pcm_raw))
 }
 
 /// Persists `lib` into `storage.json` under [`PRIVATE_SOUNDBOARD_STORAGE_KEY`].
@@ -855,5 +1081,190 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn call_events_paths_and_orphan_protection() {
+        let dir = temp_dir("ce-orphan");
+        let ce_dir = dir.join(CALL_EVENTS_DIR_NAME);
+        std::fs::create_dir_all(&ce_dir).unwrap();
+        let ce_file = ce_dir.join("join-keep.wav");
+        std::fs::write(&ce_file, FAKE_WAV).unwrap();
+
+        assert!(resolve_call_event_path(&ce_dir, "join-keep.wav").is_some());
+        assert!(resolve_call_event_path(&ce_dir, "../join-keep.wav").is_none());
+        assert!(resolve_call_event_path(&ce_dir, "sub/join-keep.wav").is_none());
+        assert!(resolve_call_event_path(&ce_dir, "sub\\join-keep.wav").is_none());
+        assert!(resolve_call_event_path(&ce_dir, "C:join-keep.wav").is_none());
+        assert!(resolve_call_event_path(&ce_dir, "").is_none());
+
+        let lib = PrivateSoundLibrary::default();
+        assert_eq!(archive_orphans(&lib, &dir), 0);
+        assert_eq!(prune_orphan_files(&lib, &dir), 0);
+        assert!(ce_file.is_file(), "call_events/ must be protected from orphan cleanup");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn call_event_shared_file_protected_until_unreferenced() {
+        let dir = temp_dir("ce-shared");
+        let shared_name = "join-shared.wav";
+        let shared_path = dir.join(shared_name);
+        std::fs::write(&shared_path, FAKE_WAV).unwrap();
+
+        let mut lib = PrivateSoundLibrary::default();
+        lib.call_event_sounds.join.cached_file = Some(shared_name.to_owned());
+        lib.call_event_sounds.leave.cached_file = Some(shared_name.to_owned());
+
+        // Still referenced by both slots.
+        assert!(!remove_call_event_file_if_unreferenced(&lib, &dir, shared_name));
+        assert!(shared_path.is_file());
+
+        // Still referenced by Leave slot.
+        lib.call_event_sounds.join.cached_file = None;
+        assert!(!remove_call_event_file_if_unreferenced(&lib, &dir, shared_name));
+        assert!(shared_path.is_file());
+
+        // Unsafe filename rejected even when unreferenced.
+        assert!(!remove_call_event_file_if_unreferenced(&lib, &dir, "../escape.wav"));
+
+        // Now unreferenced by both slots: safe to delete.
+        lib.call_event_sounds.leave.cached_file = None;
+        assert!(remove_call_event_file_if_unreferenced(&lib, &dir, shared_name));
+        assert!(!shared_path.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn call_event_online_cache_validates_wav_and_rejects_html() {
+        let dir = temp_dir("ce-online");
+        let samples: Vec<f32> = (0..24_000)
+            .map(|i| 0.35 * (std::f32::consts::TAU * 440.0 * i as f32 / 48_000.0).sin())
+            .collect();
+        let wav = encode_wav_i16_48k_mono(&samples);
+        assert_eq!(&wav[..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+
+        let unsigned_item = OnlineSoundItem {
+            id: "test:1".to_owned(),
+            provider: super::super::contract::OnlineProviderKind::VoicemodTuna,
+            title: "Chime".to_owned(),
+            category: "SFX".to_owned(),
+            author: None,
+            accent_color: 0x5865F2,
+            audio_url: "https://cdn.example.com/chime.wav".to_owned(),
+            signed_url_endpoint: None,
+            plays: None,
+            duration_ms: None,
+        };
+        let (slot, pcm) = cache_online_call_event_sound(
+            &dir,
+            CallEventSlotKind::Join,
+            &unsigned_item,
+            &wav,
+            "wav",
+        )
+        .expect("valid wav caches");
+        assert!(slot.enabled);
+        assert!((480..=520).contains(&slot.duration_ms), "duration_ms={}", slot.duration_ms);
+        assert_eq!(slot.source_url.as_deref(), Some("https://cdn.example.com/chime.wav"));
+        assert!(!pcm.is_empty());
+
+        let signed_item = OnlineSoundItem {
+            signed_url_endpoint: Some("https://api.example.com/sign".to_owned()),
+            ..unsigned_item.clone()
+        };
+        let (signed_slot, _) = cache_online_call_event_sound(
+            &dir,
+            CallEventSlotKind::Leave,
+            &signed_item,
+            &wav,
+            "wav",
+        )
+        .expect("signed item caches without URL");
+        assert_eq!(signed_slot.source_url, None);
+
+        assert!(
+            cache_online_call_event_sound(
+                &dir,
+                CallEventSlotKind::Join,
+                &unsigned_item,
+                b"<html><body>403</body></html>",
+                "wav",
+            )
+            .is_err()
+        );
+        assert!(
+            cache_online_call_event_sound(
+                &dir,
+                CallEventSlotKind::Join,
+                &unsigned_item,
+                b"",
+                "wav",
+            )
+            .is_err()
+        );
+        assert!(
+            cache_online_call_event_sound(
+                &dir,
+                CallEventSlotKind::Join,
+                &unsigned_item,
+                b"RIFF\x00\x00\x00\x00WAVEcorrupt",
+                "wav",
+            )
+            .is_err()
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn call_event_private_snapshot_honors_trim_gain_once_and_keeps_source() {
+        let root = temp_dir("ce-private");
+        let private_dir = root.join("private_soundboard");
+        let ce_dir = private_dir.join(CALL_EVENTS_DIR_NAME);
+        std::fs::create_dir_all(&private_dir).unwrap();
+        std::fs::create_dir_all(&ce_dir).unwrap();
+
+        let one_sec: Vec<f32> = (0..48_000)
+            .map(|i| 0.4 * (std::f32::consts::TAU * 330.0 * i as f32 / 48_000.0).sin())
+            .collect();
+        let src_wav = encode_wav_i16_48k_mono(&one_sec);
+        let src_name = "src-clip.wav";
+        let src_path = private_dir.join(src_name);
+        std::fs::write(&src_path, &src_wav).unwrap();
+
+        let entry = PrivateSoundEntry {
+            id: "local-test-1".to_owned(),
+            name: "Trimmed Clip".to_owned(),
+            file_rel_path: src_name.to_owned(),
+            trim_start_ms: 200,
+            trim_end_ms: Some(700),
+            gain: 0.5,
+            auto_normalize: false,
+            loop_enabled: true,
+            ..PrivateSoundEntry::default()
+        };
+
+        let (slot, _pcm) = cache_private_call_event_snapshot(
+            &ce_dir,
+            &private_dir,
+            CallEventSlotKind::Leave,
+            &entry,
+        )
+        .expect("snapshot caches");
+        assert!(slot.enabled);
+        assert_eq!(slot.sound_id.as_deref(), Some("local:local-test-1"));
+        assert_eq!(slot.source_url, None);
+        assert!((slot.gain - 1.0).abs() < 1e-6, "gain must not be double-applied");
+        assert!((480..=520).contains(&slot.duration_ms), "duration_ms={}", slot.duration_ms);
+        assert_eq!(std::fs::read(&src_path).unwrap(), src_wav, "source file must remain untouched");
+
+        let reloaded = load_call_event_pcm(&ce_dir, &slot).expect("reloads cached snapshot");
+        assert!(!reloaded.is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

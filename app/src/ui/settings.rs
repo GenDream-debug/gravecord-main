@@ -1264,6 +1264,9 @@ impl Root {
     }
 
     pub(super) fn open_settings(&mut self, cx: &mut Context<Self>) {
+        if self.stores.current_user.is_none() {
+            self.user_navigated_before_cache = true;
+        }
         self.dismiss_high_contrast_badge_on_leave();
         self.full_profile = None;
         self.profile_editor = None;

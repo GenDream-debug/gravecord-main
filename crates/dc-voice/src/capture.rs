@@ -206,6 +206,20 @@ impl SendPacer {
         steps: &mut Vec<Step>,
         board: &mut crate::soundboard_tx::SoundboardTx,
     ) -> Option<Frame> {
+        self.tick_with_board_mic(input, sending, false, now, steps, board)
+    }
+
+    /// Same as [`Self::tick_with_board`], optionally zeroing live microphone speech frames
+    /// before mixing `SoundboardTx` (used during Leave Call sound grace period).
+    pub(crate) fn tick_with_board_mic(
+        &mut self,
+        input: &Receiver<Captured>,
+        sending: bool,
+        suppress_mic: bool,
+        now: Instant,
+        steps: &mut Vec<Step>,
+        board: &mut crate::soundboard_tx::SoundboardTx,
+    ) -> Option<Frame> {
         let due = self.due(now);
         self.behind += due;
         if !sending {
@@ -236,7 +250,12 @@ impl SendPacer {
                 Err(_) => break,
             };
             let board_active = board.queued();
-            if !board_active && captured.open && frame_is_silent(&captured.frame) {
+            if suppress_mic {
+                // Prevent microphone speech (including already-buffered frames) from transmitting
+                // while still letting the Leave Call clip mix onto outgoing audio.
+                captured.frame.fill(0.);
+                captured.open = false;
+            } else if !board_active && captured.open && frame_is_silent(&captured.frame) {
                 captured.open = false;
             }
             board.mix(&mut captured);
@@ -842,6 +861,40 @@ pub(crate) mod tests {
         assert!(
             steps.iter().all(|s| !matches!(s, Step::Voice { .. })),
             "silent mic frame must not be transmitted when soundboard is idle"
+        );
+    }
+
+    #[test]
+    fn suppress_mic_zeros_speech_while_keeping_soundboard_leave_clip() {
+        let (send, receive) = sync_channel::<Captured>(16);
+        let start = Instant::now();
+        let mut pacer = SendPacer::new(0);
+        let mut steps = Vec::new();
+        let controls = crate::Controls::new();
+        controls.board.set_tx_ready(true);
+        let clip: std::sync::Arc<[f32]> = vec![0.25; 960].into();
+        let spec = crate::SoundboardPlaySpec {
+            sound_id: "leave".into(),
+            name: "Leave".into(),
+            trim_start_ms: 0,
+            trim_end_ms: None,
+            fade_in_ms: 0,
+            fade_out_ms: 0,
+            gain: 1.0,
+            loop_enabled: false,
+            mix_mode: crate::SoundboardMixMode::Replace,
+        };
+        assert!(controls.try_send_soundboard_pcm(clip, spec, crate::sound::Handle::new()));
+        let mut board = crate::soundboard_tx::SoundboardTx::default();
+        board.update_session(&controls.board, true, false);
+
+        // Loud live microphone frame arrives while suppress_mic = true.
+        send.try_send(captured(0.85, true)).unwrap();
+        let sent = pacer.tick_with_board_mic(&receive, true, true, start, &mut steps, &mut board);
+        let frame = sent.expect("expected leave soundboard frame");
+        assert!(
+            frame.iter().all(|&s| (s - 0.25).abs() < 1e-4),
+            "expected only leave clip PCM without mic bleed"
         );
     }
 }

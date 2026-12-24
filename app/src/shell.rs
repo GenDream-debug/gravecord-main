@@ -27,6 +27,16 @@ pub enum Start {
     Preview(String),
 }
 
+/// How the start cache is handed to [`Shell::start_session`].
+pub(crate) enum PreloadedCache {
+    /// Background read finished (or was skipped); do not retry synchronously on the UI thread.
+    Ready(Option<crate::ui::start_cache::Cached>),
+    /// Background read is still in flight; open immediately and apply late if still valid.
+    Pending(tokio::sync::oneshot::Receiver<Option<crate::ui::start_cache::Cached>>),
+    /// Interactive sign-in (no preloader was started).
+    LoadSync,
+}
+
 enum Screen {
     Empty,
     Login(Entity<LoginView>),
@@ -40,7 +50,9 @@ pub struct Shell {
     /// The running session's network task; aborting it closes the gateway (`net::run` shuts it down on drop).
     session: Option<tokio::task::JoinHandle<()>>,
     token: Option<Token>,
+    session_gen: u64,
     _pump: Option<Task<()>>,
+    _late_cache: Option<Task<()>>,
     _art: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
     /// Capture builds never touch the credential store: a run with a test account must not drop the user's login.
@@ -52,10 +64,10 @@ pub struct Shell {
 }
 
 impl Shell {
-    pub fn new(
+    pub(crate) fn new(
         handle: Handle,
         start: Start,
-        cached: Option<crate::ui::start_cache::Cached>,
+        cache: PreloadedCache,
         session: Option<net::Session>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -66,7 +78,9 @@ impl Shell {
             screen: Screen::Empty,
             session: None,
             token: None,
+            session_gen: 0,
             _pump: None,
+            _late_cache: None,
             _art: None,
             _subscriptions: Vec::new(),
             persist: !cfg!(feature = "capture"),
@@ -94,7 +108,7 @@ impl Shell {
             window.on_close_request(hide);
         }
         match start {
-            Start::Token(token) => this.start_session(token, cached, session, window, cx),
+            Start::Token(token) => this.start_session(token, cache, session, window, cx),
             Start::Login => this.show_login(false, window, cx),
             Start::Preview(state) => {
                 this.show_login(true, window, cx);
@@ -216,11 +230,14 @@ impl Shell {
     fn start_session(
         &mut self,
         token: Token,
-        preloaded: Option<crate::ui::start_cache::Cached>,
+        cache: PreloadedCache,
         session: Option<net::Session>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.session_gen = self.session_gen.wrapping_add(1);
+        let expected_gen = self.session_gen;
+        self._late_cache = None;
         crate::ui::leave_login_theme();
         // A start with a stored login began its session before the window (`main.rs`); a sign in starts it here.
         let net::Session {
@@ -230,9 +247,14 @@ impl Shell {
             task,
         } = session.unwrap_or_else(|| net::Session::start(&self.handle, token.clone()));
         let account = crate::ui::start_cache::token_account(token.expose());
-        let cached = preloaded
-            .filter(|cached| cached.account() == account)
-            .or_else(|| crate::ui::start_cache::load(account));
+        let (cached, late_rx) = match cache {
+            PreloadedCache::Ready(preloaded) => (
+                preloaded.filter(|cached| cached.account() == account),
+                None,
+            ),
+            PreloadedCache::Pending(rx) => (None, Some(rx)),
+            PreloadedCache::LoadSync => (crate::ui::start_cache::load(account), None),
+        };
         self.session = Some(task);
         self.token = Some(token);
         let mut cached = cached;
@@ -289,6 +311,24 @@ impl Shell {
             }),
         ];
         self.screen = Screen::Main(root);
+        if let Some(rx) = late_rx {
+            self._late_cache = Some(cx.spawn_in(window, async move |this, cx| {
+                let Ok(Some(late)) = rx.await else {
+                    return;
+                };
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if this.session_gen != expected_gen || late.account() != account {
+                        return;
+                    }
+                    if let Screen::Main(root) = &this.screen {
+                        let root = root.clone();
+                        root.update(cx, |root, cx| {
+                            let _ = root.apply_late_cache(late, window, cx);
+                        });
+                    }
+                });
+            }));
+        }
         self._pump = Some(cx.spawn_in(window, async move |this, cx| {
             while let Some(first) = update_rx.recv().await {
                 let mut batch = Vec::with_capacity(16);
@@ -319,6 +359,8 @@ impl Shell {
     /// Ends the session and shows the login screen. `server`: the user asked to log out, so the token is retired at
     /// Discord too; a token Discord already refused is only dropped here.
     fn end_session(&mut self, server: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.session_gen = self.session_gen.wrapping_add(1);
+        self._late_cache = None;
         self.close_account_session(cx);
         if let Some(session) = self.session.take() {
             session.abort();
@@ -446,6 +488,8 @@ impl Shell {
             return;
         }
         self.close_account_session(cx);
+        self.session_gen = self.session_gen.wrapping_add(1);
+        self._late_cache = None;
         if let Some(session) = self.session.take() {
             session.abort();
         }
@@ -507,6 +551,8 @@ impl Shell {
             return;
         };
         self.close_account_session(cx);
+        self.session_gen = self.session_gen.wrapping_add(1);
+        self._late_cache = None;
         if let Some(session) = self.session.take() {
             session.abort();
         }
@@ -542,7 +588,7 @@ impl Shell {
                 }
             });
         }
-        self.start_session(token, None, None, window, cx);
+        self.start_session(token, PreloadedCache::LoadSync, None, window, cx);
     }
 }
 
@@ -561,8 +607,12 @@ impl Render for Shell {
         };
         let content = div()
             .size_full()
+            .capture_any_mouse_down(|_, _, _| {
+                crate::start_trace::mark("first_input_response");
+            })
             // Ctrl+Q quits on Linux, as the official client's application menu does there.
             .capture_key_down(|event, _, cx| {
+                crate::start_trace::mark("first_input_response");
                 if cfg!(target_os = "linux") && quits(&event.keystroke) {
                     cx.stop_propagation();
                     cx.quit();

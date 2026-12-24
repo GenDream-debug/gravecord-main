@@ -16,7 +16,7 @@ use gpui::{
 /// Number of vertical bars drawn in the real waveform strip.
 const MINI_WAVEFORM_BARS: usize = 32;
 /// Card height in pixels for consistent 3-column studio rhythm.
-const TILE_HEIGHT: f32 = 114.;
+const TILE_HEIGHT: f32 = 128.;
 
 /// Truncates a label cleanly to at most `max_chars` characters with an ellipsis.
 fn truncate_title(s: &str, max_chars: usize) -> String {
@@ -52,6 +52,71 @@ impl Render for ActionTooltip {
             .text_color(gpui::white())
             .shadow_sm()
             .child(self.0)
+    }
+}
+
+/// Dark rounded tooltip pill supporting dynamic full titles.
+pub(super) struct DynamicTooltip(pub SharedString);
+
+impl Render for DynamicTooltip {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .max_w(px(320.))
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .bg(rgba(0x1112_14F2))
+            .border_1()
+            .border_color(rgba(0xFFFF_FF1A))
+            .text_size(px(11.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(gpui::white())
+            .shadow_sm()
+            .child(self.0.clone())
+    }
+}
+
+/// Renders one compact `JOIN` or `LEAVE` assignment badge, visually muted when Off.
+pub(super) fn render_call_event_badge(label: &'static str, enabled: bool) -> AnyElement {
+    let (bg, border, fg) = if !enabled {
+        (rgba(0xFFFF_FF10), rgba(0xFFFF_FF24), rgba(0xB5BA_C1AA))
+    } else if label == "JOIN" {
+        (rgba(0x3BA5_5D38), rgba(0x57F2_8799), rgba(0x57F2_87FF))
+    } else {
+        (rgba(0xED42_4538), rgba(0xED42_4599), rgba(0xFF9E_9FFF))
+    };
+    div()
+        .px(px(4.5))
+        .py(px(1.))
+        .rounded(px(4.))
+        .flex_shrink_0()
+        .whitespace_nowrap()
+        .bg(bg)
+        .border_1()
+        .border_color(border)
+        .text_size(px(8.5))
+        .font_weight(FontWeight::BOLD)
+        .text_color(fg)
+        .child(label)
+        .into_any_element()
+}
+
+/// Computes high-contrast waveform bar color across warm and dark accent colors.
+pub(super) fn waveform_bar_color(accent: u32, is_playing: bool, is_loading: bool, played: bool) -> Rgba {
+    let r = ((accent >> 16) & 0xFF) as f32 / 255.0;
+    let g = ((accent >> 8) & 0xFF) as f32 / 255.0;
+    let b = (accent & 0xFF) as f32 / 255.0;
+    let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    // Slightly brighten dark accents so bars stay readable on dark cards.
+    let lift = if lum < 0.35 { 0.32 } else { 0.0 };
+    let boost = |c: f32| ((c + (1.0 - c) * lift) * 255.0).round().clamp(0.0, 255.0) as u32;
+    let lifted = (boost(r) << 16) | (boost(g) << 8) | boost(b);
+    if is_playing && !is_loading && played {
+        accent_rgba(lifted, 0xEE)
+    } else if is_playing {
+        accent_rgba(lifted, 0x5C)
+    } else {
+        accent_rgba(lifted, 0x42)
     }
 }
 
@@ -132,6 +197,7 @@ pub(in crate::ui) fn render_sound_tile<V: 'static>(
     snapshot: &SoundboardPlaybackSnapshot,
     in_call: bool,
     hotkey_label: Option<&str>,
+    call_badges: (Option<bool>, Option<bool>),
     on_action: impl Fn(&mut V, SoundboardUiAction, &mut Window, &mut Context<V>) + Clone + 'static,
     cx: &mut Context<V>,
 ) -> AnyElement {
@@ -244,10 +310,10 @@ pub(in crate::ui) fn render_sound_tile<V: 'static>(
     } else {
         div()
             .absolute()
-            .left(px(9.))
-            .right(px(9.))
-            .bottom(px(2.))
-            .h(px(22.))
+            .left(px(10.))
+            .right(px(10.))
+            .bottom(px(4.))
+            .h(px(20.))
             .flex()
             .flex_row()
             .items_end()
@@ -255,14 +321,13 @@ pub(in crate::ui) fn render_sound_tile<V: 'static>(
             .gap(px(1.5))
             .children(levels.into_iter().enumerate().map(|(idx, level)| {
                 let bar_ratio = (idx as f32 + 0.5) / MINI_WAVEFORM_BARS as f32;
-                let bar_color = if is_playing && !is_loading && bar_ratio <= played_ratio {
-                    accent_rgba(accent, 0xA8)
-                } else if is_playing {
-                    accent_rgba(accent, 0x36)
-                } else {
-                    accent_rgba(accent, 0x24)
-                };
-                let bar_h = (level * 20.).max(2.);
+                let bar_color = waveform_bar_color(
+                    accent,
+                    is_playing,
+                    is_loading,
+                    bar_ratio <= played_ratio,
+                );
+                let bar_h = (level * 18.).max(2.);
                 div().flex_1().h(px(bar_h)).rounded(px(1.5)).bg(bar_color)
             }))
             .into_any_element()
@@ -414,12 +479,32 @@ pub(in crate::ui) fn render_sound_tile<V: 'static>(
             )))
         });
 
-    // Middle: clean 2-line truncated title (no nested overflow_hidden).
+    let has_call_badges = call_badges.0.is_some() || call_badges.1.is_some();
+    let badge_row = has_call_badges.then(|| {
+        div()
+            .relative()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.))
+            .flex_shrink_0()
+            .when_some(call_badges.0, |this, on| {
+                this.child(render_call_event_badge("JOIN", on))
+            })
+            .when_some(call_badges.1, |this, on| {
+                this.child(render_call_event_badge("LEAVE", on))
+            })
+    });
+
+    // Middle: consistent 2-line truncated title with full-title tooltip.
+    let full_title: SharedString = entry.name.clone().into();
     let title_row = div()
+        .id(SharedString::from(format!("psb-title-{id}")))
         .relative()
         .w_full()
         .min_w_0()
-        .max_h(px(32.))
+        .h(px(32.))
+        .overflow_hidden()
         .line_height(px(15.5))
         .text_size(px(12.5))
         .font_weight(FontWeight::SEMIBOLD)
@@ -428,6 +513,7 @@ pub(in crate::ui) fn render_sound_tile<V: 'static>(
         } else {
             color("--text-default")
         })
+        .tooltip(move |_, cx| cx.new(|_| DynamicTooltip(full_title.clone())).into())
         .child(truncate_title(&entry.name, 38));
 
     // Upper unobstructed 1-click play surface.
@@ -437,13 +523,13 @@ pub(in crate::ui) fn render_sound_tile<V: 'static>(
         .flex()
         .flex_col()
         .justify_start()
-        .gap(px(6.))
+        .gap(px(4.))
         .flex_1()
         .min_h_0()
         .w_full()
         .px(px(10.))
-        .pt(px(9.))
-        .pb(px(10.))
+        .pt(px(6.))
+        .pb(px(6.))
         .rounded_t(px(10.))
         .border_t_2()
         .border_color(accent_rgba(accent, 0xCC))
@@ -465,6 +551,7 @@ pub(in crate::ui) fn render_sound_tile<V: 'static>(
         .when_some(tint_sweep, |this, sweep| this.child(sweep))
         .child(waveform_bg)
         .child(top_row)
+        .when_some(badge_row, |this, row| this.child(row))
         .child(title_row)
         .when_some(progress_bar, |this, bar| this.child(bar));
 

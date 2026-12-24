@@ -266,6 +266,26 @@ struct WriterSync {
 }
 
 static WRITER: OnceLock<WriterSync> = OnceLock::new();
+static DIRTY_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static FLUSHED_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Monotonic generation of the latest in-memory storage mutation scheduled for disk.
+pub fn dirty_generation() -> u64 {
+    if cfg!(test) {
+        0
+    } else {
+        DIRTY_GEN.load(Ordering::Acquire)
+    }
+}
+
+/// Monotonic generation last successfully written and renamed to `storage.json`.
+pub fn flushed_generation() -> u64 {
+    if cfg!(test) {
+        0
+    } else {
+        FLUSHED_GEN.load(Ordering::Acquire)
+    }
+}
 
 fn writer_sync() -> &'static WriterSync {
     WRITER.get_or_init(|| {
@@ -359,6 +379,7 @@ fn writer_loop() {
         if let Ok(mut state) = sync.state.lock() {
             if saved {
                 state.flushed_gen = state.flushed_gen.max(target_gen);
+                FLUSHED_GEN.fetch_max(state.flushed_gen, Ordering::Release);
             } else if state.dirty_gen == target_gen {
                 // A failed replace is still dirty. Avoid a tight loop on a read-only disk.
                 state.deadline = Some(Instant::now() + Duration::from_secs(5));
@@ -410,6 +431,7 @@ fn schedule_write() {
     if let Ok(mut state) = sync.state.lock() {
         let wake = state.dirty_gen == state.flushed_gen || state.latest.is_none();
         state.schedule(Instant::now());
+        DIRTY_GEN.fetch_max(state.dirty_gen, Ordering::Release);
         if wake {
             sync.cv.notify_all();
         }

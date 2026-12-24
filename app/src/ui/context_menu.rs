@@ -606,6 +606,8 @@ pub(super) enum Act {
     PrivateSoundDuplicate,
     PrivateSoundExport,
     PrivateSoundDelete,
+    PrivateSoundSetJoinCall,
+    PrivateSoundSetLeaveCall,
     /// Not in the pinned client: Ghosted (`plugin_hooks/ghosted.rs`).
     PluginUnghostDm,
     /// Not in the pinned client: GuildPickerDumper (`plugin_hooks/guild_picker_dumper.rs`).
@@ -668,7 +670,7 @@ impl Act {
     /// Every row kind once (`Correction` with its first index). `ordinal` is an exhaustive match, so adding a variant
     /// without listing it here fails the build or the `act_list_is_complete` test.
     #[cfg(test)]
-    pub(super) const ALL: [Act; 280] = [
+    pub(super) const ALL: [Act; 282] = [
         Act::InventoryAbout,
         Act::CopyApplicationId,
         Act::InventoryHide,
@@ -911,6 +913,8 @@ impl Act {
         Act::PrivateSoundDuplicate,
         Act::PrivateSoundExport,
         Act::PrivateSoundDelete,
+        Act::PrivateSoundSetJoinCall,
+        Act::PrivateSoundSetLeaveCall,
         Act::PluginUnghostDm,
         Act::PluginDumpGuildEmojis,
         Act::PluginDumpGuildStickers,
@@ -1205,6 +1209,8 @@ impl Act {
             Act::PrivateSoundDuplicate => 276,
             Act::PrivateSoundExport => 277,
             Act::PrivateSoundDelete => 278,
+            Act::PrivateSoundSetJoinCall => 280,
+            Act::PrivateSoundSetLeaveCall => 281,
             Act::PluginGcAddSub => 241,
             Act::PluginGcCopyUrl => 242,
             Act::PluginGcRenameCollection => 243,
@@ -1370,6 +1376,8 @@ pub(super) fn status(act: Act) -> Status {
         | Act::PrivateSoundDuplicate
         | Act::PrivateSoundExport
         | Act::PrivateSoundDelete
+        | Act::PrivateSoundSetJoinCall
+        | Act::PrivateSoundSetLeaveCall
         | Act::PluginUnghostDm
         | Act::PluginDumpGuildEmojis
         | Act::PluginDumpGuildStickers
@@ -5907,6 +5915,15 @@ impl Root {
                     Entry::Row(Row::new(Act::PrivateSoundPreview, "Preview Locally")),
                     Entry::Separator,
                     Entry::Row(Row::new(
+                        Act::PrivateSoundSetJoinCall,
+                        "Set as Join Call sound",
+                    )),
+                    Entry::Row(Row::new(
+                        Act::PrivateSoundSetLeaveCall,
+                        "Set as Leave Call sound",
+                    )),
+                    Entry::Separator,
+                    Entry::Row(Row::new(
                         Act::PrivateSoundShareCurrent,
                         "Share to Current Chat",
                     )),
@@ -7768,13 +7785,15 @@ impl Root {
                 | Act::PrivateSoundEdit
                 | Act::PrivateSoundDuplicate
                 | Act::PrivateSoundExport
-                | Act::PrivateSoundDelete,
+                | Act::PrivateSoundDelete
+                | Act::PrivateSoundSetJoinCall
+                | Act::PrivateSoundSetLeaveCall,
                 Target::PrivateSound,
             ) => {
                 let Some(id) = self.context.private_sound_id.take() else {
                     return;
                 };
-                use crate::soundboard::contract::SoundboardUiAction;
+                use crate::soundboard::contract::{CallEventSlotKind, SoundboardUiAction};
                 let action = match act {
                     Act::PrivateSoundPlay => SoundboardUiAction::PlayInCall(id),
                     Act::PrivateSoundPreview => SoundboardUiAction::PreviewLocal(id),
@@ -7784,6 +7803,14 @@ impl Root {
                     Act::PrivateSoundDuplicate => SoundboardUiAction::Duplicate(id),
                     Act::PrivateSoundExport => SoundboardUiAction::ExportFile(id),
                     Act::PrivateSoundDelete => SoundboardUiAction::Delete(id),
+                    Act::PrivateSoundSetJoinCall => SoundboardUiAction::SetCallEventFromPrivate {
+                        slot: CallEventSlotKind::Join,
+                        sound_id: id,
+                    },
+                    Act::PrivateSoundSetLeaveCall => SoundboardUiAction::SetCallEventFromPrivate {
+                        slot: CallEventSlotKind::Leave,
+                        sound_id: id,
+                    },
                     _ => return,
                 };
                 self.dispatch_soundboard_action(action, window, cx);

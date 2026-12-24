@@ -978,6 +978,16 @@ pub(super) struct PrivateState {
     pub(super) slider_bounds: slider::SliderBoundsMap,
     pub(super) play_gen: u64,
     pub(super) backfilled_ids: HashSet<String>,
+    pub(super) call_event_revs: [u64; 2],
+    pub(super) call_event_loading: [bool; 2],
+    pub(super) call_event_error: [Option<String>; 2],
+    pub(super) call_event_pcm: [Option<Arc<[f32]>>; 2],
+    pub(super) call_events_preloaded: bool,
+    pub(super) pending_call_event_cleanups: Vec<(String, u64)>,
+    pub(super) call_event_lifecycle: crate::soundboard::call_events::CallEventLifecycle,
+    pub(super) call_event_join_handle: Option<Handle>,
+    pub(super) call_event_leave_handle: Option<Handle>,
+    pub(super) preview_call_event_slot: Option<crate::soundboard::contract::CallEventSlotKind>,
 }
 
 impl Default for PrivateState {
@@ -1011,6 +1021,16 @@ impl Default for PrivateState {
             slider_bounds: slider::SliderBoundsMap::default(),
             play_gen: 0,
             backfilled_ids: HashSet::new(),
+            call_event_revs: [0, 0],
+            call_event_loading: [false, false],
+            call_event_error: [None, None],
+            call_event_pcm: [None, None],
+            call_events_preloaded: false,
+            pending_call_event_cleanups: Vec::new(),
+            call_event_lifecycle: crate::soundboard::call_events::CallEventLifecycle::new(),
+            call_event_join_handle: None,
+            call_event_leave_handle: None,
+            preview_call_event_slot: None,
         }
     }
 }
@@ -1827,6 +1847,10 @@ impl Root {
         self.cancel_injected();
         self.soundboard.stop_all();
         self.private_stop_all(true);
+        if self.soundboard.private.call_event_lifecycle.abort_leaving() {
+            self.finish_leave_voice(cx);
+            return;
+        }
         cx.notify();
     }
 
@@ -1989,6 +2013,43 @@ impl Root {
             && !self.tx_allowed()
         {
             self.cancel_injected();
+        }
+        if self
+            .soundboard
+            .private
+            .call_event_lifecycle
+            .is_leaving_with_new_sound()
+            && (!crate::plugin_on!("ExternalSoundboard")
+                || !self
+                    .soundboard
+                    .private
+                    .library
+                    .call_event_sounds
+                    .leave
+                    .enabled)
+        {
+            self.soundboard.private.call_event_lifecycle.abort_leaving();
+            if let Some(call) = &self.call {
+                call.controls.set_mic_muted_only(false);
+            }
+            if let Some(h) = self.soundboard.private.call_event_leave_handle.take() {
+                h.stop();
+            }
+            let _ = self.requests.send(Request::VoiceState {
+                guild: self.call.as_ref().map_or(0, |c| c.guild),
+                channel: None,
+                self_mute: self.engine_mute(),
+                self_deaf: self.self_deaf,
+                self_video: false,
+                flags: 0,
+            });
+            if let Some(call) = self.call.take() {
+                call.controls.set_video_sink(None);
+                call.controls.disconnect();
+            }
+            self.soundboard_echo.set_channel(None);
+            self.soundboard_stop();
+            self.voice_call_ended();
         }
         let call = self
             .call
@@ -3003,7 +3064,8 @@ impl Root {
                             div()
                                 .flex_none()
                                 .w_full()
-                                .px(px(4.))
+                                .pl(px(4.))
+                                .pr(px(18.))
                                 .pt(px(6.))
                                 .pb(px(10.))
                                 .flex()
@@ -3386,6 +3448,12 @@ impl Root {
                             snapshot: &snap,
                             in_call: self.call.is_some(),
                             scroll: self.soundboard.private.online.scroll.clone(),
+                            call_events: &self.soundboard.private.library.call_event_sounds,
+                            call_event_loading: self.soundboard.private.call_event_loading,
+                            call_event_error: [
+                                &self.soundboard.private.call_event_error[0],
+                                &self.soundboard.private.call_event_error[1],
+                            ],
                         };
                         online_tab::render_online_tab(
                             online_props,

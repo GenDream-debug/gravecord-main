@@ -296,6 +296,16 @@ impl Controls {
         self.state
             .send_if_modified(|state| std::mem::replace(&mut state.self_mute, muted) != muted);
     }
+    /// Suppresses live microphone audio without stopping `SoundboardTx` playback
+    /// (used to keep mic speech out of Leave Call grace periods).
+    pub fn set_mic_muted_only(&self, muted: bool) {
+        self.state.send_if_modified(|state| {
+            std::mem::replace(&mut state.mic_muted_only, muted) != muted
+        });
+    }
+    pub fn mic_muted_only(&self) -> bool {
+        self.state.borrow().mic_muted_only
+    }
     /// Stop playback and sending. The main gateway's voice state still has to report it.
     pub fn set_self_deaf(&self, deafened: bool) {
         if deafened {
@@ -312,6 +322,7 @@ impl Controls {
     }
     /// Close the voice connection. Leaving the channel itself is a main gateway voice state.
     pub fn disconnect(&self) {
+        self.board.set_tx_ready(false);
         self.stop_soundboard();
         self.state
             .send_if_modified(|state| !std::mem::replace(&mut state.disconnect, true));
@@ -332,6 +343,7 @@ impl Controls {
             state: Arc::new(
                 watch::channel(ControlState {
                     disconnect: false,
+                    mic_muted_only: false,
                     ..current
                 })
                 .0,

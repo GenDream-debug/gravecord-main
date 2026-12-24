@@ -122,6 +122,7 @@ pub(crate) enum BoardCmd {
 pub(crate) struct BoardChannel {
     queue: Mutex<VecDeque<BoardCmd>>,
     stop_gen: AtomicU64,
+    tx_ready: AtomicBool,
     telemetry: Mutex<SoundboardTelemetry>,
 }
 
@@ -136,10 +137,19 @@ impl BoardChannel {
         Self {
             queue: Mutex::new(VecDeque::with_capacity(MAX_LAYERS * 2)),
             stop_gen: AtomicU64::new(0),
+            tx_ready: AtomicBool::new(false),
             telemetry: Mutex::new(SoundboardTelemetry {
                 active: Vec::with_capacity(MAX_LAYERS),
             }),
         }
+    }
+
+    pub(crate) fn set_tx_ready(&self, ready: bool) {
+        self.tx_ready.store(ready, Ordering::Release);
+    }
+
+    pub(crate) fn tx_ready(&self) -> bool {
+        self.tx_ready.load(Ordering::Acquire)
     }
 
     pub(crate) fn push(&self, cmd: BoardCmd) {
@@ -235,6 +245,42 @@ impl Controls {
                 cancel,
             });
         }
+    }
+
+    /// True when the voice transport mixer is ready to accept outgoing soundboard PCM without blocking.
+    pub fn soundboard_tx_ready(&self) -> bool {
+        let state = self.state.borrow();
+        self.board.tx_ready() && !state.self_mute && !state.self_deaf && !state.disconnect
+    }
+
+    /// Enqueues pre-decoded 48 kHz mono PCM onto the multi-layer TX mixer and returns `true`
+    /// only if the mixer is ready and accepted the clip without blocking.
+    #[must_use]
+    pub fn try_send_soundboard_pcm(
+        &self,
+        pcm_48k_mono: Arc<[f32]>,
+        spec: SoundboardPlaySpec,
+        cancel: Handle,
+    ) -> bool {
+        if !spec.gain.is_finite()
+            || spec.gain <= 0.0
+            || pcm_48k_mono.is_empty()
+            || cancel.is_stopped()
+            || !self.soundboard_tx_ready()
+        {
+            return false;
+        }
+        let (start_idx, end_idx) =
+            trim_bounds(pcm_48k_mono.len(), spec.trim_start_ms, spec.trim_end_ms);
+        if end_idx <= start_idx {
+            return false;
+        }
+        self.board.push(BoardCmd::Play {
+            pcm: pcm_48k_mono,
+            spec,
+            cancel,
+        });
+        true
     }
 
     /// Enqueues pre-decoded 48 kHz mono PCM onto the multi-layer TX mixer.
@@ -407,6 +453,7 @@ impl SoundboardTx {
     /// their cancel handles), all active layers are flushed, and telemetry is cleared so no
     /// un-drainable silent layers ever remain in `self.layers`.
     pub fn update_session(&mut self, board: &BoardChannel, can_mix: bool, hard_flush: bool) {
+        board.set_tx_ready(can_mix && !hard_flush);
         self.cmds.clear();
         board.drain_into(&mut self.cmds);
         if hard_flush || !can_mix {
@@ -1551,5 +1598,41 @@ mod tests {
         // Verify signal energy survived round-trip.
         let energy = decoded.iter().map(|s| s * s).sum::<f32>() / decoded.len().max(1) as f32;
         assert!(energy > 0.03 && energy < 0.15, "round-trip energy {energy}");
+    }
+
+    #[test]
+    fn try_send_soundboard_pcm_checks_tx_ready_mute_deaf_and_inputs() {
+        let controls = Controls::new();
+        let pcm: Arc<[f32]> = vec![0.25; 960].into();
+        let spec = test_spec("ce", SoundboardMixMode::Replace);
+
+        // Not ready yet: rejected.
+        assert!(!controls.soundboard_tx_ready());
+        assert!(!controls.try_send_soundboard_pcm(pcm.clone(), spec.clone(), Handle::new()));
+
+        // Ready + valid: accepted.
+        controls.board.set_tx_ready(true);
+        assert!(controls.soundboard_tx_ready());
+        assert!(controls.try_send_soundboard_pcm(pcm.clone(), spec.clone(), Handle::new()));
+
+        // Self mute / deaf reject.
+        controls.set_self_mute(true);
+        assert!(!controls.try_send_soundboard_pcm(pcm.clone(), spec.clone(), Handle::new()));
+        controls.set_self_mute(false);
+        controls.set_self_deaf(true);
+        assert!(!controls.try_send_soundboard_pcm(pcm.clone(), spec.clone(), Handle::new()));
+        controls.set_self_deaf(false);
+
+        // Empty PCM or zero gain rejected.
+        assert!(!controls.try_send_soundboard_pcm(Arc::from([]), spec.clone(), Handle::new()));
+        let mut zero_gain = spec.clone();
+        zero_gain.gain = 0.0;
+        assert!(!controls.try_send_soundboard_pcm(pcm.clone(), zero_gain, Handle::new()));
+
+        // Invalid trim range rejected.
+        let mut bad_trim = spec;
+        bad_trim.trim_start_ms = 500;
+        bad_trim.trim_end_ms = Some(100);
+        assert!(!controls.try_send_soundboard_pcm(pcm, bad_trim, Handle::new()));
     }
 }

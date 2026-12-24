@@ -990,4 +990,47 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn call_events_cache_preserved_across_update_and_rollback() {
+        let dir = temp_dir("preserve-call-events");
+        let exe = dir.join("gravecord.exe");
+        let storage = dir.join("storage.json");
+        let ce_dir = dir.join("private_soundboard/call_events");
+        let staging = staging_dir_for(&dir);
+
+        assert!(!is_allowed_update_path(Path::new("private_soundboard/call_events/join-1.wav")));
+        std::fs::write(&exe, b"MZ_OLD").unwrap();
+        std::fs::write(&storage, br#"{"soundboard":{"call_events":true}}"#).unwrap();
+        std::fs::create_dir_all(&ce_dir).unwrap();
+        std::fs::write(ce_dir.join("join-1.wav"), b"RIFF_USER_JOIN").unwrap();
+
+        // Successful update must preserve call_events/.
+        std::fs::create_dir_all(staging.join("private_soundboard/call_events")).unwrap();
+        std::fs::write(staging.join("gravecord.exe"), pe()).unwrap();
+        std::fs::write(
+            staging.join("private_soundboard/call_events/join-1.wav"),
+            b"OVERWRITE",
+        )
+        .unwrap();
+        apply_portable_update(&exe, &staging, Some(&storage), || Ok(())).unwrap();
+        assert_eq!(
+            std::fs::read(ce_dir.join("join-1.wav")).unwrap(),
+            b"RIFF_USER_JOIN"
+        );
+
+        // Failed update rollback must also preserve call_events/.
+        let _ = std::fs::remove_dir_all(&staging);
+        std::fs::create_dir_all(staging.join("app/assets")).unwrap();
+        std::fs::write(staging.join("gravecord.exe"), pe()).unwrap();
+        std::fs::create_dir_all(dir.join("app")).unwrap();
+        std::fs::write(dir.join("app/assets"), b"BLOCK").unwrap();
+        std::fs::write(staging.join("app/assets/a.svg"), b"<svg/>").unwrap();
+        assert!(apply_portable_update(&exe, &staging, Some(&storage), || Ok(())).is_err());
+        assert_eq!(
+            std::fs::read(ce_dir.join("join-1.wav")).unwrap(),
+            b"RIFF_USER_JOIN"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

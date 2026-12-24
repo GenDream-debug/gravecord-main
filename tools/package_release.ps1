@@ -8,13 +8,28 @@ $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $repoRoot
 
+$cargoToml = Get-Content (Join-Path $repoRoot "app\Cargo.toml") -Raw
+$pkgVersion = ""
+if ($cargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
+    $pkgVersion = $Matches[1]
+}
 if (-not $Version) {
-    $cargoToml = Get-Content (Join-Path $repoRoot "app\Cargo.toml") -Raw
-    if ($cargoToml -match 'version\s*=\s*"([^"]+)"') {
-        $Version = "v$($Matches[1])"
+    if ($pkgVersion) {
+        $Version = "v$pkgVersion"
     } else {
         $Version = "build-$(Get-Date -Format 'yyyyMMdd')"
     }
+}
+if ($Version -match '^v(\d+\.\d+\.\d+)$') {
+    $tagSemver = $Matches[1]
+    if (-not $pkgVersion -or $pkgVersion -ne $tagSemver) {
+        throw "Version mismatch: tag '$Version' expects app/Cargo.toml version '$tagSemver', found '$pkgVersion'"
+    }
+    $env:GRAVECORD_BUILD_VERSION = $tagSemver
+}
+
+if ($env:OPENH264_NO_ASM -eq "1") {
+    throw "Refusing to build release with OPENH264_NO_ASM=1"
 }
 
 $env:GRAVECORD_BUILD_TAG = $Version
@@ -32,11 +47,15 @@ if ($extraPaths.Count -gt 0) {
     $env:PATH = ($extraPaths -join ";") + ";" + $env:PATH
 }
 
+if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
+    throw "NASM was not found on PATH; cannot build release with assembly enabled"
+}
+
 $vcvars = "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
 if (Test-Path $vcvars) {
-    cmd /c "`"$vcvars`" >nul && cargo +stable build -p gravecord --release"
+    cmd /c "`"$vcvars`" >nul && cargo +stable build -p gravecord --release --locked"
 } else {
-    cargo +stable build -p gravecord --release
+    cargo +stable build -p gravecord --release --locked
 }
 if ($LASTEXITCODE -ne 0) { throw "Release build failed with exit code $LASTEXITCODE" }
 
@@ -171,19 +190,42 @@ foreach ($f in $stagedFiles) {
 
 Compress-Archive -Path (Join-Path $stageDir "*") -DestinationPath $zipPath -CompressionLevel Optimal -Force
 
-# Post-zip verification against the exact archive entries.
+# Post-zip verification against the exact archive entries (strict allowlist + required files).
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
 try {
+    $hasExe = $false
+    $hasLicense = $false
+    $hasVcRuntime = $false
+    $hasAssets = $false
     foreach ($entry in $archive.Entries) {
         if (-not $entry.Name) { continue }
         $norm = $entry.FullName.Replace('\', '/').ToLowerInvariant()
+        $parts = $norm -split '/'
+        $name = $parts[-1]
         if ($norm -match '(^|/)(storage\.json(\.bak)?|local_cosmetics_cache|private_soundboard|sessions?|tokens|auth|cache|banners|logs)(/|$)' -or
             $norm -match '\.(db|db-wal|db-shm|sqlite|sqlite3|log|bak)$' -or
             ($norm.EndsWith('.exe') -and $norm -ne 'gravecord.exe')) {
             throw "Archive audit failed for entry: $($entry.FullName)"
         }
+        if ($parts.Count -eq 1) {
+            if ($name -eq 'gravecord.exe') { $hasExe = $true }
+            elseif ($name -eq 'license' -or $name -eq 'license.txt') { $hasLicense = $true }
+            elseif ($name -match $dllAllowPattern) {
+                if ($name -match '^vcruntime140.*\.dll$') { $hasVcRuntime = $true }
+            } else {
+                throw "Archive audit failed: unexpected root file '$($entry.FullName)'"
+            }
+        } elseif ($parts[0] -eq 'app' -and $parts[1] -eq 'assets') {
+            $hasAssets = $true
+        } else {
+            throw "Archive audit failed: unexpected path '$($entry.FullName)'"
+        }
     }
+    if (-not $hasExe) { throw "Archive audit failed: missing root gravecord.exe" }
+    if (-not $hasLicense) { throw "Archive audit failed: missing root LICENSE" }
+    if (-not $hasVcRuntime) { throw "Archive audit failed: missing VC++ 14.x runtime DLL" }
+    if (-not $hasAssets) { throw "Archive audit failed: missing app/assets/ entries" }
 } finally {
     $archive.Dispose()
 }

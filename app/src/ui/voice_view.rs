@@ -5848,11 +5848,13 @@ impl Root {
                     .child(self.with_tip(
                         "call-disconnect-tip",
                         Tip::text(
-                            dc_intl::tr(if stream {
-                                "Stop Watching"
+                            if stream {
+                                dc_intl::tr("Stop Watching")
+                            } else if self.is_leaving_with_sound() {
+                                "Disconnect now"
                             } else {
-                                "Disconnect"
-                            }),
+                                dc_intl::tr("Disconnect")
+                            },
                             Side::Top,
                         ),
                         self.header_stop(button, "call-end", cx),

@@ -23,7 +23,7 @@ impl Root {
     /// Leaves a call before the session ends under it (a dead token).
     pub fn leave_for_logout(&mut self, cx: &mut Context<Self>) {
         self.clips_end_session();
-        self.leave_voice(cx);
+        self.leave_voice_immediate(cx);
     }
 
     /// The account session ends under this view (Log Out, Switch Accounts, Add Account, a refused login), as `LOGOUT`
@@ -92,7 +92,7 @@ impl Root {
                         this.soundboard_logout();
                         // A call is left first, so the voice server sees the disconnect, not a dropped socket.
                         this.clips_end_session();
-                        this.leave_voice(cx);
+                        this.leave_voice_immediate(cx);
                         cx.emit(RootEvent::LogOut);
                     },
                 ),

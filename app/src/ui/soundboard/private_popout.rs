@@ -7,7 +7,7 @@
 
 use super::mixer_bar::render_mixer_bar;
 use super::slider::SliderBoundsMap;
-use super::tile::render_sound_tile;
+use super::tile::{ActionTooltip, render_sound_tile};
 use crate::editor::Editor;
 use crate::soundboard::contract::{
     HotkeyCombo, PrivateSoundEntry, PrivateSoundLibrary, SoundboardPlaybackSnapshot,
@@ -470,6 +470,7 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
                     }),
             )
             .when(!is_favorites, |this| {
+                let on_clean = on_action.clone();
                 this.child(
                     div()
                         .id("psb-add-btn")
@@ -493,6 +494,29 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
                         }))
                         .child(icon("sb_plus", 13., "--white"))
                         .child("Import"),
+                )
+                .child(
+                    div()
+                        .id("psb-clean-orphans")
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w(px(34.))
+                        .h(px(34.))
+                        .rounded(px(9.))
+                        .flex_shrink_0()
+                        .cursor_pointer()
+                        .bg(color("--background-mod-subtle"))
+                        .border_1()
+                        .border_color(rgba(0xFFFF_FF14))
+                        .hover(|style| style.bg(color("--interactive-background-hover")))
+                        .tooltip(|_, cx| {
+                            cx.new(|_| ActionTooltip("Clean orphan files")).into()
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            on_clean(this, SoundboardUiAction::CleanOrphans, window, cx);
+                        }))
+                        .child(icon("search_trash", 15., "--text-default")),
                 )
             });
 
@@ -586,30 +610,6 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
                             .child("+"),
                     )
                 })
-                .when(
-                    !is_favorites && !adding_category && !lib.sounds.is_empty(),
-                    |this| {
-                        let clean = on_action.clone();
-                        this.child(
-                            div()
-                                .id("psb-clean-orphans")
-                                .px(px(9.))
-                                .py(px(4.))
-                                .rounded(px(12.))
-                                .cursor_pointer()
-                                .whitespace_nowrap()
-                                .border_1()
-                                .border_color(rgba(0xFFFF_FF12))
-                                .hover(|style| style.bg(color("--interactive-background-hover")))
-                                .text_size(px(11.))
-                                .text_color(color("--text-muted"))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    clean(this, SoundboardUiAction::CleanOrphans, window, cx);
-                                }))
-                                .child("Clean orphan files"),
-                        )
-                    },
-                )
                 .when(!is_favorites && adding_category, |this| {
                     if let Some(editor) = new_category_editor.clone() {
                         let on_cat_add = on_action.clone();
@@ -814,11 +814,15 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
                     let mut row = div().flex().flex_row().gap(px(8.)).w_full();
                     for entry in chunk {
                         let hk_label = entry.hotkey.as_ref().map(format_hotkey);
+                        let call_badges = lib
+                            .call_event_sounds
+                            .badges_for_private(&entry.id, entry.source_fingerprint.as_deref());
                         row = row.child(div().flex_1().min_w_0().child(render_sound_tile(
                             entry,
                             snapshot,
                             in_call,
                             hk_label.as_deref(),
+                            call_badges,
                             on_action.clone(),
                             cx,
                         )));
@@ -857,7 +861,8 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
                             .flex_col()
                             .flex_none()
                             .w_full()
-                            .px(px(12.))
+                            .pl(px(12.))
+                            .pr(px(20.))
                             .pt(px(10.))
                             .pb(px(14.))
                             .gap(px(10.))

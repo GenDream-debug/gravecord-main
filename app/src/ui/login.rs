@@ -3004,6 +3004,7 @@ impl LoginView {
 
 impl Render for LoginView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::start_trace::mark("first_useful_frame");
         match self.want_focus.take() {
             Some(Wanted::Email) => window.focus(&self.email.focus_handle(cx), cx),
             Some(Wanted::Password) => window.focus(&self.password.focus_handle(cx), cx),

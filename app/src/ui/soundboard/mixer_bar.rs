@@ -6,6 +6,7 @@
 //!   interactive slider tracks with clickable mute toggle.
 
 use super::slider::{SliderBoundsMap, StudioSliderProps, render_studio_slider};
+use super::tile::ActionTooltip;
 use crate::soundboard::contract::{
     PrivateSoundLibrary, SoundboardDragTarget, SoundboardMixMode, SoundboardPlaybackSnapshot,
     SoundboardUiAction,
@@ -193,9 +194,19 @@ pub(in crate::ui) fn render_mixer_bar<V: 'static>(
                 )
                 .child(
                     div()
+                        .w(px(1.))
+                        .h(px(18.))
+                        .flex_shrink_0()
+                        .mx(px(2.))
+                        .bg(rgba(0xFFFF_FF18)),
+                )
+                .child(
+                    div()
                         .id("psb-mix-toggle")
                         .flex()
+                        .flex_row()
                         .items_center()
+                        .gap(px(5.))
                         .h(px(28.))
                         .px(px(9.))
                         .rounded(px(8.))
@@ -231,13 +242,27 @@ pub(in crate::ui) fn render_mixer_bar<V: 'static>(
                             cx.stop_propagation();
                             on_mix(this, SoundboardUiAction::SetMixMode(next_mix), window, cx);
                         }))
+                        .child(
+                            div()
+                                .w(px(6.))
+                                .h(px(6.))
+                                .rounded_full()
+                                .flex_shrink_0()
+                                .bg(if is_mix {
+                                    rgba(0x57F2_87FF)
+                                } else {
+                                    color("--text-muted")
+                                }),
+                        )
                         .child(if is_mix { "Overlap" } else { "Single" }),
                 )
                 .child(
                     div()
                         .id("psb-hk-toggle")
                         .flex()
+                        .flex_row()
                         .items_center()
+                        .gap(px(5.))
                         .h(px(28.))
                         .px(px(9.))
                         .rounded(px(8.))
@@ -278,6 +303,18 @@ pub(in crate::ui) fn render_mixer_bar<V: 'static>(
                                 cx,
                             );
                         }))
+                        .child(
+                            div()
+                                .w(px(6.))
+                                .h(px(6.))
+                                .rounded_full()
+                                .flex_shrink_0()
+                                .bg(if hk_enabled {
+                                    rgba(0x5865_F2FF)
+                                } else {
+                                    color("--text-muted")
+                                }),
+                        )
                         .child(if hk_enabled { "Hotkeys" } else { "Keys Off" }),
                 ),
         );
@@ -350,7 +387,7 @@ pub(in crate::ui) fn render_mixer_bar<V: 'static>(
                 .flex_shrink_0()
                 .bg(rgba(0xFFFF_FF14)),
         )
-        // Right column: Mute toggle + You (Monitor).
+        // Right column: grouped Mute toggle + You (Monitor).
         .child(
             div()
                 .flex()
@@ -360,7 +397,27 @@ pub(in crate::ui) fn render_mixer_bar<V: 'static>(
                 .flex_1()
                 .min_w_0()
                 .overflow_hidden()
-                .child(
+                .pl(px(6.))
+                .pr(px(4.))
+                .py(px(2.))
+                .rounded(px(8.))
+                .bg(if lib.monitor_muted {
+                    rgba(0xED42_4518)
+                } else {
+                    rgba(0xFFFF_FF06)
+                })
+                .border_1()
+                .border_color(if lib.monitor_muted {
+                    rgba(0xED42_4544)
+                } else {
+                    rgba(0xFFFF_FF0C)
+                })
+                .child({
+                    let tip_label = if lib.monitor_muted {
+                        "Unmute monitor"
+                    } else {
+                        "Mute monitor"
+                    };
                     div()
                         .id("psb-mon-mute")
                         .flex()
@@ -373,12 +430,12 @@ pub(in crate::ui) fn render_mixer_bar<V: 'static>(
                         .cursor_pointer()
                         .border_1()
                         .border_color(if lib.monitor_muted {
-                            rgba(0xED42_4566)
+                            rgba(0xED42_4588)
                         } else {
-                            rgba(0xFFFF_FF12)
+                            rgba(0xFFFF_FF14)
                         })
                         .bg(if lib.monitor_muted {
-                            rgba(0xED42_452E)
+                            rgba(0xED42_4538)
                         } else {
                             color("--background-mod-subtle")
                         })
@@ -389,6 +446,7 @@ pub(in crate::ui) fn render_mixer_bar<V: 'static>(
                         } else {
                             color("--text-default")
                         })
+                        .tooltip(move |_, cx| cx.new(|_| ActionTooltip(tip_label)).into())
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
@@ -398,8 +456,8 @@ pub(in crate::ui) fn render_mixer_bar<V: 'static>(
                             div().child("🔇").into_any_element()
                         } else {
                             icon("sb_speaker", 13., "--text-default").into_any_element()
-                        }),
-                )
+                        })
+                })
                 .child(render_studio_slider(
                     StudioSliderProps {
                         id: "psb-mon-vol",

@@ -834,7 +834,7 @@ impl Root {
     /// `c` of module 784578: `AGE_GATE_MODAL_CLOSE`, then the login (`transitionTo(LOGIN)`, the session ends here).
     pub(super) fn back_to_login(&mut self, cx: &mut Context<Self>) {
         self.birthday.modal = None;
-        self.leave_voice(cx);
+        self.leave_voice_immediate(cx);
         cx.emit(super::logout::RootEvent::LogOut);
     }
 

@@ -201,6 +201,9 @@ impl Credentials {
 pub(crate) struct ControlState {
     pub self_mute: bool,
     pub self_deaf: bool,
+    /// Suppresses live microphone capture/frames without flushing `SoundboardTx`
+    /// (used during the bounded Leave Call sound grace period).
+    pub mic_muted_only: bool,
     pub loopback: bool,
     pub disconnect: bool,
     /// Bumped when the camera wish or the video sink changed, so the loop looks at `Shared` again.
@@ -1549,7 +1552,7 @@ pub(crate) async fn run(
                 let control = *controls.borrow();
                 if let Some(audio) = &audio {
                     audio.set_ready(enabled || waiting);
-                    audio.set_controls(control.self_mute, control.self_deaf);
+                    audio.set_controls(control.self_mute || control.mic_muted_only, control.self_deaf);
                     audio.set_loopback(control.loopback);
                 }
                 // Every frame the worker captured goes out in order, on the microphone's timeline (`capture.rs`): a
@@ -1559,12 +1562,20 @@ pub(crate) async fn run(
                 let allow_local_board = !muted && !credentials.stage && !control.disconnect;
                 let can_mix = enabled && !waiting && !hard_flush;
                 soundboard_tx.update_session(&board, can_mix || (waiting && allow_local_board), hard_flush);
+                board.set_tx_ready(can_mix);
                 let mixing_board = soundboard_tx.queued();
                 send_steps.clear();
                 let latest = if waiting {
                     send_pacer.idle_with_board(&capture, allow_local_board, now.into_std(), &mut soundboard_tx)
                 } else {
-                    send_pacer.tick_with_board(&capture, enabled && !muted, now.into_std(), &mut send_steps, &mut soundboard_tx)
+                    send_pacer.tick_with_board_mic(
+                        &capture,
+                        enabled && !muted,
+                        control.mic_muted_only,
+                        now.into_std(),
+                        &mut send_steps,
+                        &mut soundboard_tx,
+                    )
                 };
                 soundboard_tx.publish_telemetry(&board);
                 local_activity = if (enabled || waiting) && !muted {

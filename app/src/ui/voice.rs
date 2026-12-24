@@ -289,12 +289,17 @@ impl Root {
             self.instant_screenshare_on_voice_end();
         }
         self.soundboard_stop();
+        self.cancel_call_event_lifecycle();
         self.soundboard_echo.set_channel(Some(channel));
         // A new connection of this session (`S = null`): the notice of a call taken elsewhere goes.
         self.vv.notices.clear();
         info!("joining voice");
         crate::sounds::prefetch_call_sounds();
         self.open_call(guild, channel);
+        self.soundboard
+            .private
+            .call_event_lifecycle
+            .on_enter_call(guild, channel);
         super::voice_panel::rtc_debug::on_voice_channel_select(Some(channel), cx);
         if let Some(sound) = super::voice_sounds::connect_start_sound(
             self.rtc_join_sounds(),
@@ -369,6 +374,10 @@ impl Root {
         let ever_connected = call.ever_connected;
         let ever_multi = call.ever_multi;
         let used_background = call.used_background;
+        self.soundboard
+            .private
+            .call_event_lifecycle
+            .on_reconnect_same_channel();
         let controls = call.controls.rejoin();
         call.controls.disconnect();
         self.speaking.clear();
@@ -576,21 +585,238 @@ impl Root {
         }
     }
 
+    /// True while an explicit Disconnect is waiting on a Leave Call sound or `ExitSounds`.
+    pub(super) fn is_leaving_with_sound(&self) -> bool {
+        self.soundboard.private.call_event_lifecycle.is_leaving()
+    }
+
+    /// Cancels any pending Join/Leave call-event timers and handles and restores mic-only suppression.
+    pub(super) fn cancel_call_event_lifecycle(&mut self) {
+        self.soundboard
+            .private
+            .call_event_lifecycle
+            .on_forced_teardown();
+        if let Some(h) = self.soundboard.private.call_event_join_handle.take() {
+            h.stop();
+        }
+        if let Some(h) = self.soundboard.private.call_event_leave_handle.take() {
+            h.stop();
+        }
+        if let Some(call) = &self.call {
+            call.controls.set_mic_muted_only(false);
+        }
+    }
+
+    /// Forced / non-user disconnect path (logout, idle auto-leave, age gate, etc.).
+    /// Never plays Leave Call or `ExitSounds` and never waits for audio.
+    pub(super) fn leave_voice_immediate(&mut self, cx: &mut Context<Self>) {
+        self.cancel_call_event_lifecycle();
+        self.finish_leave_voice(cx);
+    }
+
+    /// Explicit user Disconnect action: supports second-click immediate exit, independent Leave Call
+    /// sound (priority over `ExitSounds`), and guarded `ExitSounds` fallback when Leave slot is off.
     pub(super) fn leave_voice(&mut self, cx: &mut Context<Self>) {
-        if let Some(ch) = self
+        // Second Disconnect click while leaving immediately stops playback and finishes once.
+        if self.soundboard.private.call_event_lifecycle.is_leaving() {
+            self.cancel_call_event_lifecycle();
+            self.soundboard_stop();
+            self.finish_leave_voice(cx);
+            return;
+        }
+        self.soundboard
+            .private
+            .call_event_lifecycle
+            .cancel_pending_join();
+        if let Some(h) = self.soundboard.private.call_event_join_handle.take() {
+            h.stop();
+        }
+        let Some((guild, ch, connected, controls)) = self
             .call
             .as_ref()
-            .filter(|call| call.connected)
-            .map(|call| call.channel)
-            && self.exit_sounds_send_before_leave(ch, cx)
-        {
-            self.finish_leave_after_exit_sound(cx);
+            .map(|call| (call.guild, call.channel, call.connected, call.controls.clone()))
+        else {
+            self.finish_leave_voice(cx);
             return;
+        };
+        if !connected || crate::plugins::bypassed() || self.engine_mute() || self.self_mute || self.self_deaf
+        {
+            self.finish_leave_voice(cx);
+            return;
+        }
+
+        let leave_idx = crate::soundboard::contract::CallEventSlotKind::Leave.index();
+        let ext_on = crate::plugin_on!("ExternalSoundboard");
+        let leave_slot = self
+            .soundboard
+            .private
+            .library
+            .call_event_sounds
+            .leave
+            .clone();
+        // When ExternalSoundboard is active and Leave slot is enabled, it takes priority over ExitSounds.
+        if ext_on && leave_slot.enabled {
+            let pcm = self.soundboard.private.call_event_pcm[leave_idx].clone();
+            let tx_vol = self.soundboard.private.library.tx_volume;
+            let gate = crate::soundboard::call_events::CallEventTxGate {
+                external_soundboard_on: ext_on,
+                global_plugins_bypassed: crate::plugins::bypassed(),
+                private_tx_allowed: self.private_tx_allowed(),
+                self_mute: self.self_mute,
+                self_deaf: self.self_deaf,
+                engine_mute: self.engine_mute(),
+                soundboard_disabled: self.soundboard_disabled().is_some(),
+                is_stage: self.is_stage_voice_channel(guild, ch),
+                tx_volume: tx_vol,
+                slot_enabled: leave_slot.enabled,
+                slot_gain: leave_slot.gain,
+                transport_ready: controls.soundboard_tx_ready(),
+                has_pcm: pcm.is_some(),
+            };
+            let Some(tx_gain) = gate.tx_gain() else {
+                self.finish_leave_voice(cx);
+                return;
+            };
+            let Some(pcm) = pcm else {
+                self.finish_leave_voice(cx);
+                return;
+            };
+            let duration_ms = if leave_slot.duration_ms > 0 {
+                leave_slot.duration_ms
+            } else {
+                ((pcm.len() as u64).saturating_mul(1000)
+                    / u64::from(crate::soundboard::audio_io::SOUNDBOARD_SAMPLE_RATE))
+                .min(u32::MAX as u64) as u32
+            };
+            let Some((audio_ms, delay_ms)) =
+                crate::soundboard::call_events::compute_leave_budget(duration_ms)
+            else {
+                self.finish_leave_voice(cx);
+                return;
+            };
+
+            let leave_handle = dc_voice::sound::Handle::new();
+            let tx_spec = dc_voice::SoundboardPlaySpec {
+                sound_id: leave_slot
+                    .sound_id
+                    .clone()
+                    .unwrap_or_else(|| "call_event:leave".to_owned()),
+                name: leave_slot.title.clone(),
+                trim_start_ms: 0,
+                trim_end_ms: Some(audio_ms),
+                fade_in_ms: 0,
+                fade_out_ms: 0,
+                gain: tx_gain,
+                loop_enabled: false,
+                mix_mode: dc_voice::SoundboardMixMode::Replace,
+            };
+
+            // Suppress microphone speech frames while keeping the Leave clip on SoundboardTx.
+            controls.set_mic_muted_only(true);
+            if !controls.try_send_soundboard_pcm(pcm.clone(), tx_spec.clone(), leave_handle.clone())
+            {
+                controls.set_mic_muted_only(false);
+                leave_handle.stop();
+                self.finish_leave_voice(cx);
+                return;
+            }
+
+            // Optional local monitor playback (never blocks or affects TX).
+            let mon_vol = if self.soundboard.private.library.monitor_muted || self.self_deaf {
+                0.0
+            } else {
+                self.soundboard.private.library.monitor_volume.clamp(0.0, 1.0)
+            };
+            let mon_gain = (leave_slot.gain.clamp(0.0, 2.0) * mon_vol).clamp(0.0, 1.0);
+            if mon_gain > 0.0 {
+                let mon_spec = dc_voice::SoundboardPlaySpec {
+                    gain: mon_gain,
+                    ..tx_spec
+                };
+                let rendered = dc_voice::render_trimmed_pcm(&pcm, &mon_spec);
+                if !rendered.is_empty() {
+                    let decoded = std::sync::Arc::new(dc_voice::sound::Decoded {
+                        rate: crate::soundboard::audio_io::SOUNDBOARD_SAMPLE_RATE,
+                        channels: 1,
+                        samples: rendered,
+                    });
+                    let factor = crate::ui::soundboard::engine_factor(
+                        mon_gain,
+                        dc_voice::prefs().output_gain(),
+                    );
+                    dc_voice::sound::play(
+                        decoded,
+                        factor,
+                        dc_voice::sound::Output::Voice,
+                        &leave_handle,
+                    );
+                }
+            }
+
+            self.soundboard.private.call_event_leave_handle = Some(leave_handle);
+            let slot_rev = self.soundboard.private.call_event_revs[leave_idx];
+            let now_ms = crate::start_trace::now_ms();
+            let Some(crate::soundboard::call_events::DisconnectDecision::WaitNewLeave {
+                session_gen,
+                ..
+            }) = self
+                .soundboard
+                .private
+                .call_event_lifecycle
+                .begin_new_leave(now_ms, slot_rev, duration_ms)
+            else {
+                controls.set_mic_muted_only(false);
+                self.finish_leave_voice(cx);
+                return;
+            };
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(delay_ms);
+            cx.spawn(async move |this, cx| {
+                let wait = deadline.saturating_duration_since(std::time::Instant::now());
+                if !wait.is_zero() {
+                    cx.background_executor().timer(wait).await;
+                }
+                let _ = this.update(cx, |root, cx| {
+                    let current_rev = root.soundboard.private.call_event_revs[leave_idx];
+                    if root.soundboard.private.call_event_lifecycle.fire_leave_timer(
+                        session_gen,
+                        guild,
+                        ch,
+                        Some(slot_rev),
+                        Some(current_rev),
+                    ) {
+                        if let Some(call) = &root.call {
+                            call.controls.set_mic_muted_only(false);
+                        }
+                        root.finish_leave_voice(cx);
+                    }
+                });
+            })
+            .detach();
+            cx.notify();
+            return;
+        }
+
+        if self.exit_sounds_send_before_leave(ch, cx) {
+            let now_ms = crate::start_trace::now_ms();
+            if let Some(crate::soundboard::call_events::DisconnectDecision::WaitExitSound {
+                session_gen,
+                ..
+            }) = self
+                .soundboard
+                .private
+                .call_event_lifecycle
+                .begin_exit_sound(now_ms)
+            {
+                self.finish_leave_after_exit_sound(session_gen, guild, ch, cx);
+                cx.notify();
+                return;
+            }
         }
         self.finish_leave_voice(cx);
     }
 
     pub(super) fn finish_leave_voice(&mut self, cx: &mut Context<Self>) {
+        self.cancel_call_event_lifecycle();
         self.voice_left_by_hand(cx);
         self.voice_rejoin_on_leave();
         self.end_voice(true, cx);
@@ -657,6 +883,7 @@ impl Root {
             info!(at = %std::panic::Location::caller(), tell, "voice call ended");
         }
         self.soundboard_stop();
+        self.cancel_call_event_lifecycle();
         self.soundboard_echo.set_channel(None);
         self.streams_stop_all(cx);
         self.instant_screenshare_on_voice_end();
@@ -729,6 +956,10 @@ impl Root {
         // Deafened, nothing the soundboard plays is heard.
         if self.self_deaf {
             self.soundboard_stop();
+        }
+        if self.engine_mute() && self.soundboard.private.call_event_lifecycle.abort_leaving() {
+            self.finish_leave_voice(cx);
+            return;
         }
         if let Some(sound) = super::voice_sounds::toggle_sound(
             before,
@@ -855,12 +1086,15 @@ impl Root {
                 self.sync_vad_permission();
                 if first_connect
                     && let Some(call) = &self.call
-                    && let Some(sound) = super::voice_sounds::connected_sound(
-                        self.rtc_join_sounds(),
-                        self.room(call.guild, call.channel),
-                    )
                 {
-                    crate::sounds::play_event(sound);
+                    let (guild, channel) = (call.guild, call.channel);
+                    if let Some(sound) = super::voice_sounds::connected_sound(
+                        self.rtc_join_sounds(),
+                        self.room(guild, channel),
+                    ) {
+                        crate::sounds::play_event(sound);
+                    }
+                    self.schedule_join_call_event_sound(guild, channel, cx);
                 }
                 if let Some(call) = &self.call
                     && call.guild != 0
@@ -1482,17 +1716,35 @@ impl Root {
             )
             .into_any_element()
         };
+        let leaving_sound = self.is_leaving_with_sound();
         let disconnect = self.with_tip(
             "voice-disconnect-tip",
-            Tip::text(dc_intl::tr("Disconnect"), Side::Top),
+            Tip::text(
+                if leaving_sound {
+                    "Disconnect now"
+                } else {
+                    dc_intl::tr("Disconnect")
+                },
+                Side::Top,
+            ),
             // `Tn` of module 596339: `useDisconnectLottie`, its events on the button.
             round_box("voice-disconnect")
+                .when(leaving_sound, |this| {
+                    this.bg(color("--control-critical-primary-background-default"))
+                        .hover(|style| {
+                            style.bg(color("--control-critical-primary-background-hover"))
+                        })
+                })
                 .child(lottie_icon::icon(
                     &disconnect_id,
                     Anim::Disconnect,
                     None,
                     20.,
-                    color("--text-subtle"),
+                    if leaving_sound {
+                        color("--control-critical-primary-text-default")
+                    } else {
+                        color("--text-subtle")
+                    },
                 ))
                 .on_hover(lottie_hover(disconnect_id.clone(), cx))
                 .on_click(cx.listener(|this, _, _, cx| this.disconnect_from_call(cx))),
