@@ -1081,7 +1081,7 @@ impl Root {
         let pictures = std::mem::take(&mut cached.pictures);
         self.add_start_pictures(pictures);
         self.decode_start_pictures(window, cx);
-        self.splash.done = true;
+        self.dismiss_connecting_screen(cx);
         self.apply_cache(cached, cx);
         crate::start_trace::mark("late_cache_applied");
         true

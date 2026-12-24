@@ -103,6 +103,9 @@ incremental = false
 [profile.dev.package."*"]
 opt-level = 1
 
+[profile.dev.build-override]
+debug-assertions = false
+
 # The sticker player renders Lottie frames in real time, even in debug builds.
 [profile.dev.package.rasterlottie]
 opt-level = 3
@@ -150,9 +153,15 @@ opt-level = 3
 # Screen share and camera convert 2560x1440 pictures 60 times a second, even in debug builds (203 ms a picture at 0).
 [profile.dev.package.dc-media]
 opt-level = 3
-# Software AV1 decoding stays real time in debug and capture builds.
+# Software H.264 / AV1 assembly: disable debug info in dev/test builds so nasm-rs
+# does not pass `-g` with `-fwin64` to NASM 3.x (which fails and is silently swallowed
+# by nasm-rs's `parallel` feature, leaving X86_ASM symbols unresolved).
+[profile.dev.package.openh264-sys2]
+opt-level = 3
+debug = false
 [profile.dev.package.rav1d]
 opt-level = 3
+debug = false
 # RSA-2048 key generation for the QR login, in debug builds.
 [profile.dev.package.num-bigint-dig]
 opt-level = 3

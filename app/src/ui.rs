@@ -2557,13 +2557,15 @@ impl Root {
                 let flushed = crate::storage::flushed_generation();
                 let lib = this.soundboard.private.library.clone();
                 let mut remaining = Vec::new();
-                for (file, gen) in this.soundboard.private.pending_call_event_cleanups.drain(..) {
-                    if flushed >= gen {
+                for (file, cleanup_gen) in
+                    this.soundboard.private.pending_call_event_cleanups.drain(..)
+                {
+                    if flushed >= cleanup_gen {
                         let _ = crate::soundboard::store::remove_call_event_file_if_unreferenced(
                             &lib, &dir, &file,
                         );
                     } else {
-                        remaining.push((file, gen));
+                        remaining.push((file, cleanup_gen));
                     }
                 }
                 this.soundboard.private.pending_call_event_cleanups = remaining;

@@ -2961,11 +2961,13 @@ impl Root {
                 let flushed = crate::storage::flushed_generation();
                 let mut remaining = Vec::new();
                 let lib = &root.soundboard.private.library;
-                for (file, gen) in root.soundboard.private.pending_call_event_cleanups.drain(..) {
-                    if flushed >= gen {
+                for (file, cleanup_gen) in
+                    root.soundboard.private.pending_call_event_cleanups.drain(..)
+                {
+                    if flushed >= cleanup_gen {
                         let _ = store::remove_call_event_file_if_unreferenced(lib, &dir, &file);
                     } else {
-                        remaining.push((file, gen));
+                        remaining.push((file, cleanup_gen));
                     }
                 }
                 root.soundboard.private.pending_call_event_cleanups = remaining;

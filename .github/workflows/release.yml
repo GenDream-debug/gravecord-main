@@ -61,7 +61,13 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Install NASM
-        run: choco install nasm -y
+        shell: pwsh
+        run: |
+          choco install nasm -y
+          $extra = @("C:\Program Files\NASM", "$env:LOCALAPPDATA\bin\NASM") | Where-Object { Test-Path $_ }
+          foreach ($dir in $extra) {
+            $dir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          }
 
       - name: Verify toolchain, target, NASM and OPENH264_NO_ASM
         shell: pwsh
@@ -72,6 +78,9 @@ jobs:
           $extra = @("C:\Program Files\NASM", "$env:LOCALAPPDATA\bin\NASM") | Where-Object { Test-Path $_ }
           if ($extra.Count -gt 0) {
             $env:PATH = ($extra -join ";") + ";" + $env:PATH
+            foreach ($dir in $extra) {
+              $dir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+            }
           }
           $rustcInfo = (rustc +stable -vV) -join "`n"
           if ($LASTEXITCODE -ne 0) { throw "rustc +stable -vV failed" }
@@ -128,6 +137,9 @@ jobs:
           $extra = @("C:\Program Files\NASM", "$env:LOCALAPPDATA\bin\NASM") | Where-Object { Test-Path $_ }
           if ($extra.Count -gt 0) {
             $env:PATH = ($extra -join ";") + ";" + $env:PATH
+            foreach ($dir in $extra) {
+              $dir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+            }
           }
 
           Invoke-CheckedCargoTest -Package "dc-voice" -Filter "try_send_soundboard_pcm"
@@ -234,7 +246,13 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Install NASM
-        run: choco install nasm -y
+        shell: pwsh
+        run: |
+          choco install nasm -y
+          $extra = @("C:\Program Files\NASM", "$env:LOCALAPPDATA\bin\NASM") | Where-Object { Test-Path $_ }
+          foreach ($dir in $extra) {
+            $dir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          }
 
       - name: Prepare vendored GPUI (pinned Zed commit + patch)
         shell: bash
@@ -257,6 +275,9 @@ jobs:
           $extra = @("C:\Program Files\NASM", "$env:LOCALAPPDATA\bin\NASM") | Where-Object { Test-Path $_ }
           if ($extra.Count -gt 0) {
             $env:PATH = ($extra -join ";") + ";" + $env:PATH
+            foreach ($dir in $extra) {
+              $dir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+            }
           }
 
           function Get-Median([double[]]$values) {

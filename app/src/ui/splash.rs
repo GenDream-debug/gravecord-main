@@ -619,6 +619,21 @@ impl Root {
         self.splash.loaded_at = None;
     }
 
+    /// Dismisses the connecting screen immediately (e.g. when a late start cache arrives).
+    pub(super) fn dismiss_connecting_screen(&mut self, cx: &mut gpui::Context<Self>) {
+        self.splash.done = true;
+        self.splash.tick = None;
+        if !keeps_frames_after_done() {
+            self.splash.clip = None;
+            let shown = self.splash.shown.take();
+            if let Some((_, image)) = shown {
+                cx.defer(move |cx| {
+                    cx.drop_image(image, None);
+                });
+            }
+        }
+    }
+
     /// The spinner's loop came in. Its frames become pictures one at a time as they are drawn at 200px.
     pub(super) fn splash_clip(&mut self, clip: Arc<Clip>) {
         if self.splash.done && !keeps_frames_after_done() {

@@ -987,7 +987,7 @@ pub(in crate::ui) fn render_online_tab<V: 'static>(
         }
 
         if has_more {
-            let on_more = on_action;
+            let on_more = on_action.clone();
             col = col.child(
                 div()
                     .flex()
