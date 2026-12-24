@@ -1020,7 +1020,8 @@ mod call_event_contract_tests {
             "monitor_volume": 0.45,
             "sounds": []
         });
-        let lib = isolate_library_json(raw);
+        let lib: PrivateSoundLibrary =
+            serde_json::from_value(isolate_library_json(raw)).expect("valid legacy library json");
         assert_eq!(lib.categories, vec!["Memes", "SFX"]);
         assert!((lib.tx_volume - 0.72).abs() < 1e-4);
         assert!((lib.monitor_volume - 0.45).abs() < 1e-4);
@@ -1054,7 +1055,8 @@ mod call_event_contract_tests {
                 }
             }
         });
-        let lib = isolate_library_json(raw);
+        let lib: PrivateSoundLibrary =
+            serde_json::from_value(isolate_library_json(raw)).expect("valid library json with malformed join slot");
         assert_eq!(lib.categories, vec!["Custom"]);
         assert!((lib.tx_volume - 0.8).abs() < 1e-4);
         assert!(lib.monitor_muted);
@@ -1070,27 +1072,27 @@ mod call_event_contract_tests {
     #[test]
     fn sanitize_public_source_url_rejects_http_local_and_signed_urls() {
         assert_eq!(
-            sanitize_public_source_url(Some("https://cdn.example.com/a.mp3".to_owned())),
+            sanitize_public_source_url("https://cdn.example.com/a.mp3"),
             Some("https://cdn.example.com/a.mp3".to_owned())
         );
         assert_eq!(
-            sanitize_public_source_url(Some("http://cdn.example.com/a.mp3".to_owned())),
+            sanitize_public_source_url("http://cdn.example.com/a.mp3"),
             None
         );
         assert_eq!(
-            sanitize_public_source_url(Some("C:\\Users\\test\\sound.wav".to_owned())),
+            sanitize_public_source_url("C:\\Users\\test\\sound.wav"),
             None
         );
         assert_eq!(
-            sanitize_public_source_url(Some("https://cdn.example.com/a.mp3?X-Amz-Signature=deadbeef".to_owned())),
+            sanitize_public_source_url("https://cdn.example.com/a.mp3?X-Amz-Signature=deadbeef"),
             None
         );
         assert_eq!(
-            sanitize_public_source_url(Some("https://cdn.example.com/a.mp3?token=secret".to_owned())),
+            sanitize_public_source_url("https://cdn.example.com/a.mp3?token=secret"),
             None
         );
         assert_eq!(
-            sanitize_public_source_url(Some("https://cdn.example.com/a.mp3?Expires=12345".to_owned())),
+            sanitize_public_source_url("https://cdn.example.com/a.mp3?Expires=12345"),
             None
         );
     }

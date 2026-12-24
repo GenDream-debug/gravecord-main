@@ -582,7 +582,7 @@ mod tests {
         // Gate has no monitor_muted field: monitor mute never blocks TX.
         assert!(allowed_gate().tx_gain().is_some());
 
-        for mut g in [
+        for g in [
             { let mut x = allowed_gate(); x.self_mute = true; x },
             { let mut x = allowed_gate(); x.self_deaf = true; x },
             { let mut x = allowed_gate(); x.engine_mute = true; x },
@@ -597,7 +597,6 @@ mod tests {
             { let mut x = allowed_gate(); x.slot_gain = 0.0; x },
         ] {
             assert!(g.tx_gain().is_none());
-            g.tx_volume = g.tx_volume;
         }
     }
 
