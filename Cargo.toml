@@ -103,9 +103,6 @@ incremental = false
 [profile.dev.package."*"]
 opt-level = 1
 
-[profile.dev.build-override]
-debug-assertions = false
-
 # The sticker player renders Lottie frames in real time, even in debug builds.
 [profile.dev.package.rasterlottie]
 opt-level = 3
