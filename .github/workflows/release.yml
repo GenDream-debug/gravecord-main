@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing release tag (e.g. v0.6.11 or build-20261217)'
+        description: 'Existing release tag (e.g. v0.6.12 or build-20261217)'
         required: true
 
 permissions:
@@ -73,7 +73,7 @@ jobs:
           if ($extra.Count -gt 0) {
             $env:PATH = ($extra -join ";") + ";" + $env:PATH
           }
-          $rustcInfo = rustc +stable -vV
+          $rustcInfo = (rustc +stable -vV) -join "`n"
           if ($LASTEXITCODE -ne 0) { throw "rustc +stable -vV failed" }
           Write-Host $rustcInfo
           if ($rustcInfo -notmatch 'host:\s+x86_64-pc-windows-msvc') {
@@ -105,6 +105,7 @@ jobs:
               [string]$Filter
             )
             Write-Host "Running cargo +stable test -p $Package --locked -- $Filter" -ForegroundColor Cyan
+            $ErrorActionPreference = 'Continue'
             $output = & cargo +stable test -p $Package --locked -- $Filter 2>&1
             $code = $LASTEXITCODE
             $output | ForEach-Object { Write-Host $_ }
@@ -113,7 +114,8 @@ jobs:
             }
             $matched = 0
             foreach ($line in $output) {
-              if ("$line" -match '^running\s+(\d+)\s+test') {
+              $clean = ($line.ToString() -replace '\x1b\[[0-9;]*m', '')
+              if ($clean -match '^running\s+(\d+)\s+test') {
                 $matched += [int]$Matches[1]
               }
             }
