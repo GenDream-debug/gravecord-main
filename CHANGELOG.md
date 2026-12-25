@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.6.18 - 2026-12-25
+
+### Fixes
+- **Stable toolchain build fix**: removed redundant `.as_str()` calls on `&str` values in the message logger edit-history code (`app/src/ui/plugin_hooks/message_logger.rs`) that triggered `error[E0658]: use of unstable library feature str_as_str` on stable Rust, unblocking the `call_event` pre-publish test build and the Windows portable release workflow.
+
+## 0.6.17 - 2026-12-25
+
+### Highlights
+- **Auto-fit uploads (<= 10 MB) & 1-click "Export for Discord"**: new `media_compress` pipeline that shrinks images (resize + JPEG/WebP quality ladder) and clips/videos (streaming frame-by-frame resolution/FPS/bitrate ladder with OpenH264 H.264 + MP4 mux) under Discord's non-Nitro attachment ceiling. Controlled by the `autoFitUploads` setting (enabled by default) and runs on bounded below-normal-priority background workers so voice and UI stay smooth. Integrated with the upload flow, upload area and upload progress UI.
+- **Adaptive low-spec performance modes**: hardware tier detection (`LowSpec` / `Balanced` / `High`) with a manual `Auto` / `Low-Spec` / `Balanced` / `High` override (`hardware.perf_tier_mode`), dynamic cache and animation budgets, and bounded low-priority background worker scheduling shared by UI caches, clip export, attachment compression and sound-pack encoding. Low-spec machines (<= 8 GiB RAM, <= 4 cores, integrated GPU or <= 2 GiB VRAM) automatically get lighter settings, plus a lightweight denoise recommendation.
+- **Private Soundboard category packs**: export/share soundboard categories as compact offline `.gcpack` bundles (`GCPK\x01`, streaming writer) or inline `gravecord-pack:v1:` share tokens. Oversized packs are auto-fitted under the Discord upload ceiling via an Ogg Opus bitrate ladder (96 -> 64 -> 48 -> 32 -> 24 kbps). New pack card UI and controller integration.
+- **Per-device audio profiles & Auto-Ducking**: save current voice settings per input device (input/output gain, noise suppression mode, isolation strength, echo cancellation, room echo, AGC, TX/monitor volume) and auto-switch when the microphone changes (`audio.device_profiles`). New Auto-Ducking (`audio.ducking`) smoothly lowers friends while a soundboard clip plays and ducks outgoing soundboard audio while you speak, with attack/release/mic threshold/duck gain controls and a lock-free envelope follower in `dc-voice`.
+- **Custom themes, saved themes & app icons**: save and favorite custom themes locally (`settings.custom_themes_saved`), pick colors straight from the screen with an eyedropper, and choose from local app icon presets applied to the window/tray.
+- **Clips multitrack volumes**: per-track volume multipliers (0-200%) in the clip editor, persisted in edit metadata (`trackVolumes`) and applied across the clip buffer, MP4 export and preview audio.
+- **Message logger enhancements**: edit history is now bounded by LRU entry and RAM limits (`messageLoggerLimits`, defaults 2000 entries / 16 MiB) with zero-copy `Arc<str>` storage, and messages show discrete inline edited and deleted badges.
+
 ## 0.6.16 - 2026-12-25
 
 ### Highlights
