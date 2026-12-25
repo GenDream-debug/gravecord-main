@@ -3,7 +3,7 @@
 ## 0.6.18 - 2026-12-25
 
 ### Fixes
-- **Stable toolchain build fix**: removed redundant `.as_str()` calls on `&str` values in the message logger edit-history code (`app/src/ui/plugin_hooks/message_logger.rs`) that triggered `error[E0658]: use of unstable library feature str_as_str` on stable Rust, unblocking the `call_event` pre-publish test build and the Windows portable release workflow.
+- **Stable toolchain build fix**: fixed the message logger edit-history string types (`app/src/ui/plugin_hooks/message_logger.rs`), comparing the message's `String` content and the stored `Arc<str>` edit versions as `&str`. This eliminates the `error[E0658]: use of unstable library feature str_as_str` and the following `E0308` type mismatches on stable Rust, unblocking the `call_event` pre-publish test build and the Windows portable release workflow.
 
 ## 0.6.17 - 2026-12-25
 

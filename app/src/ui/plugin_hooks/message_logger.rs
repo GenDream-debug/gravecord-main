@@ -1212,7 +1212,7 @@ impl Root {
         let rows = history.iter().enumerate().map(|(index, edit)| {
             let next = history
                 .get(index + 1)
-                .map_or(message.content, |next| next.content);
+                .map_or(message.content.as_str(), |next| &*next.content);
             let body =
                 self.message_logger_version(message, &edit.content, Some(next), diffs, true, cx);
             self.message_logger_marked(message.id, index, body, edit.at, cx)
