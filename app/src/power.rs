@@ -125,10 +125,25 @@ const VIDEO_EXACT: &[&str] = &[
 const VIDEO_PREFIXES: &[&str] = &["dc-media-band-"];
 
 /// Exact thread names classified as [`ThreadRole::Background`].
-const BACKGROUND_EXACT: &[&str] = &["malloc-trim", "game-scan", "storage-writer", "gif-stream"];
+const BACKGROUND_EXACT: &[&str] = &[
+    "malloc-trim",
+    "game-scan",
+    "storage-writer",
+    "gif-stream",
+    "media-compress",
+    "clip-export",
+    "sound-pack",
+];
 
 /// Thread name prefixes classified as [`ThreadRole::Background`] (requires at least one suffix byte).
-const BACKGROUND_PREFIXES: &[&str] = &["detectables-", "lottie-"];
+const BACKGROUND_PREFIXES: &[&str] = &[
+    "detectables-",
+    "lottie-",
+    "bg-",
+    "media-compress-",
+    "clip-export-",
+    "sound-pack-",
+];
 
 /// Prefix rule requiring at least one suffix byte (`len > prefix.len()`).
 fn matches_prefix(name: &str, prefix: &str) -> bool {

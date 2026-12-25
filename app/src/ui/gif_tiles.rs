@@ -87,22 +87,26 @@ macro_rules! lost {
     };
 }
 
-/// Decoded frames of every tile on screen together (posters, the frame shown and the frames decoded ahead).
+/// Decoded frames of every tile on screen together (baseline constant; runtime uses `crate::hardware::budgets()`).
+#[allow(dead_code)]
 const TOTAL_DECODED: usize = 64 * 1024 * 1024;
-/// Limit speculative picker work independently of visible playback.
+/// Limit speculative picker work independently of visible playback (baseline; runtime uses `crate::hardware::budgets()`).
+#[allow(dead_code)]
 const OFF_SCREEN_POSTERS: usize = 24 * 1024 * 1024;
 /// Maximum frames in a looping tile eligible for in-memory playback caching after round 1.
 const MAX_CACHED_LOOP_FRAMES: usize = 240;
 /// Maximum decoded RGBA bytes kept for one cached looping tile (avatars, decorations, icons, and profile banners so
 /// they promote out of software `gif-stream` re-decoding after round 1 instead of running slowly on CPU).
 const MAX_CACHED_LOOP_BYTES: usize = 10 * 1024 * 1024;
-/// Global cap on decoded RGBA bytes kept across all cached looping tiles together (LRU off-screen evicted first).
+/// Global cap on decoded RGBA bytes kept across all cached looping tiles together (baseline; runtime uses `crate::hardware::budgets()`).
+#[allow(dead_code)]
 const TOTAL_CACHED_LOOP_BYTES: usize = 32 * 1024 * 1024;
 /// Maximum wake coalescing window between independent animation subsystems (nameplates and GIF tiles).
 const COALESCE_WINDOW: Duration = Duration::from_millis(34);
 /// Frames a playing tile's decoder may have ready ahead of the one shown.
 const AHEAD: usize = 3;
-/// Poster decodes running at once.
+/// Poster decodes running at once (baseline; runtime clamps via `crate::hardware::bg_worker_limit`).
+#[allow(dead_code)]
 const DECODING: usize = 8;
 /// Wakes for the next frame fall on this grid (60 a second), so tiles with their own frame times share redraws.
 const GRID: Duration = Duration::from_nanos(16_666_667);
@@ -840,7 +844,7 @@ impl Cache {
         (images, views)
     }
 
-    /// Enforces [`TOTAL_CACHED_LOOP_BYTES`] across all cached looping tiles, evicting off-screen LRU loops first,
+    /// Enforces dynamic cached loop budget across all cached looping tiles, evicting off-screen LRU loops first,
     /// then oldest visible loops other than `keep_key`.
     fn enforce_cached_loop_cap(
         &mut self,
@@ -848,12 +852,13 @@ impl Cache {
         used: &mut usize,
         retired: &mut Vec<Arc<RenderImage>>,
     ) {
+        let loop_budget = crate::hardware::budgets().gif_loop_cache_bytes;
         let mut total_loop_bytes: usize = self
             .entries
             .values()
             .filter_map(|tile| tile.cached_loop.as_ref().map(|cached| cached.bytes))
             .sum();
-        if total_loop_bytes <= TOTAL_CACHED_LOOP_BYTES {
+        if total_loop_bytes <= loop_budget {
             return;
         }
         let mut victims: Vec<(bool, u64, String, usize)> = self
@@ -869,7 +874,7 @@ impl Cache {
         // Off-screen (`visible == false`) first, then least recently shown (`shown_at` ascending).
         victims.sort_unstable();
         for (_, _, victim_key, loop_bytes) in victims {
-            if total_loop_bytes <= TOTAL_CACHED_LOOP_BYTES {
+            if total_loop_bytes <= loop_budget {
                 break;
             }
             if let Some(tile) = self.entries.get_mut(&victim_key) {
@@ -1065,19 +1070,26 @@ impl Cache {
             tile.clock = Playback::default();
             off_screen_bytes += tile.bytes();
         }
+        let hw_budget = crate::hardware::budgets();
+        let total_decoded = hw_budget.gif_total_decoded_bytes;
+        let off_screen_posters = hw_budget.gif_offscreen_posters_bytes;
+        #[cfg(test)]
+        let max_decoding = DECODING;
+        #[cfg(not(test))]
+        let max_decoding = crate::hardware::bg_worker_limit(hw_budget.max_gif_decoders);
         let mut used = self.decoded_used();
         // Posters come before playing: a tile on screen without one is an empty box. The posters this frame can start
         // are kept room for: the posters kept off screen go first, then tiles that play give their frames back.
-        let mut pending = self.poster_room(&keys, DECODING.saturating_sub(decoding));
-        let excess = off_screen_bytes.saturating_sub(OFF_SCREEN_POSTERS);
+        let mut pending = self.poster_room(&keys, max_decoding.saturating_sub(decoding));
+        let excess = off_screen_bytes.saturating_sub(off_screen_posters);
         let before_trim = used;
-        let limit = TOTAL_DECODED.saturating_sub(pending).min(used - excess);
+        let limit = total_decoded.saturating_sub(pending).min(used - excess);
         self.free_off_screen(&mut used, limit, &mut work.retired);
         off_screen_bytes -= before_trim - used;
         // Transient previews must not prevent a visible poster from decoding.
-        if used + pending > TOTAL_DECODED {
+        if used + pending > total_decoded {
             for key in &keys {
-                if used + pending <= TOTAL_DECODED {
+                if used + pending <= total_decoded {
                     break;
                 }
                 let tile = self.entries.get_mut(key).expect("listed");
@@ -1087,9 +1099,9 @@ impl Cache {
                 }
             }
         }
-        if used + pending > TOTAL_DECODED {
+        if used + pending > total_decoded {
             for key in &keys {
-                if used + pending <= TOTAL_DECODED {
+                if used + pending <= total_decoded {
                     break;
                 }
                 if self.visible.get(key) != Some(&true) {
@@ -1113,7 +1125,7 @@ impl Cache {
                 continue;
             }
             if tile.poster.is_none() && !tile.decoding {
-                if decoding < DECODING && used + tile.frame_bytes() <= TOTAL_DECODED {
+                if decoding < max_decoding && used + tile.frame_bytes() <= total_decoded {
                     tile.decoding = true;
                     lost!(POSTERS);
                     decoding += 1;
@@ -2114,7 +2126,7 @@ impl super::Root {
         let pace = super::perf::min_frame_interval(win_focused, visible);
         let always =
             super::plugin_hooks::always_animate_enabled() || crate::plugin_on!("LocalCosmetics");
-        let still = held_still();
+        let still = held_still() || super::perf::static_posters();
         let focused = pace.is_some()
             && super::motion::effective_focus(win_focused, visible, always && !fake_unfocused)
             && !still;

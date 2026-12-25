@@ -11,6 +11,8 @@ pub enum AnimationFpsCap {
     #[default]
     Fps60 = 1,
     Native = 2,
+    Fps20 = 3,
+    StaticPoster = 4,
 }
 
 impl AnimationFpsCap {
@@ -18,6 +20,8 @@ impl AnimationFpsCap {
         match v {
             0 => Self::Fps30,
             2 => Self::Native,
+            3 => Self::Fps20,
+            4 => Self::StaticPoster,
             _ => Self::Fps60,
         }
     }
@@ -64,12 +68,15 @@ pub struct PerfSettings {
     pub unfocused: UnfocusedPolicy,
     pub budget: TextureBudget,
     pub perf_hud: bool,
+    pub tier_mode: crate::hardware::PerfTierMode,
+    pub static_posters: bool,
 }
 
 static FPS_CAP: AtomicU8 = AtomicU8::new(AnimationFpsCap::Fps60 as u8);
 static UNFOCUSED: AtomicU8 = AtomicU8::new(UnfocusedPolicy::ReduceFps15 as u8);
 static BUDGET: AtomicU8 = AtomicU8::new(TextureBudget::Balanced as u8);
 static PERF_HUD: AtomicBool = AtomicBool::new(false);
+static STATIC_POSTERS: AtomicBool = AtomicBool::new(false);
 
 static PAINT_FPS: AtomicU32 = AtomicU32::new(0);
 static FRAME_US: AtomicU64 = AtomicU64::new(0);
@@ -83,16 +90,22 @@ static IMAGE_CACHE_BYTES: AtomicU64 = AtomicU64::new(0);
 static PAINT_WINDOW: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
 
 pub(super) fn load_from_storage() {
-    let settings: PerfSettings = crate::storage::get(STORAGE_KEY)
+    let raw = crate::storage::get(STORAGE_KEY);
+    let has_saved = raw.is_some();
+    let settings: PerfSettings = raw
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default();
     apply_atomics(settings);
+    if has_saved {
+        crate::hardware::set_mode_in_memory(settings.tier_mode);
+    }
 }
 
 fn apply_atomics(s: PerfSettings) {
     FPS_CAP.store(s.fps_cap as u8, Ordering::Relaxed);
     UNFOCUSED.store(s.unfocused as u8, Ordering::Relaxed);
     BUDGET.store(s.budget as u8, Ordering::Relaxed);
+    STATIC_POSTERS.store(s.static_posters, Ordering::Relaxed);
     if PERF_HUD.swap(s.perf_hud, Ordering::Relaxed) != s.perf_hud {
         PAINT_COUNT.store(0, Ordering::Relaxed);
         PAINT_FPS.store(0, Ordering::Relaxed);
@@ -109,11 +122,14 @@ pub(super) fn current() -> PerfSettings {
         unfocused: UnfocusedPolicy::from_u8(UNFOCUSED.load(Ordering::Relaxed)),
         budget: TextureBudget::from_u8(BUDGET.load(Ordering::Relaxed)),
         perf_hud: PERF_HUD.load(Ordering::Relaxed),
+        tier_mode: crate::hardware::mode(),
+        static_posters: STATIC_POSTERS.load(Ordering::Relaxed),
     }
 }
 
 pub(super) fn set(settings: PerfSettings) {
     apply_atomics(settings);
+    crate::hardware::set_mode(settings.tier_mode);
     if let Ok(val) = serde_json::to_value(settings) {
         crate::storage::set(STORAGE_KEY, val);
     }
@@ -121,6 +137,26 @@ pub(super) fn set(settings: PerfSettings) {
 
 pub(super) fn low_vram() -> bool {
     TextureBudget::from_u8(BUDGET.load(Ordering::Relaxed)) == TextureBudget::LowVram
+        || crate::hardware::effective_tier() == crate::hardware::PerfTier::LowSpec
+}
+
+/// True when animated banners, GIFs, effects, and nameplates should render static posters to save CPU/GPU.
+pub(super) fn static_posters() -> bool {
+    STATIC_POSTERS.load(Ordering::Relaxed)
+        || AnimationFpsCap::from_u8(FPS_CAP.load(Ordering::Relaxed))
+            == AnimationFpsCap::StaticPoster
+}
+
+/// Records GPU specs from GPUI into `crate::hardware` once for automatic iGPU/low-VRAM tier classification.
+pub(super) fn report_window_gpu(window: &gpui::Window) {
+    static GPU_REPORTED: AtomicBool = AtomicBool::new(false);
+    if GPU_REPORTED.load(Ordering::Relaxed) {
+        return;
+    }
+    if let Some(gpu) = window.gpu_specs() {
+        crate::hardware::set_gpu_info(&gpu.device_name, None);
+        GPU_REPORTED.store(true, Ordering::Relaxed);
+    }
 }
 
 pub(super) fn hud_enabled() -> bool {
@@ -128,25 +164,37 @@ pub(super) fn hud_enabled() -> bool {
 }
 
 /// Minimum frame interval for animation schedulers.
-/// Returns `None` when animations should pause completely (window minimized/hidden/occluded, or unfocused + Pause).
+/// Returns `None` when animations should pause completely (window minimized/hidden/occluded, static poster mode, or unfocused + Pause).
 pub(super) fn min_frame_interval(window_focused: bool, window_visible: bool) -> Option<Duration> {
-    if !window_visible {
+    if !window_visible || static_posters() {
         return None;
     }
+    let hw_budgets = crate::hardware::budgets();
     if !window_focused {
         match UnfocusedPolicy::from_u8(UNFOCUSED.load(Ordering::Relaxed)) {
             UnfocusedPolicy::Pause => return None,
-            UnfocusedPolicy::ReduceFps15 => return Some(Duration::from_millis(67)),
+            UnfocusedPolicy::ReduceFps15 => {
+                if hw_budgets.static_posters_on_idle {
+                    return None;
+                }
+                return Some(Duration::from_millis(67));
+            }
             UnfocusedPolicy::Full => {}
         }
     }
-    Some(
-        match AnimationFpsCap::from_u8(FPS_CAP.load(Ordering::Relaxed)) {
-            AnimationFpsCap::Fps30 => Duration::from_millis(33),
-            AnimationFpsCap::Fps60 => Duration::from_millis(16),
-            AnimationFpsCap::Native => Duration::ZERO,
-        },
-    )
+    let user_cap = match AnimationFpsCap::from_u8(FPS_CAP.load(Ordering::Relaxed)) {
+        AnimationFpsCap::StaticPoster => return None,
+        AnimationFpsCap::Fps20 => Duration::from_millis(50),
+        AnimationFpsCap::Fps30 => Duration::from_millis(33),
+        AnimationFpsCap::Fps60 => Duration::from_millis(16),
+        AnimationFpsCap::Native => Duration::ZERO,
+    };
+    let tier_floor = Duration::from_millis(hw_budgets.default_fps_cap_ms);
+    Some(user_cap.max(if tier_floor > Duration::from_millis(16) {
+        tier_floor
+    } else {
+        Duration::ZERO
+    }))
 }
 
 /// DPI-aware maximum pixel dimensions for animated/static banners before GPU texture upload.
@@ -246,11 +294,14 @@ mod tests {
 
     #[test]
     fn min_frame_interval_respects_visibility_focus_and_caps() {
+        crate::hardware::set_test_tier(Some(crate::hardware::PerfTier::Balanced));
         apply_atomics(PerfSettings {
             fps_cap: AnimationFpsCap::Fps60,
             unfocused: UnfocusedPolicy::ReduceFps15,
             budget: TextureBudget::Balanced,
             perf_hud: false,
+            tier_mode: crate::hardware::PerfTierMode::Balanced,
+            static_posters: false,
         });
         assert_eq!(min_frame_interval(true, false), None);
         assert_eq!(min_frame_interval(false, false), None);
@@ -268,6 +319,8 @@ mod tests {
             unfocused: UnfocusedPolicy::Pause,
             budget: TextureBudget::LowVram,
             perf_hud: true,
+            tier_mode: crate::hardware::PerfTierMode::Balanced,
+            static_posters: false,
         });
         assert_eq!(min_frame_interval(false, true), None);
         assert_eq!(
@@ -277,13 +330,46 @@ mod tests {
         let (bw, bh) = max_banner_pixels(2.0);
         assert!(bw <= 640 && bh <= 260);
         assert!(max_avatar_pixels(2.0) <= 128);
+
+        crate::hardware::set_test_tier(Some(crate::hardware::PerfTier::LowSpec));
+        apply_atomics(PerfSettings {
+            fps_cap: AnimationFpsCap::Fps60,
+            unfocused: UnfocusedPolicy::ReduceFps15,
+            budget: TextureBudget::Balanced,
+            perf_hud: false,
+            tier_mode: crate::hardware::PerfTierMode::LowSpec,
+            static_posters: false,
+        });
+        assert_eq!(
+            min_frame_interval(true, true),
+            Some(Duration::from_millis(50))
+        );
+        assert_eq!(min_frame_interval(false, true), None);
+
+        apply_atomics(PerfSettings {
+            fps_cap: AnimationFpsCap::StaticPoster,
+            unfocused: UnfocusedPolicy::ReduceFps15,
+            budget: TextureBudget::LowVram,
+            perf_hud: false,
+            tier_mode: crate::hardware::PerfTierMode::LowSpec,
+            static_posters: true,
+        });
+        assert_eq!(min_frame_interval(true, true), None);
+
+        apply_atomics(PerfSettings::default());
+        crate::hardware::set_test_tier(None);
     }
 }
 
 impl super::Root {
     pub(super) fn perf_hud_layer(&self, window: &gpui::Window) -> Option<gpui::AnyElement> {
         use gpui::{InteractiveElement, IntoElement, ParentElement, Styled, div, px, rgba};
-        if !hud_enabled() || crate::storage::is_capture_run() {
+        if crate::storage::is_capture_run() {
+            return None;
+        }
+        report_window_gpu(window);
+        self.poll_os_app_icon_sync(window);
+        if !hud_enabled() {
             return None;
         }
         record_paint_frame();
@@ -302,7 +388,10 @@ impl super::Root {
             }
             let device = window
                 .gpu_specs()
-                .map(|gpu| gpu.device_name)
+                .map(|gpu| {
+                    crate::hardware::set_gpu_info(&gpu.device_name, None);
+                    gpu.device_name
+                })
                 .unwrap_or_else(|| "GPU unavailable".into());
             let label = gpui::SharedString::from(format!(
                 "{} FPS  ·  {:.1} ms  ·  {}  ·  {} anim  ·  {:.1} MB cache",
@@ -339,9 +428,27 @@ impl super::Root {
     pub(super) fn performance_gpu_section(&self, cx: &mut gpui::Context<Self>) -> gpui::AnyElement {
         use gpui::{
             InteractiveElement, IntoElement, ParentElement, SharedString,
-            StatefulInteractiveElement, Styled, div, px,
+            StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px,
         };
         let s = current();
+        let hw = crate::hardware::profile();
+        let eff_tier = crate::hardware::effective_tier();
+        let hw_summary = gpui::SharedString::from(format!(
+            "{}  ·  Active tier: {}",
+            hw.summary(),
+            eff_tier.label()
+        ));
+        let denoise_note = crate::hardware::recommend_lightweight_denoise();
+        let static_posters_switch = super::settings::render::plain_switch(
+            "perf-static-posters-switch".into(),
+            s.static_posters,
+            |_, on| {
+                let mut next = current();
+                next.static_posters = on;
+                set(next);
+            },
+            cx,
+        );
         let hud_switch = super::settings::render::plain_switch(
             "perf-hud-switch".into(),
             s.perf_hud,
@@ -424,6 +531,87 @@ impl super::Root {
                                     .text_size(px(14.))
                                     .font_weight(gpui::FontWeight(500.))
                                     .text_color(super::color("--text-strong"))
+                                    .child("Hardware Profile"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(super::color("--text-subtle"))
+                                    .child(hw_summary),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(6.))
+                            .child(pill(
+                                "perf-tier-auto",
+                                crate::hardware::PerfTierMode::Auto.label(),
+                                s.tier_mode == crate::hardware::PerfTierMode::Auto,
+                                Box::new(move |_, _| {
+                                    let mut next = current();
+                                    next.tier_mode = crate::hardware::PerfTierMode::Auto;
+                                    set(next);
+                                }),
+                            ))
+                            .child(pill(
+                                "perf-tier-low",
+                                crate::hardware::PerfTierMode::LowSpec.label(),
+                                s.tier_mode == crate::hardware::PerfTierMode::LowSpec,
+                                Box::new(move |_, _| {
+                                    let mut next = current();
+                                    next.tier_mode = crate::hardware::PerfTierMode::LowSpec;
+                                    set(next);
+                                }),
+                            ))
+                            .child(pill(
+                                "perf-tier-balanced",
+                                crate::hardware::PerfTierMode::Balanced.label(),
+                                s.tier_mode == crate::hardware::PerfTierMode::Balanced,
+                                Box::new(move |_, _| {
+                                    let mut next = current();
+                                    next.tier_mode = crate::hardware::PerfTierMode::Balanced;
+                                    set(next);
+                                }),
+                            ))
+                            .child(pill(
+                                "perf-tier-high",
+                                crate::hardware::PerfTierMode::High.label(),
+                                s.tier_mode == crate::hardware::PerfTierMode::High,
+                                Box::new(move |_, _| {
+                                    let mut next = current();
+                                    next.tier_mode = crate::hardware::PerfTierMode::High;
+                                    set(next);
+                                }),
+                            )),
+                    ),
+            )
+            .when(denoise_note, |el| {
+                el.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(super::color("--text-subtle"))
+                        .child("Tip: Constrained CPU detected. Lightweight RNNoise 2.0 is recommended over DeepFilterNet 3 / Hybrid Adaptive in Voice settings."),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(14.))
+                                    .font_weight(gpui::FontWeight(500.))
+                                    .text_color(super::color("--text-strong"))
                                     .child("Animation Frame Rate Cap"),
                             )
                             .child(
@@ -436,7 +624,18 @@ impl super::Root {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .gap(px(6.))
+                            .child(pill(
+                                "perf-fps-20",
+                                "20 FPS",
+                                s.fps_cap == AnimationFpsCap::Fps20,
+                                Box::new(move |_, _| {
+                                    let mut next = current();
+                                    next.fps_cap = AnimationFpsCap::Fps20;
+                                    set(next);
+                                }),
+                            ))
                             .child(pill(
                                 "perf-fps-30",
                                 "30 FPS",
@@ -582,6 +781,34 @@ impl super::Root {
                                 }),
                             )),
                     ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(14.))
+                                    .font_weight(gpui::FontWeight(500.))
+                                    .text_color(super::color("--text-strong"))
+                                    .child("Static Posters Only"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(super::color("--text-subtle"))
+                                    .child("Pause banners, GIFs, effects, and nameplates on their first frame for minimal CPU/GPU use."),
+                            ),
+                    )
+                    .child(static_posters_switch),
             )
             .child(
                 div()

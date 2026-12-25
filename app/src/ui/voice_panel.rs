@@ -72,7 +72,9 @@ pub(super) fn noise_description(mode: Mode) -> &'static str {
         Mode::Standard => "Reduce steady noise with low CPU use.",
         Mode::RnNoise2Light => "Keep whispers and laughter natural.",
         Mode::RnNoise2Balanced => "Filter fans and hum for everyday calls.",
-        Mode::RnNoise2Aggressive => "Strong AI filtering with hard near-field gate to true silence.",
+        Mode::RnNoise2Aggressive => {
+            "Strong AI filtering with hard near-field gate to true silence."
+        }
         Mode::KrispLight => "Keep a warm voice with gentle filtering.",
         Mode::KrispBalanced => "Isolate speech in a busy room with 95 Hz pre-filter.",
         Mode::KrispAggressive => "DeepFilterNet 3 max attenuation with hard near-field gate.",
@@ -1369,7 +1371,13 @@ impl Root {
                         .child(match mode {
                             Mode::TotalIsolation => "Maximum Isolation",
                             Mode::KrispAggressive => "Krisp · DeepFilterNet",
-                            Mode::RnNoise2Aggressive => "RNNoise 2.0",
+                            Mode::RnNoise2Aggressive => {
+                                if crate::hardware::recommend_lightweight_denoise() {
+                                    "RNNoise 2.0 (Recommended)"
+                                } else {
+                                    "RNNoise 2.0"
+                                }
+                            }
                             _ => "Basic",
                         }),
                 );

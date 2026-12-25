@@ -216,6 +216,7 @@ struct PlayoutCore {
     underruns: u64,
     stream_underruns: u64,
     last_playing: bool,
+    friends_duck: crate::ducking::DuckEnv,
     stats_cache: Arc<Mutex<PlayoutStatsCache>>,
 }
 
@@ -478,20 +479,36 @@ impl PlayoutCore {
         let mut stream_stereo = [0.0f32; OUTPUT_SIZE * 2];
         let stream_active = self.stream_mixer.mix_10ms(&mut stream_stereo);
 
+        let duck_prefs = &crate::audio::prefs().ducking;
+        let friends_target = duck_prefs.friends_target_gain();
+        if friends_target < 1.0 || self.friends_duck.current() < 0.9999 {
+            let attack_ms = duck_prefs.attack_ms();
+            let release_ms = duck_prefs.release_ms();
+            self.friends_duck.apply_slice(
+                &mut voices_mono,
+                friends_target,
+                crate::ducking::DUCK_SAMPLE_RATE,
+                attack_ms,
+                release_ms,
+            );
+        }
+        let friends_gain = self.friends_duck.current();
+
         let duck = if voice_active {
             let strength = self.sidechain.load(Ordering::Relaxed).min(100);
             if strength == 0 {
-                1.0
+                friends_gain
             } else {
                 let energy: f32 = voices_mono.iter().map(|s| s * s).sum();
-                if (energy / OUTPUT_SIZE as f32).sqrt() > VOICE_AUDIBLE {
+                let sc = if (energy / OUTPUT_SIZE as f32).sqrt() > VOICE_AUDIBLE {
                     (100 - strength) as f32 / 100.0
                 } else {
                     1.0
-                }
+                };
+                sc * friends_gain
             }
         } else {
-            1.0
+            friends_gain
         };
 
         for i in 0..OUTPUT_SIZE {
@@ -616,6 +633,7 @@ impl CallPlayout {
             underruns: 0,
             stream_underruns: 0,
             last_playing: true,
+            friends_duck: crate::ducking::DuckEnv::new(),
             stats_cache: Arc::clone(&stats_cache),
         }));
 

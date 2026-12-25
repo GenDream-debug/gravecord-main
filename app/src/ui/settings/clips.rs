@@ -44,9 +44,15 @@ pub(super) const DECOUPLED: &str = "clips_decoupled";
 pub(super) const DECOUPLED_MIC: &str = "clips_decoupled_mic";
 pub(super) const AUTOCLIP: &str = "clips_enable_autoclipping";
 pub(super) const REMINDERS: &str = "clips_enable_reminders";
+pub(super) const AUTO_FIT_UPLOADS: &str = "clips_auto_fit_uploads";
 
 pub(super) fn is_clips_setting(key: &str) -> bool {
-    key == ENABLE || key == DECOUPLED || key == DECOUPLED_MIC || key == AUTOCLIP || key == REMINDERS
+    key == ENABLE
+        || key == DECOUPLED
+        || key == DECOUPLED_MIC
+        || key == AUTOCLIP
+        || key == REMINDERS
+        || key == AUTO_FIT_UPLOADS
 }
 const GENERAL_CATEGORY: &str = "clips_general_category";
 const CAPTURE_CATEGORY: &str = "clips_capture_settings_category";
@@ -1043,7 +1049,7 @@ impl Root {
             divider(),
             div()
                 .parity("clips-storage")
-                .child(self.clips_storage(enabled, cx))
+                .child(self.clips_storage(enabled, window, cx))
                 .into_any_element(),
         ]
     }
@@ -1842,7 +1848,12 @@ impl Root {
         self.clips.save();
     }
 
-    fn clips_storage(&self, enabled: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn clips_storage(
+        &self,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let disabled = !enabled;
         let location = self.clips.store.settings.storage_location.clone();
         let marker = self
@@ -1903,6 +1914,23 @@ impl Root {
                     )),
             )
         });
+        let auto_fit = (!storage::is_capture_run()).then(|| {
+            const AUTO_FIT_DESC: Runs = &[(
+                "Automatically compress oversized images, videos, and clips below 10 MB before uploading.",
+                false,
+            )];
+            div().pt(px(12.)).child(self.switch_row(
+                AUTO_FIT_UPLOADS,
+                "Auto-Compress Large Uploads (<10 MB)",
+                false,
+                AUTO_FIT_DESC,
+                crate::media_compress::auto_fit_enabled(),
+                false,
+                PANEL,
+                window,
+                cx,
+            ))
+        });
         div()
             .flex()
             .flex_col()
@@ -1927,7 +1955,8 @@ impl Root {
                                 .child(input)
                                 .child(edit),
                         )
-                        .children(gallery),
+                        .children(gallery)
+                        .children(auto_fit),
                 ),
             )
             .into_any_element()
@@ -1980,10 +2009,15 @@ impl Root {
             && key != DECOUPLED_MIC
             && key != AUTOCLIP
             && key != REMINDERS
+            && key != AUTO_FIT_UPLOADS
         {
             return false;
         }
         let on = matches!(self.setting_choices.remove(key), Some(Choice::On(true)));
+        if key == AUTO_FIT_UPLOADS {
+            crate::media_compress::set_auto_fit_enabled(on);
+            return true;
+        }
         if key == ENABLE {
             self.clips.store.set_enabled(on);
             if !on {

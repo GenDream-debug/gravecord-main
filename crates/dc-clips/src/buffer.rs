@@ -24,6 +24,68 @@ pub fn now_ms() -> u64 {
 /// The most video the buffer holds in bytes, whatever the length: a clip length of two minutes at the stream's top
 /// bit rate fits well inside it.
 pub const MAX_VIDEO_BYTES: usize = 384 * 1024 * 1024;
+/// Resident RAM ceiling for encoded video frames before new frames stream directly to a bounded
+/// temporary disk spill file (keeping long recordings flat in RAM).
+pub const RAM_SPILL_THRESHOLD_BYTES: usize = 16 * 1024 * 1024;
+
+/// Append-only temporary file backing rolled-over video frames for one recording session.
+/// Removed automatically when dropped (on `clear()` or capture stop).
+struct SpillFile {
+    path: std::path::PathBuf,
+    writer: Option<File>,
+    reader: Option<Arc<Mutex<File>>>,
+    cursor: u64,
+}
+
+impl SpillFile {
+    fn create() -> io::Result<Self> {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = std::env::temp_dir().join("gravecord-clip-ring");
+        std::fs::create_dir_all(&dir)?;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = dir.join(format!("ring-{}-{nanos}-{seq}.bin", std::process::id()));
+        let writer = File::create(&path)?;
+        let reader = Arc::new(Mutex::new(File::open(&path)?));
+        Ok(Self {
+            path,
+            writer: Some(writer),
+            reader: Some(reader),
+            cursor: 0,
+        })
+    }
+
+    fn append(&mut self, bytes: &[u8]) -> io::Result<VideoData> {
+        let writer = self
+            .writer
+            .as_mut()
+            .ok_or_else(|| io::Error::other("spill writer closed"))?;
+        let reader = self
+            .reader
+            .as_ref()
+            .ok_or_else(|| io::Error::other("spill reader closed"))?;
+        let offset = self.cursor;
+        writer.write_all(bytes)?;
+        self.cursor += bytes.len() as u64;
+        Ok(VideoData(Storage::Saved {
+            reader: reader.clone(),
+            offset,
+            len: bytes.len(),
+            checksum: checksum(bytes),
+        }))
+    }
+}
+
+impl Drop for SpillFile {
+    fn drop(&mut self) {
+        // Close our handles first so Windows permits removing the temp file once no frames reference it.
+        self.writer.take();
+        self.reader.take();
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
 
 /// An SPS and a PPS NAL unit (without start codes).
 pub type ParameterSets = (Vec<u8>, Vec<u8>);
@@ -172,6 +234,7 @@ pub struct VideoRing {
     last_timestamp: Option<u32>,
     pts: u64,
     last_params: Option<ParameterSets>,
+    spill: Option<SpillFile>,
 }
 
 impl VideoRing {
@@ -247,12 +310,32 @@ impl VideoRing {
         if let Some(found) = &params {
             self.last_params = Some(found.clone());
         }
-        self.bytes += data.len();
+        let resident = self.bytes.saturating_sub(self.backed);
+        let frame_data = if resident.saturating_add(data.len()) > RAM_SPILL_THRESHOLD_BYTES {
+            let spill = match self.spill.as_mut() {
+                Some(existing) if existing.cursor < MAX_VIDEO_BYTES as u64 => Some(existing),
+                _ => {
+                    self.spill = SpillFile::create().ok();
+                    self.spill.as_mut()
+                }
+            };
+            match spill.and_then(|s| s.append(&data).ok()) {
+                Some(saved) => {
+                    self.backed += data.len();
+                    saved
+                }
+                None => VideoData(Storage::Memory(data)),
+            }
+        } else {
+            VideoData(Storage::Memory(data))
+        };
+        let frame_len = frame_data.size_bytes();
+        self.bytes += frame_len;
         self.frames.push_back(VideoFrame {
             arrival_ms,
             pts: self.pts,
             keyframe,
-            data: VideoData(Storage::Memory(data)),
+            data: frame_data,
             params,
         });
     }
@@ -288,6 +371,9 @@ impl VideoRing {
             if frame.data.memory().is_none() {
                 self.backed -= frame.data.size_bytes();
             }
+        }
+        if self.frames.is_empty() {
+            self.spill = None;
         }
     }
 

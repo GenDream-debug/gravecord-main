@@ -30,6 +30,7 @@ impl Root {
         }
     }
     pub(super) fn refresh_tray(&mut self, unread: bool) {
+        self.sync_os_app_icon_cache();
         let voice = self.tray_voice();
         #[cfg(windows)]
         self.notification_runtime.call_buttons(voice);
@@ -37,6 +38,7 @@ impl Root {
             voice,
             unread,
             icons: crate::branding::selected(),
+            app_icon: crate::branding::active_app_icon(),
             close_to_tray: self.pref_on("os_minimize_to_tray", true),
             // Not in the pinned client: NoSystemBadge (Vencord `src/plugins/noSystemBadge.discordDesktop`) makes
             // `setSystemTrayIcon` do nothing.

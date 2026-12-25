@@ -245,26 +245,44 @@ fn write_file(path: PathBuf, bytes: Vec<u8>) {
     });
 }
 
+/// Hard RAM ceiling for the in-memory gateway message cache (16 MiB).
+const MAX_CACHE_RAM_BYTES: usize = 16 * 1024 * 1024;
+
 /// A message seen, as JSON (`cacheSentMessages`), and whether only this cache saw it (`ourCache`).
 #[derive(Default)]
 struct Cache {
     order: VecDeque<Id>,
-    messages: HashMap<Id, (Value, bool)>,
+    messages: HashMap<Id, (Value, bool, usize)>,
+    bytes: usize,
 }
 
 impl Cache {
-    /// `LimitedMap.set`: past `cacheLimit` the oldest entry goes.
+    fn estimate_bytes(value: &Value) -> usize {
+        serde_json::to_string(value).map_or(256, |s| s.len() + 64)
+    }
+
+    /// Bounded LRU cache: past `limit` entries or `MAX_CACHE_RAM_BYTES`, the oldest entries go.
     fn set(&mut self, id: Id, message: Value, ours: bool, limit: usize) {
-        if !self.messages.contains_key(&id) {
-            if limit > 0
-                && self.messages.len() >= limit
-                && let Some(oldest) = self.order.pop_front()
-            {
-                self.messages.remove(&oldest);
+        let est = Self::estimate_bytes(&message);
+        if let Some(prev) = self.messages.remove(&id) {
+            self.bytes = self.bytes.saturating_sub(prev.2);
+            if let Some(pos) = self.order.iter().position(|&k| k == id) {
+                self.order.remove(pos);
             }
-            self.order.push_back(id);
         }
-        self.messages.insert(id, (message, ours));
+        self.order.push_back(id);
+        self.bytes = self.bytes.saturating_add(est);
+        self.messages.insert(id, (message, ours, est));
+        while (limit > 0 && self.messages.len() > limit)
+            || (self.bytes > MAX_CACHE_RAM_BYTES && self.order.len() > 1)
+        {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(removed) = self.messages.remove(&oldest) {
+                self.bytes = self.bytes.saturating_sub(removed.2);
+            }
+        }
     }
 }
 
@@ -399,7 +417,7 @@ fn edits_of(message: &Value) -> Vec<super::message_logger::Edit> {
                 at: DateTime::parse_from_rfc3339(edit["timestamp"].as_str()?)
                     .ok()?
                     .with_timezone(&Utc),
-                content: edit["content"].as_str()?.to_owned(),
+                content: std::sync::Arc::from(edit["content"].as_str()?),
             })
         })
         .collect()
@@ -561,7 +579,13 @@ impl Root {
                 let (Some(channel), Some(id)) = (channel, rules::id_of(&data["id"])) else {
                     return;
                 };
-                let known = KEPT.with(|kept| kept.borrow().cache.messages.get(&id).cloned());
+                let known = KEPT.with(|kept| {
+                    kept.borrow()
+                        .cache
+                        .messages
+                        .get(&id)
+                        .map(|(v, o, _)| (v.clone(), *o))
+                });
                 let Some((known, ours)) = known.or_else(|| {
                     self.message_logger_find(channel, id)
                         .map(|found| (message_json(found), false))
@@ -612,7 +636,13 @@ impl Root {
                     return;
                 }
                 for id in ids {
-                    let known = KEPT.with(|kept| kept.borrow().cache.messages.get(&id).cloned());
+                    let known = KEPT.with(|kept| {
+                        kept.borrow()
+                            .cache
+                            .messages
+                            .get(&id)
+                            .map(|(v, o, _)| (v.clone(), *o))
+                    });
                     let Some((mut message, _)) = known.or_else(|| {
                         self.message_logger_find(channel, id)
                             .map(|found| (message_json(found), false))

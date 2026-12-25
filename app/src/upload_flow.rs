@@ -26,7 +26,11 @@ use tracing::warn;
 const PROGRESS_EVERY: Duration = Duration::from_millis(50);
 
 /// Called with the index of the file, the bytes sent and the file's size.
+/// When `index == COMPRESS_PROGRESS_SENTINEL`, `sent` is `0..=100` percent of local auto-fit compression.
 pub(crate) type Report = Arc<dyn Fn(usize, u64, u64) + Send + Sync>;
+
+/// Sentinel file index emitted to [`Report`] while auto-fit media compression is running before upload.
+pub(crate) const COMPRESS_PROGRESS_SENTINEL: usize = usize::MAX;
 
 /// How an upload stopped without finishing.
 #[derive(Debug, PartialEq)]
@@ -223,8 +227,48 @@ async fn run(
     let mut prepared = Vec::with_capacity(files.len());
     let mut batch_total: u64 = 0;
     for (index, file) in files.iter().enumerate() {
-        let bytes = std::fs::read(&file.path).map_err(|_| End::Failed(Failure::default()))?;
-        let filename = file.filename();
+        let source_path = file.path.clone();
+        let (bytes, filename) = if crate::media_compress::should_auto_fit(
+            &source_path,
+            crate::media_compress::DISCORD_FREE_LIMIT_BYTES,
+        ) {
+            let report_cb = report.clone();
+            let progress_fn: crate::media_compress::ProgressFn = Arc::new(move |p| {
+                report_cb(COMPRESS_PROGRESS_SENTINEL, u64::from(p.percent), 100);
+            });
+            let outcome = tokio::task::spawn_blocking(move || {
+                crate::media_compress::compress_to_fit(
+                    &source_path,
+                    crate::media_compress::TARGET_FIT_BYTES,
+                    Some(progress_fn),
+                )
+            })
+            .await
+            .map_err(|_| End::Failed(Failure::default()))?
+            .map_err(|err| {
+                warn!("auto-fit compression failed: {err}");
+                End::Failed(Failure::default())
+            })?;
+            let read_path = outcome.path().to_path_buf();
+            let data = std::fs::read(&read_path).map_err(|_| End::Failed(Failure::default()))?;
+            let mut name = file.filename();
+            if let crate::media_compress::CompressOutcome::Compressed {
+                path: temp_path,
+                is_temp: true,
+                ..
+            } = outcome
+            {
+                if let Some(new_ext) = temp_path.extension().and_then(|e| e.to_str()) {
+                    let stem = name.rsplit_once('.').map(|(s, _)| s).unwrap_or(&name);
+                    name = format!("{stem}.{new_ext}");
+                }
+                let _ = std::fs::remove_file(temp_path);
+            }
+            (data, name)
+        } else {
+            let data = std::fs::read(&file.path).map_err(|_| End::Failed(Failure::default()))?;
+            (data, file.filename())
+        };
         batch_total = batch_total.saturating_add(bytes.len() as u64);
         prepared.push((
             index,

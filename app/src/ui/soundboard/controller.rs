@@ -3,6 +3,7 @@
 //! to `Root`.
 
 use super::{
+    pack_card::{self, PackCardAction, PackCardProps, PackCardStatus},
     share_card::{self, ShareCardAction, ShareCardProps, ShareCardStatus},
     share_picker::{self, SharePickerProps, SharePickerStatus, ShareTarget},
     trimmer_modal::{self, TrimmerLocalEvent, TrimmerState},
@@ -18,7 +19,7 @@ use crate::{
             SoundboardPopoutTab, SoundboardUiAction,
         },
         hotkeys::{self, PrivateHotkeyEvent},
-        online, share, store,
+        online, pack, share, store,
     },
     ui::{Root, color, saved::ToastIcon},
 };
@@ -157,8 +158,8 @@ impl Default for OnlineTabState {
 
 const AUDIO_FILE_FILTERS: &[crate::ui::native_dialog::FileFilter] = &[
     crate::ui::native_dialog::FileFilter {
-        name: "Audio files and Gravecord sounds",
-        spec: "*.mp3;*.wav;*.ogg;*.opus;*.flac;*.m4a;*.aac;*.webm;*.gcsound",
+        name: "Audio, video clips, and Gravecord sounds",
+        spec: "*.mp3;*.wav;*.ogg;*.opus;*.flac;*.m4a;*.aac;*.webm;*.mp4;*.m4v;*.mov;*.mkv;*.gcsound;*.gcpack",
     },
     crate::ui::native_dialog::FileFilter {
         name: "All files",
@@ -196,6 +197,7 @@ fn is_supported_audio_path(path: &Path) -> bool {
         .and_then(|e| e.to_str())
         .is_some_and(|ext| {
             ext.eq_ignore_ascii_case("gcsound")
+                || ext.eq_ignore_ascii_case("gcpack")
                 || SUPPORTED_AUDIO_EXTENSIONS
                     .iter()
                     .any(|known| known.eq_ignore_ascii_case(ext))
@@ -611,7 +613,7 @@ impl Root {
         .detach();
     }
 
-    fn save_private_library(&self) {
+    pub(in crate::ui) fn save_private_library(&self) {
         store::save_library(&self.soundboard.private.library);
     }
 
@@ -1880,31 +1882,41 @@ impl Root {
         };
         let offset = self.soundboard.private.library.sounds.len();
         cx.spawn(async move |this, cx| {
-            let (entries, failed) = cx
+            let (entries, failed, open_trimmer_id) = cx
                 .background_executor()
                 .spawn(async move {
+                    let _permit = crate::hardware::acquire_bg_worker(2);
+                    crate::hardware::lower_current_thread_priority();
                     let mut failed = 0usize;
+                    let mut auto_trim_id: Option<String> = None;
                     for src in paths {
                         if !is_supported_audio_path(&src) {
                             continue;
                         }
+                        let is_video = src
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .is_some_and(audio_io::is_video_extension);
                         if let Err(err) =
                             store::import_audio_file(&mut staging, &dir, &src, category.as_deref())
                         {
                             warn!(path = %src.display(), "failed to import private sound: {err}");
                             failed += 1;
-                        } else if !src
-                            .extension()
-                            .is_some_and(|ext| ext.eq_ignore_ascii_case("gcsound"))
-                        {
+                        } else if !src.extension().is_some_and(|ext| {
+                            ext.eq_ignore_ascii_case("gcsound")
+                                || ext.eq_ignore_ascii_case("gcpack")
+                        }) {
                             let index = offset + staging.sounds.len() - 1;
                             if let Some(entry) = staging.sounds.last_mut() {
                                 let palette = crate::soundboard::contract::ACCENT_PALETTE;
                                 entry.accent_color = palette[index % palette.len()];
+                                if is_video && auto_trim_id.is_none() {
+                                    auto_trim_id = Some(entry.id.clone());
+                                }
                             }
                         }
                     }
-                    (staging.sounds, failed)
+                    (staging.sounds, failed, auto_trim_id)
                 })
                 .await;
             let _ = this.update(cx, |root, cx| {
@@ -1914,7 +1926,9 @@ impl Root {
                 };
                 for entry in entries {
                     root.soundboard.private.library.sounds.push(entry.clone());
-                    if let Some(dest) = store::resolve_sound_path(&dir, &entry) {
+                    if (entry.waveform_peaks.is_empty() || entry.duration_ms == 0)
+                        && let Some(dest) = store::resolve_sound_path(&dir, &entry)
+                    {
                         let updates = root.updates.clone();
                         audio_io::spawn_background_analysis(
                             entry.id,
@@ -1935,8 +1949,32 @@ impl Root {
                     root.save_private_library();
                     root.sync_private_hotkeys();
                 }
+                if let Some(trim_id) = open_trimmer_id
+                    && let Some(entry) = root.soundboard.private.library.find(&trim_id).cloned()
+                {
+                    let name_editor = cx.new(|cx| {
+                        let mut ed = Editor::search(crate::ui::editor_style(), cx);
+                        ed.set_keeps_text(true);
+                        ed.set_text(&entry.name);
+                        ed
+                    });
+                    let category_editor = cx.new(|cx| {
+                        let mut ed = Editor::search(crate::ui::editor_style(), cx);
+                        ed.set_keeps_text(true);
+                        ed.set_placeholder("Category".to_owned());
+                        ed.set_text(&entry.category);
+                        ed
+                    });
+                    root.soundboard.private.trimmer = Some(TrimmerState::from_entry(
+                        &entry,
+                        name_editor,
+                        category_editor,
+                    ));
+                }
                 let message = match (imported, failed) {
-                    (0, _) => "No sounds added. Choose audio or a valid .gcsound file.".to_owned(),
+                    (0, _) => {
+                        "No sounds added. Choose audio, video clip, or .gcsound/.gcpack.".to_owned()
+                    }
                     (1, 0) => "Added 1 sound to My Sounds".to_owned(),
                     (_, 0) => format!("Added {imported} sounds to My Sounds"),
                     _ => format!("Added {imported} · Failed {failed}"),
@@ -2717,7 +2755,270 @@ impl Root {
             SoundboardUiAction::ClearCallEvent { slot } => {
                 self.clear_call_event(slot, cx);
             }
+            SoundboardUiAction::ToggleMicRecord => {
+                self.toggle_soundboard_mic_record(window, cx);
+            }
+            SoundboardUiAction::ShareCategoryPack(category) => {
+                self.share_category_pack(&category, cx);
+            }
+            SoundboardUiAction::ExportCategoryPack(category) => {
+                self.export_category_pack(&category, cx);
+            }
+            SoundboardUiAction::ToggleDuckFriends => {
+                let mut snap = dc_voice::prefs().ducking.snapshot();
+                snap.duck_friends_enabled = !snap.duck_friends_enabled;
+                crate::soundboard::device_profiles::save_and_apply_ducking(snap);
+                self.show_toast(
+                    if snap.duck_friends_enabled {
+                        "Auto-duck friends on soundboard: ON"
+                    } else {
+                        "Auto-duck friends on soundboard: OFF"
+                    },
+                    ToastIcon::Bookmark,
+                    cx,
+                );
+                cx.notify();
+            }
+            SoundboardUiAction::ToggleDuckSbOnMic => {
+                let mut snap = dc_voice::prefs().ducking.snapshot();
+                snap.duck_sb_on_mic_enabled = !snap.duck_sb_on_mic_enabled;
+                crate::soundboard::device_profiles::save_and_apply_ducking(snap);
+                self.show_toast(
+                    if snap.duck_sb_on_mic_enabled {
+                        "Auto-duck soundboard on mic: ON"
+                    } else {
+                        "Auto-duck soundboard on mic: OFF"
+                    },
+                    ToastIcon::Bookmark,
+                    cx,
+                );
+                cx.notify();
+            }
         }
+    }
+
+    fn toggle_soundboard_mic_record(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(recorder) = self.soundboard.private.mic_recorder.take() {
+            match recorder.stop() {
+                Ok(recording) => {
+                    if recording.too_short() {
+                        self.show_toast("Recording too short (< 0.5s)", ToastIcon::Bookmark, cx);
+                        cx.notify();
+                        return;
+                    }
+                    let Some(dir) = store::private_soundboard_dir() else {
+                        return;
+                    };
+                    let category = (self.soundboard.private.selected_category != "All")
+                        .then(|| self.soundboard.private.selected_category.clone());
+                    let mut staging = crate::soundboard::contract::PrivateSoundLibrary {
+                        categories: self.soundboard.private.library.categories.clone(),
+                        sounds: Vec::new(),
+                        ..Default::default()
+                    };
+                    let bytes = recording.file;
+                    cx.spawn(async move |this, cx| {
+                        let res = cx
+                            .background_executor()
+                            .spawn(async move {
+                                let _permit = crate::hardware::acquire_bg_worker(2);
+                                crate::hardware::lower_current_thread_priority();
+                                store::import_recorded_clip(
+                                    &mut staging,
+                                    &dir,
+                                    &bytes,
+                                    category.as_deref(),
+                                    None,
+                                )
+                            })
+                            .await;
+                        let _ = this.update(cx, |root, cx| {
+                            match res {
+                                Ok(entry) => {
+                                    let name_editor = cx.new(|cx| {
+                                        let mut ed = Editor::search(crate::ui::editor_style(), cx);
+                                        ed.set_keeps_text(true);
+                                        ed.set_text(&entry.name);
+                                        ed
+                                    });
+                                    let category_editor = cx.new(|cx| {
+                                        let mut ed = Editor::search(crate::ui::editor_style(), cx);
+                                        ed.set_keeps_text(true);
+                                        ed.set_placeholder("Category".to_owned());
+                                        ed.set_text(&entry.category);
+                                        ed
+                                    });
+                                    root.soundboard.private.library.sounds.push(entry.clone());
+                                    root.save_private_library();
+                                    root.sync_private_hotkeys();
+                                    root.soundboard.private.trimmer =
+                                        Some(TrimmerState::from_entry(
+                                            &entry,
+                                            name_editor,
+                                            category_editor,
+                                        ));
+                                    root.show_toast(
+                                        "Recorded clip ready in Trimmer",
+                                        ToastIcon::Bookmark,
+                                        cx,
+                                    );
+                                }
+                                Err(err) => {
+                                    root.show_toast(
+                                        format!("Could not save recording: {err}"),
+                                        ToastIcon::Bookmark,
+                                        cx,
+                                    );
+                                }
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }
+                Err(err) => {
+                    self.show_toast(format!("Recording failed: {err}"), ToastIcon::Bookmark, cx);
+                }
+            }
+            cx.notify();
+            return;
+        }
+        let _ = window;
+        match dc_voice::voice_recorder::Recorder::start_microphone() {
+            Ok(recorder) => {
+                self.soundboard.private.mic_recorder = Some(recorder);
+                self.show_toast(
+                    "Recording mic… click the red dot again to open Trimmer",
+                    ToastIcon::Bookmark,
+                    cx,
+                );
+            }
+            Err(err) => {
+                self.show_toast(format!("Mic unavailable: {err}"), ToastIcon::Bookmark, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn share_category_pack(&mut self, category: &str, cx: &mut Context<Self>) {
+        let Some(dir) = store::private_soundboard_dir() else {
+            return;
+        };
+        let lib = self.soundboard.private.library.clone();
+        let cat = category.to_owned();
+        let channel = self.channel;
+        self.show_toast(format!("Packing '{cat}'…"), ToastIcon::Bookmark, cx);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let _permit = crate::hardware::acquire_bg_worker(2);
+                    crate::hardware::lower_current_thread_priority();
+                    crate::soundboard::pack::prepare_category_pack_upload(
+                        &lib,
+                        &dir,
+                        &cat,
+                        Some(crate::soundboard::contract::MAX_DISCORD_UPLOAD_BYTES),
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |root, cx| {
+                match res {
+                    Ok((token, path, filename, manifest)) => {
+                        if let Some(ch) = channel {
+                            let key = format!("private-sound-pack:{ch}:{}", uuid::Uuid::new_v4());
+                            let _ = root.requests.send(Request::PublishPrivateSound {
+                                key,
+                                channel: ch,
+                                content: format!("Sound Pack: {}\n{token}", manifest.category),
+                                file: Upload {
+                                    path,
+                                    name: filename,
+                                    description: Some(format!(
+                                        "Gravecord sound pack: {} ({} sounds)",
+                                        manifest.category,
+                                        manifest.clips.len()
+                                    )),
+                                    is_clip: false,
+                                    clip: None,
+                                },
+                                cleanup_temp: true,
+                            });
+                            root.show_toast(
+                                format!(
+                                    "Shared '{}' pack ({} sounds)",
+                                    manifest.category,
+                                    manifest.clips.len()
+                                ),
+                                ToastIcon::Bookmark,
+                                cx,
+                            );
+                        } else {
+                            let _ = std::fs::remove_file(&path);
+                            cx.write_to_clipboard(ClipboardItem::new_string(token));
+                            root.show_toast(
+                                format!("Copied '{}' pack token to clipboard", manifest.category),
+                                ToastIcon::Bookmark,
+                                cx,
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        root.show_toast(
+                            format!("Pack share failed: {err}"),
+                            ToastIcon::Bookmark,
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn export_category_pack(&mut self, category: &str, cx: &mut Context<Self>) {
+        let Some(dir) = store::private_soundboard_dir() else {
+            return;
+        };
+        let lib = self.soundboard.private.library.clone();
+        let cat = category.to_owned();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let _permit = crate::hardware::acquire_bg_worker(2);
+                    crate::hardware::lower_current_thread_priority();
+                    crate::soundboard::pack::prepare_category_pack_upload(&lib, &dir, &cat, None)
+                })
+                .await;
+            let _ = this.update(cx, |root, cx| {
+                match res {
+                    Ok((_token, temp_path, filename, manifest)) => {
+                        root.show_toast(
+                            format!(
+                                "Exported '{}' ({} sounds) to {}",
+                                manifest.category,
+                                manifest.clips.len(),
+                                temp_path.display()
+                            ),
+                            ToastIcon::Bookmark,
+                            cx,
+                        );
+                        let _ = filename;
+                    }
+                    Err(err) => {
+                        root.show_toast(
+                            format!("Pack export failed: {err}"),
+                            ToastIcon::Bookmark,
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Preloads bounded 48 kHz mono PCM for enabled Join/Leave Call slots once in the background
@@ -2732,8 +3033,17 @@ impl Root {
         };
         for slot in crate::soundboard::contract::CallEventSlotKind::ALL {
             let idx = slot.index();
-            let cfg = self.soundboard.private.library.call_event_sounds.slot(slot).clone();
-            if !cfg.enabled || !cfg.is_assigned() || self.soundboard.private.call_event_pcm[idx].is_some() {
+            let cfg = self
+                .soundboard
+                .private
+                .library
+                .call_event_sounds
+                .slot(slot)
+                .clone();
+            if !cfg.enabled
+                || !cfg.is_assigned()
+                || self.soundboard.private.call_event_pcm[idx].is_some()
+            {
                 continue;
             }
             let rev = self.soundboard.private.call_event_revs[idx];
@@ -2794,7 +3104,8 @@ impl Root {
                         if call.guild != guild
                             || call.channel != channel
                             || !call.connected
-                            || root.soundboard.private.call_event_lifecycle.session_gen() != session_gen
+                            || root.soundboard.private.call_event_lifecycle.session_gen()
+                                != session_gen
                             || root.soundboard.private.call_event_revs[join_idx] != slot_rev
                             || root.soundboard.private.call_event_lifecycle.is_leaving()
                         {
@@ -2812,7 +3123,11 @@ impl Root {
                     Some(true) => break,
                     Some(false) => return,
                     None if std::time::Instant::now() >= ready_deadline => return,
-                    None => cx.background_executor().timer(Duration::from_millis(25)).await,
+                    None => {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(25))
+                            .await
+                    }
                 }
             }
             let armed = this
@@ -2835,13 +3150,12 @@ impl Root {
                 .await;
             let _ = this.update(cx, |root, _| {
                 let current_rev = root.soundboard.private.call_event_revs[join_idx];
-                if !root.soundboard.private.call_event_lifecycle.take_matching_join(
-                    session_gen,
-                    guild,
-                    channel,
-                    slot_rev,
-                    current_rev,
-                ) {
+                if !root
+                    .soundboard
+                    .private
+                    .call_event_lifecycle
+                    .take_matching_join(session_gen, guild, channel, slot_rev, current_rev)
+                {
                     return;
                 }
                 let Some(call) = root.call.as_ref() else {
@@ -2895,7 +3209,11 @@ impl Root {
                 let mon_vol = if root.soundboard.private.library.monitor_muted || root.self_deaf {
                     0.0
                 } else {
-                    root.soundboard.private.library.monitor_volume.clamp(0.0, 1.0)
+                    root.soundboard
+                        .private
+                        .library
+                        .monitor_volume
+                        .clamp(0.0, 1.0)
                 };
                 let mon_gain = (slot.gain.clamp(0.0, 2.0) * mon_vol).clamp(0.0, 1.0);
                 if mon_gain > 0.0 {
@@ -2961,8 +3279,11 @@ impl Root {
                 let flushed = crate::storage::flushed_generation();
                 let mut remaining = Vec::new();
                 let lib = &root.soundboard.private.library;
-                for (file, cleanup_gen) in
-                    root.soundboard.private.pending_call_event_cleanups.drain(..)
+                for (file, cleanup_gen) in root
+                    .soundboard
+                    .private
+                    .pending_call_event_cleanups
+                    .drain(..)
                 {
                     if flushed >= cleanup_gen {
                         let _ = store::remove_call_event_file_if_unreferenced(lib, &dir, &file);
@@ -2983,7 +3304,11 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         let Some(dir) = store::call_events_dir() else {
-            self.show_toast("Call sounds folder unavailable".to_owned(), ToastIcon::Clock, cx);
+            self.show_toast(
+                "Call sounds folder unavailable".to_owned(),
+                ToastIcon::Clock,
+                cx,
+            );
             return;
         };
         let idx = slot.index();
@@ -3077,7 +3402,11 @@ impl Root {
         let (Some(dir), Some(private_dir)) =
             (store::call_events_dir(), store::private_soundboard_dir())
         else {
-            self.show_toast("Call sounds folder unavailable".to_owned(), ToastIcon::Clock, cx);
+            self.show_toast(
+                "Call sounds folder unavailable".to_owned(),
+                ToastIcon::Clock,
+                cx,
+            );
             return;
         };
         let idx = slot.index();
@@ -3093,7 +3422,12 @@ impl Root {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    store::cache_private_call_event_snapshot(&dir_for_bg, &private_dir, slot, &entry)
+                    store::cache_private_call_event_snapshot(
+                        &dir_for_bg,
+                        &private_dir,
+                        slot,
+                        &entry,
+                    )
                 })
                 .await;
             let _ = this.update(cx, |root, cx| {
@@ -3761,10 +4095,151 @@ impl Root {
         message: &Message,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !crate::plugin_on!("ExternalSoundboard")
-            || !message
-                .content
-                .contains(crate::soundboard::contract::SOUND_SHARE_PREFIX)
+        if !crate::plugin_on!("ExternalSoundboard") {
+            return None;
+        }
+        if message.content.contains(pack::PACK_SHARE_PREFIX)
+            && let Some(payload) = pack::parse_pack_token(&message.content)
+        {
+            let msg_id = message.id;
+            let author_name = message.author.display_name().to_owned();
+            let status = self
+                .soundboard
+                .private
+                .pack_card_status
+                .get(&msg_id)
+                .cloned()
+                .unwrap_or(PackCardStatus::Idle);
+            let attachment_url = pack::resolve_pack_attachment_url(message).map(|(u, _)| u);
+            let props = PackCardProps {
+                message_id: msg_id,
+                author_name: author_name.clone(),
+                payload,
+                status,
+            };
+            return Some(pack_card::render_pack_card(
+                &props,
+                move |this: &mut Root, action, _window, cx| match action {
+                    PackCardAction::ImportPack => {
+                        if matches!(
+                            this.soundboard.private.pack_card_status.get(&msg_id),
+                            Some(PackCardStatus::Importing)
+                        ) {
+                            return;
+                        }
+                        let Some(url) = attachment_url.clone() else {
+                            this.soundboard.private.pack_card_status.insert(
+                                msg_id,
+                                PackCardStatus::Error("No .gcpack attachment found.".to_owned()),
+                            );
+                            cx.notify();
+                            return;
+                        };
+                        let Some(dir) = store::private_soundboard_dir() else {
+                            this.soundboard.private.pack_card_status.insert(
+                                msg_id,
+                                PackCardStatus::Error("Soundboard folder unavailable.".to_owned()),
+                            );
+                            cx.notify();
+                            return;
+                        };
+                        this.soundboard
+                            .private
+                            .pack_card_status
+                            .insert(msg_id, PackCardStatus::Importing);
+                        let mut staging = this.soundboard.private.library.clone();
+                        let before_len = staging.sounds.len();
+                        let author_c = author_name.clone();
+                        cx.spawn(async move |root_weak, cx| {
+                            let res = cx
+                                .background_executor()
+                                .spawn(async move {
+                                    let _permit = crate::hardware::acquire_bg_worker(2);
+                                    crate::hardware::lower_current_thread_priority();
+                                    let temp_pack = pack::download_shared_pack_isolated(&url)?;
+                                    let import_res = pack::import_gcpack_file(
+                                        &mut staging,
+                                        &dir,
+                                        &temp_pack,
+                                        Some(author_c),
+                                    );
+                                    let _ = std::fs::remove_file(&temp_pack);
+                                    let (category, imported, skipped) = import_res?;
+                                    let added = staging.sounds.split_off(before_len);
+                                    Ok::<_, String>((
+                                        category,
+                                        imported,
+                                        skipped,
+                                        added,
+                                        staging.categories,
+                                    ))
+                                })
+                                .await;
+                            let _ = root_weak.update(cx, |root, cx| {
+                                match res {
+                                    Ok((category, imported, skipped, added, categories)) => {
+                                        for cat in categories {
+                                            if !root
+                                                .soundboard
+                                                .private
+                                                .library
+                                                .categories
+                                                .iter()
+                                                .any(|c| c.eq_ignore_ascii_case(&cat))
+                                            {
+                                                root.soundboard
+                                                    .private
+                                                    .library
+                                                    .categories
+                                                    .push(cat);
+                                            }
+                                        }
+                                        if !added.is_empty() {
+                                            root.soundboard.private.library.sounds.extend(added);
+                                            root.save_private_library();
+                                            root.sync_private_hotkeys();
+                                        }
+                                        root.soundboard.private.pack_card_status.insert(
+                                            msg_id,
+                                            PackCardStatus::Imported {
+                                                count: imported,
+                                                skipped,
+                                            },
+                                        );
+                                        root.show_toast(
+                                            if skipped > 0 {
+                                                format!(
+                                                    "Imported {imported} sounds into '{category}' ({skipped} skipped)"
+                                                )
+                                            } else {
+                                                format!(
+                                                    "Imported {imported} sounds into '{category}'"
+                                                )
+                                            },
+                                            ToastIcon::Bookmark,
+                                            cx,
+                                        );
+                                    }
+                                    Err(err) => {
+                                        root.soundboard
+                                            .private
+                                            .pack_card_status
+                                            .insert(msg_id, PackCardStatus::Error(err));
+                                    }
+                                }
+                                cx.notify();
+                            });
+                        })
+                        .detach();
+                        cx.notify();
+                    }
+                },
+                cx,
+            ));
+        }
+        if !message
+            .content
+            .contains(crate::soundboard::contract::SOUND_SHARE_PREFIX)
         {
             return None;
         }

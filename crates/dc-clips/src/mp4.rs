@@ -1594,13 +1594,32 @@ impl<D: SampleBytes + Clone> ClipFile<D> {
 
     /// Folds multiple audio tracks down into a single stereo Opus track so standard players hear all kept tracks.
     pub fn fold_audio_to_single_stereo(&mut self) {
-        if self.audio.len() <= 1 {
+        self.fold_audio_to_single_stereo_with_gains(|_| 1.0);
+    }
+
+    /// Folds kept audio tracks into a single stereo Opus track, scaling each track by `gain_for(name)`.
+    pub fn fold_audio_to_single_stereo_with_gains(&mut self, gain_for: impl Fn(&str) -> f32) {
+        if self.audio.is_empty() {
+            return;
+        }
+        let all_unity = self.audio.len() == 1
+            && (gain_for(&self.audio[0].name).clamp(0.0, 2.0) - 1.0).abs() <= f32::EPSILON;
+        if all_unity {
             return;
         }
         let mut mixed: Vec<f32> = Vec::new();
         for track in &self.audio {
-            let pcm =
+            let gain = gain_for(&track.name).clamp(0.0, 2.0);
+            if gain <= 0.0 {
+                continue;
+            }
+            let mut pcm =
                 crate::audio::decode_track_stereo(track.channels, track.pre_skip, &track.packets);
+            if (gain - 1.0).abs() > f32::EPSILON {
+                for s in &mut pcm {
+                    *s *= gain;
+                }
+            }
             accumulate_pcm(&mut mixed, &pcm);
         }
         clamp_pcm(&mut mixed);

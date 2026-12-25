@@ -67,6 +67,8 @@ mod dereverb;
 pub const MAX_USER_GAIN: f32 = 501.187_2;
 
 pub mod devices;
+pub mod ducking;
+pub use ducking::{DuckEnv, DuckingPrefs, DuckingSnapshot};
 mod gate;
 pub mod input_watch;
 #[cfg(test)]
@@ -299,9 +301,8 @@ impl Controls {
     /// Suppresses live microphone audio without stopping `SoundboardTx` playback
     /// (used to keep mic speech out of Leave Call grace periods).
     pub fn set_mic_muted_only(&self, muted: bool) {
-        self.state.send_if_modified(|state| {
-            std::mem::replace(&mut state.mic_muted_only, muted) != muted
-        });
+        self.state
+            .send_if_modified(|state| std::mem::replace(&mut state.mic_muted_only, muted) != muted);
     }
     pub fn mic_muted_only(&self) -> bool {
         self.state.borrow().mic_muted_only

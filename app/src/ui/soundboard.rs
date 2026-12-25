@@ -17,6 +17,7 @@
 mod controller;
 pub(super) mod mixer_bar;
 pub(super) mod online_tab;
+pub(super) mod pack_card;
 pub(super) mod private_popout;
 pub(super) mod share_card;
 pub(super) mod share_picker;
@@ -966,6 +967,7 @@ pub(super) struct PrivateState {
     pub(super) share_picker_status: share_picker::SharePickerStatus,
     pub(super) share_card_status: HashMap<Id, share_card::ShareCardStatus>,
     pub(super) share_card_expanded: HashSet<Id>,
+    pub(super) pack_card_status: HashMap<Id, pack_card::PackCardStatus>,
     pub(super) share_preview_msg_id: Option<Id>,
     pub(super) private_search: Option<(Entity<Editor>, Subscription)>,
     pub(super) private_scroll: ScrollHandle,
@@ -988,6 +990,7 @@ pub(super) struct PrivateState {
     pub(super) call_event_join_handle: Option<Handle>,
     pub(super) call_event_leave_handle: Option<Handle>,
     pub(super) preview_call_event_slot: Option<crate::soundboard::contract::CallEventSlotKind>,
+    pub(super) mic_recorder: Option<dc_voice::voice_recorder::Recorder>,
 }
 
 impl Default for PrivateState {
@@ -1009,6 +1012,7 @@ impl Default for PrivateState {
             share_picker_status: share_picker::SharePickerStatus::default(),
             share_card_status: HashMap::new(),
             share_card_expanded: HashSet::new(),
+            pack_card_status: HashMap::new(),
             share_preview_msg_id: None,
             private_search: None,
             private_scroll: ScrollHandle::new(),
@@ -1031,6 +1035,7 @@ impl Default for PrivateState {
             call_event_join_handle: None,
             call_event_leave_handle: None,
             preview_call_event_slot: None,
+            mic_recorder: None,
         }
     }
 }

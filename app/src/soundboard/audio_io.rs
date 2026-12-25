@@ -9,8 +9,41 @@ use std::sync::{Arc, Mutex};
 /// Sample rate expected by the voice transmit pipeline and cached PCM buffers.
 pub const SOUNDBOARD_SAMPLE_RATE: u32 = 48_000;
 
-/// Maximum memory held by [`PcmLruCache`] (96 MiB of `f32` samples).
+/// Default maximum memory held by [`PcmLruCache`] (96 MiB of `f32` samples on High tier).
 pub const PCM_CACHE_MAX_BYTES: usize = 96 * 1024 * 1024;
+
+/// Returns true when `ext` names a video container whose audio track can be stream-extracted.
+pub fn is_video_extension(ext: &str) -> bool {
+    matches!(
+        ext.trim()
+            .trim_start_matches('.')
+            .to_ascii_lowercase()
+            .as_str(),
+        "mp4" | "m4v" | "mov" | "mkv" | "webm"
+    )
+}
+
+/// Stream-extracts the audio track from a video/audio file into 48 kHz mono PCM and encodes
+/// it to WAV (<= 15 s) or compact Ogg Opus (> 15 s) for instant Soundboard editing.
+pub fn extract_audio_bytes_from_media(
+    path: &Path,
+) -> Result<(Vec<u8>, &'static str, AudioAnalysis), String> {
+    let analysis = decode_and_analyze_file(path)?;
+    if analysis.pcm_48k_mono.is_empty() {
+        return Err("The dropped file has no audio track.".to_owned());
+    }
+    let (bytes, ext) = if analysis.pcm_48k_mono.len() <= SOUNDBOARD_SAMPLE_RATE as usize * 15 {
+        (
+            super::store::encode_wav_i16_48k_mono(&analysis.pcm_48k_mono),
+            "wav",
+        )
+    } else {
+        let opus = dc_voice::encode_ogg_opus_48k_mono(&analysis.pcm_48k_mono, 96_000)
+            .map_err(|e| format!("Failed encoding extracted audio: {e}"))?;
+        (opus, "ogg")
+    };
+    Ok((bytes, ext, analysis))
+}
 
 /// Target RMS level (~-14 dBFS) for automatic loudness normalization.
 const TARGET_RMS: f32 = 0.20;
@@ -197,7 +230,7 @@ pub struct PcmLruCache {
 
 impl Default for PcmLruCache {
     fn default() -> Self {
-        Self::new(PCM_CACHE_MAX_BYTES)
+        Self::new(crate::hardware::budgets().soundboard_pcm_bytes)
     }
 }
 
@@ -209,6 +242,20 @@ impl PcmLruCache {
             bytes_used: 0,
             entries: HashMap::new(),
             order: VecDeque::new(),
+        }
+    }
+
+    /// Updates the memory ceiling dynamically (e.g. when `PerfTier` changes) and evicts LRU entries.
+    pub fn set_max_bytes(&mut self, max_bytes: usize) {
+        self.max_bytes = max_bytes;
+        while self.bytes_used > self.max_bytes {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&oldest) {
+                let removed_bytes = removed.len().saturating_mul(std::mem::size_of::<f32>());
+                self.bytes_used = self.bytes_used.saturating_sub(removed_bytes);
+            }
         }
     }
 

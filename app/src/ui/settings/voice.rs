@@ -50,6 +50,8 @@ pub(super) const SOUNDBOARD_VOLUME: &str = "soundboard_volume_setting";
 /// Soundmoji Volume (`ak` in 158935): `voiceAndVideo.soundmojiVolume`, 0 to 100, default 100.
 pub(super) const SOUNDMOJI_VOLUME: &str = "soundmoji_volume_setting";
 const MIC_TEST: &str = "voice_microphone_test_setting";
+const DEVICE_PROFILES: &str = "gravecord_device_profiles_setting";
+const AUTO_DUCKING: &str = "gravecord_auto_ducking_setting";
 pub(super) const ADVANCED_ACCORDION: &str = "input_profile_voice_advanced_accordion";
 
 /// Where the choices are kept in storage.json, beside the user panel's devices and volumes (`audio.input_device`...).
@@ -135,6 +137,16 @@ fn store_soundmoji_volume(fraction: f32) {
 static ISOLATION_STRENGTH_ROW: Node = Node::Custom {
     key: ISOLATION_STRENGTH,
     height: 68.,
+};
+/// Per-device audio profiles bar inserted right after Mic Test.
+static DEVICE_PROFILES_ROW: Node = Node::Custom {
+    key: DEVICE_PROFILES,
+    height: 88.,
+};
+/// Lock-free Auto-Ducking controls inserted right after Soundboard Volume.
+static AUTO_DUCKING_ROW: Node = Node::Custom {
+    key: AUTO_DUCKING,
+    height: 124.,
 };
 /// The rows module 158935 adds under Push to Talk while it is on (`ae`, `at`); the generated page has neither.
 static KEYBIND_ROW: Node = Node::Custom {
@@ -361,13 +373,19 @@ impl Stored {
         if let Some(on) = bool_of(ECHO_STORED) {
             stored.echo = on;
         }
+        let raw_noise = get(NOISE_STORED);
         let noise: NoiseSettings = serde_json::from_value(json!({
-            "mode": get(NOISE_STORED),
+            "mode": raw_noise,
             "last": get(LAST_NOISE),
             "preset": get(PRESET_NOISE),
         }))
         .unwrap_or_default();
-        stored.suppression = noise.mode;
+        stored.suppression =
+            if raw_noise.is_none() && crate::hardware::recommend_lightweight_denoise() {
+                Mode::RnNoise2Balanced
+            } else {
+                noise.mode
+            };
         stored.preset_noise = noise.preset;
         stored.last_noise = match stored.effective().suppression {
             Mode::Off if noise.last == Mode::Off => Mode::default(),
@@ -1041,6 +1059,7 @@ impl VoiceState {
     pub fn restore() -> Self {
         let stored = Stored::load();
         push(&stored.effective());
+        let _ = crate::soundboard::device_profiles::load_and_apply_ducking();
         Self {
             stored,
             preview: None,
@@ -1304,6 +1323,7 @@ impl Root {
             // `usePredicate` of the Video Background row (module 463951): the engine has the video filter (here: the
             // segmentation model is present, see voice_camera/background.rs) and there is a camera.
             "camera_background_setting" => self.video_background_shown(),
+            DEVICE_PROFILES | AUTO_DUCKING => !storage::is_capture_run(),
             _ => true,
         }
     }
@@ -1311,6 +1331,8 @@ impl Root {
     /// Rows drawn after `key` that the generated page lacks.
     pub(super) fn voice_rows_after(&self, key: &str) -> Vec<&'static Node> {
         match key {
+            MIC_TEST => vec![&DEVICE_PROFILES_ROW],
+            SOUNDBOARD_VOLUME => vec![&AUTO_DUCKING_ROW],
             NOISE => vec![&ISOLATION_STRENGTH_ROW],
             ECHO => vec![&super::render::ROOM_ECHO],
             PUSH_TO_TALK => vec![&KEYBIND_ROW, &HIDE_BUTTON_ROW, &DELAY_ROW],
@@ -2115,6 +2137,8 @@ impl Root {
             INPUT_SELECT => self.device_select(Side::Input, width, cx),
             OUTPUT_SELECT => self.device_select(Side::Output, width, cx),
             MIC_TEST => self.mic_test_row(width, window, cx),
+            DEVICE_PROFILES => self.device_profiles_row(cx),
+            AUTO_DUCKING => self.auto_ducking_row(cx),
             ISOLATION_STRENGTH => self.slider_row(
                 ISOLATION_STRENGTH,
                 "Background Cut / Isolation Strength",
@@ -2905,6 +2929,9 @@ impl Root {
                         .hover(|style| style.bg(color("--interactive-background-hover")))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.set_device(side, device.clone(), cx);
+                            if side == Side::Input {
+                                this.apply_device_profile_for_input(device.as_deref());
+                            }
                             this.voice.device_open = None;
                             this.voice_sync_select_flag();
                             cx.notify();
@@ -3028,6 +3055,287 @@ impl Root {
                         )
                     }),
             )
+            .into_any_element()
+    }
+
+    /// Applies a saved per-device audio profile (if auto-switch is enabled) after switching input devices.
+    fn apply_device_profile_for_input(&mut self, device: Option<&str>) {
+        let Some(profile) = crate::soundboard::device_profiles::maybe_auto_switch(device) else {
+            return;
+        };
+        self.voice.stored.select_noise(profile.noise_suppression);
+        self.voice.stored.isolation_strength = profile.isolation_strength;
+        self.voice.stored.echo = profile.echo_cancellation;
+        self.voice.stored.room_echo = profile.room_echo;
+        self.voice.stored.agc = profile.automatic_gain_control;
+        self.voice.stored.save();
+        let choices = self.voice.choices();
+        self.setting_choices.extend(choices);
+        self.soundboard.private.library.tx_volume = profile.tx_volume;
+        self.soundboard.private.library.monitor_volume = profile.monitor_volume;
+        self.save_private_library();
+    }
+
+    /// Per-Device Audio Profiles controls: save current device settings & toggle auto-switching.
+    fn device_profiles_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let store = crate::soundboard::device_profiles::load_device_profiles();
+        let active_input = dc_voice::prefs().input_device();
+        let active_label = active_input
+            .as_deref()
+            .map(|name| audio_menu::split_device(name).0)
+            .unwrap_or_else(audio_menu::default_device_label);
+        let has_saved = store.get_profile(active_input.as_deref()).is_some();
+        let auto_on = store.auto_switch_enabled;
+        let saved_count = store.profiles.len();
+
+        div()
+            .py(px(8.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .min_w_0()
+                            .child(label_text("Per-Device Audio Profiles"))
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .line_height(px(17.))
+                                    .text_color(color("--text-muted"))
+                                    .child(format!(
+                                        "Active mic: {active_label}{} · {saved_count} saved",
+                                        if has_saved { " (saved)" } else { "" }
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                small_button(
+                                    if has_saved {
+                                        "Update Profile"
+                                    } else {
+                                        "Save Device Profile"
+                                    },
+                                    color("--control-secondary-background-default"),
+                                    color("--control-secondary-border-default"),
+                                    color("--control-secondary-text-default"),
+                                )
+                                .id("voice-save-device-profile")
+                                .cursor_pointer()
+                                .hover(|s| s.bg(color("--control-secondary-background-hover")))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let active = dc_voice::prefs().input_device();
+                                    let profile = crate::soundboard::device_profiles::DeviceAudioProfile::capture_current(
+                                        this.soundboard.private.library.tx_volume,
+                                        this.soundboard.private.library.monitor_volume,
+                                    );
+                                    let mut store =
+                                        crate::soundboard::device_profiles::load_device_profiles();
+                                    store.save_profile(active.as_deref(), profile);
+                                    crate::soundboard::device_profiles::save_device_profiles(&store);
+                                    this.show_toast(
+                                        "Saved audio profile for current device",
+                                        crate::ui::saved::ToastIcon::Bookmark,
+                                        cx,
+                                    );
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                small_button(
+                                    if auto_on {
+                                        "Auto-Switch: ON"
+                                    } else {
+                                        "Auto-Switch: OFF"
+                                    },
+                                    if auto_on {
+                                        color("--brand-500")
+                                    } else {
+                                        color("--control-secondary-background-default")
+                                    },
+                                    color("--control-secondary-border-default"),
+                                    if auto_on {
+                                        gpui::rgb(0xFFFFFF)
+                                    } else {
+                                        color("--control-secondary-text-default")
+                                    },
+                                )
+                                .id("voice-toggle-device-autoswitch")
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let mut store =
+                                        crate::soundboard::device_profiles::load_device_profiles();
+                                    store.auto_switch_enabled = !store.auto_switch_enabled;
+                                    let on = store.auto_switch_enabled;
+                                    crate::soundboard::device_profiles::save_device_profiles(&store);
+                                    if on {
+                                        let active = dc_voice::prefs().input_device();
+                                        this.apply_device_profile_for_input(active.as_deref());
+                                    }
+                                    cx.notify();
+                                })),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// Auto-Ducking controls: duck friends on soundboard playback, duck soundboard TX on mic speech.
+    fn auto_ducking_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let snap = dc_voice::prefs().ducking.snapshot();
+        let friends_pct = (snap.duck_friends_gain * 100.0).round() as u32;
+        let sb_pct = (snap.duck_sb_on_mic_gain * 100.0).round() as u32;
+
+        let duck_entry = |id: &'static str,
+                          title: &'static str,
+                          enabled: bool,
+                          pct: u32,
+                          on_toggle: fn(&mut dc_voice::DuckingSnapshot),
+                          on_step: fn(&mut dc_voice::DuckingSnapshot, f32),
+                          cx: &mut Context<Self>| {
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(8.))
+                .bg(color("--background-mod-subtle"))
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .font_weight(FontWeight(500.))
+                        .text_color(color("--text-default"))
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            small_button(
+                                "-",
+                                color("--control-secondary-background-default"),
+                                color("--control-secondary-border-default"),
+                                color("--control-secondary-text-default"),
+                            )
+                            .id(SharedString::from(format!("{id}-dn")))
+                            .cursor_pointer()
+                            .on_click(cx.listener(
+                                move |_, _, _, cx| {
+                                    let mut s = dc_voice::prefs().ducking.snapshot();
+                                    on_step(&mut s, -0.05);
+                                    crate::soundboard::device_profiles::save_and_apply_ducking(s);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            div()
+                                .min_w(px(38.))
+                                .text_size(px(12.5))
+                                .text_color(color("--text-muted"))
+                                .child(format!("{pct}%")),
+                        )
+                        .child(
+                            small_button(
+                                "+",
+                                color("--control-secondary-background-default"),
+                                color("--control-secondary-border-default"),
+                                color("--control-secondary-text-default"),
+                            )
+                            .id(SharedString::from(format!("{id}-up")))
+                            .cursor_pointer()
+                            .on_click(cx.listener(
+                                move |_, _, _, cx| {
+                                    let mut s = dc_voice::prefs().ducking.snapshot();
+                                    on_step(&mut s, 0.05);
+                                    crate::soundboard::device_profiles::save_and_apply_ducking(s);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            small_button(
+                                if enabled { "ON" } else { "OFF" },
+                                if enabled {
+                                    color("--brand-500")
+                                } else {
+                                    color("--control-secondary-background-default")
+                                },
+                                color("--control-secondary-border-default"),
+                                if enabled {
+                                    gpui::rgb(0xFFFFFF)
+                                } else {
+                                    color("--control-secondary-text-default")
+                                },
+                            )
+                            .id(SharedString::from(format!("{id}-toggle")))
+                            .cursor_pointer()
+                            .on_click(cx.listener(
+                                move |_, _, _, cx| {
+                                    let mut s = dc_voice::prefs().ducking.snapshot();
+                                    on_toggle(&mut s);
+                                    crate::soundboard::device_profiles::save_and_apply_ducking(s);
+                                    cx.notify();
+                                },
+                            )),
+                        ),
+                )
+        };
+
+        div()
+            .py(px(8.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(label_text("Auto-Ducking"))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .line_height(px(17.))
+                            .text_color(color("--text-muted"))
+                            .child("Smoothly lower remote audio during soundboard clips or duck soundboard output while you speak."),
+                    ),
+            )
+            .child(duck_entry(
+                "voice-duck-friends",
+                "Duck friends while soundboard plays",
+                snap.duck_friends_enabled,
+                friends_pct,
+                |s| s.duck_friends_enabled = !s.duck_friends_enabled,
+                |s, d| s.duck_friends_gain = (s.duck_friends_gain + d).clamp(0.05, 1.0),
+                cx,
+            ))
+            .child(duck_entry(
+                "voice-duck-sb-mic",
+                "Duck soundboard while speaking on mic",
+                snap.duck_sb_on_mic_enabled,
+                sb_pct,
+                |s| s.duck_sb_on_mic_enabled = !s.duck_sb_on_mic_enabled,
+                |s, d| s.duck_sb_on_mic_gain = (s.duck_sb_on_mic_gain + d).clamp(0.05, 1.0),
+                cx,
+            ))
             .into_any_element()
     }
 

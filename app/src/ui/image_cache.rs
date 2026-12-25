@@ -228,6 +228,11 @@ impl<V> Tracker<V> {
         dropped
     }
 
+    /// Updates the target budget used by eviction and partial-merge reconciliation.
+    pub(super) fn set_budget(&mut self, budget: usize) {
+        self.budget = budget;
+    }
+
     /// Removes and returns these pictures, those that no window painted in its latest frames.
     pub(super) fn release(&mut self, ids: &HashSet<u64>) -> Vec<V> {
         let protected: HashSet<u64> = self.on_screen.values().flatten().copied().collect();
@@ -348,8 +353,10 @@ pub(crate) fn window_closed(window: u64, cx: &mut App) {
 pub(super) fn sweep(cx: &mut App) -> bool {
     let now = Instant::now();
     let background = super::voice_video::client_unfocused(cx);
+    let target_budget = crate::hardware::budgets().image_cache_bytes;
     let (dropped, more, reconcile, released) = CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
+        cache.set_budget(target_budget);
         ingest_painted(&mut cache, now);
         let dropped = if background {
             cache.evict_idle(now, BACKGROUND_IDLE_AFTER)

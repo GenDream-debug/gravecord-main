@@ -38,6 +38,7 @@ struct State {
     hue: f32,
     saturation: f32,
     value: f32,
+    eyedropper_active: bool,
     hex: Entity<Editor>,
     intensity: Entity<Editor>,
     angle: Entity<Editor>,
@@ -631,6 +632,7 @@ impl Root {
                 hue,
                 saturation,
                 value,
+                eyedropper_active: false,
                 hex,
                 intensity,
                 angle,
@@ -879,6 +881,68 @@ impl Root {
         with_state(|state| {
             state.custom = default_custom();
             state.selected = 0;
+            state.eyedropper_active = false;
+        });
+        self.custom_theme_write_fields(cx);
+        self.custom_theme_changed(cx);
+    }
+
+    fn custom_theme_eyedropper_click(&mut self, cx: &mut Context<Self>) {
+        with_state(|state| {
+            state.eyedropper_active = !state.eyedropper_active;
+        });
+        cx.notify();
+    }
+
+    fn custom_theme_eyedropper_pick(&mut self, cx: &mut Context<Self>) {
+        with_state(|state| {
+            state.eyedropper_active = false;
+        });
+        #[cfg(windows)]
+        if let Some(rgb) = sample_screen_pixel() {
+            self.custom_theme_set_colour(rgb, false, cx);
+            self.custom_theme_write_fields(cx);
+        }
+        cx.notify();
+    }
+
+    fn custom_theme_eyedropper_cancel(&mut self, cx: &mut Context<Self>) {
+        with_state(|state| {
+            state.eyedropper_active = false;
+        });
+        cx.notify();
+    }
+
+    fn custom_theme_save_current(&mut self, cx: &mut Context<Self>) {
+        if let Some(custom) = with_state(|state| state.custom.clone()) {
+            super::theme_state::save_custom_theme_entry(
+                &custom.colors,
+                custom.angle,
+                custom.base_mix,
+                custom.light,
+            );
+            cx.notify();
+        }
+    }
+
+    fn custom_theme_load_saved(
+        &mut self,
+        saved: super::theme_state::SavedCustomTheme,
+        cx: &mut Context<Self>,
+    ) {
+        if saved.colors.is_empty() {
+            return;
+        }
+        let custom = Custom {
+            colors: saved.colors.into_iter().take(MAX_COLOURS).collect(),
+            angle: saved.angle.clamp(0., 360.),
+            base_mix: saved.base_mix.clamp(0., 100.),
+            light: saved.light,
+        };
+        with_state(|state| {
+            state.custom = custom;
+            state.selected = 0;
+            state.eyedropper_active = false;
         });
         self.custom_theme_write_fields(cx);
         self.custom_theme_changed(cx);
@@ -892,15 +956,16 @@ impl Root {
         if !client_theme::editing() {
             return None;
         }
-        // `eV`: the footer of a Nitro subscriber (`_.L(TIER_2)`) is Share, Back and Apply, in one row.
-        let nitro = self.premium() == dc_state::premium::PremiumType::Nitro;
+        // `eV`: the footer of a Nitro subscriber or locally unlocked profile is Share, Back and Apply.
+        // Only plugins-off non-Nitro accounts see the stock `Get Nitro` footer.
+        let nitro = self.has_nitro_or_local_unlock();
         let footer_height = if nitro { 72. } else { 125. };
         let nitro_footer = if nitro {
             Some(self.custom_theme_footer(cx))
         } else {
             None
         };
-        let (custom, selected, hue, saturation, value, fields, bounds, scroll) =
+        let (custom, selected, hue, saturation, value, eyedropper_active, fields, bounds, scroll) =
             with_state(|state| {
                 (
                     state.custom.clone(),
@@ -908,6 +973,7 @@ impl Root {
                     state.hue,
                     state.saturation,
                     state.value,
+                    state.eyedropper_active,
                     (
                         state.hex.clone(),
                         state.intensity.clone(),
@@ -1298,19 +1364,18 @@ impl Root {
         // left of the row), so nothing of the app is ever drawn over it; the app's layers (`layerContainer_VVADeK`,
         // z-index 1002, the whole window wide) are. Deferred at the lowest priority: after every page, under every
         // popout, menu and modal (their layers are deferred later or higher).
-        Some(gpui::deferred(
-            div()
-                .id("custom-theme-panel")
-                .absolute()
-                .top_0()
-                .right_0()
-                .h_full()
-                .w(px(PANEL_WIDTH))
-                .border_1()
-                .border_color(color("--border-muted"))
-                .bg(tinted("--background-base-low"))
-                .occlude()
-                .child(
+        let panel = div()
+            .id("custom-theme-panel")
+            .absolute()
+            .top_0()
+            .right_0()
+            .h_full()
+            .w(px(PANEL_WIDTH))
+            .border_1()
+            .border_color(color("--border-muted"))
+            .bg(tinted("--background-base-low"))
+            .occlude()
+            .child(
                     div()
                         .id("custom-theme-scroll")
                         .size_full()
@@ -1429,14 +1494,27 @@ impl Root {
                                             )
                                             .child(
                                                 div()
+                                                    .id("custom-theme-eyedropper")
                                                     .size(px(32.))
+                                                    .rounded(px(4.))
                                                     .flex()
                                                     .items_center()
                                                     .justify_center()
+                                                    .cursor_pointer()
+                                                    .when(eyedropper_active, |el| {
+                                                        el.bg(color("--background-brand"))
+                                                    })
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.custom_theme_eyedropper_click(cx)
+                                                    }))
                                                     .child(mask_icon(
                                                         "theme_editor_eyedropper",
                                                         16.,
-                                                        "--interactive-text-default",
+                                                        if eyedropper_active {
+                                                            "--white"
+                                                        } else {
+                                                            "--interactive-text-default"
+                                                        },
                                                     )),
                                             )
                                             .children(remove),
@@ -1516,8 +1594,131 @@ impl Root {
                                             }),
                                         )
                                     },
-                                )),
-                        ),
+                                ))
+                                .when(nitro, |actions| {
+                                    actions.child(
+                                        button(
+                                            "custom-theme-save",
+                                            "theme_editor_plus",
+                                            "Save Theme",
+                                            false,
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.custom_theme_save_current(cx)
+                                        })),
+                                    )
+                                }),
+                        )
+                        .when(nitro, |content| {
+                            content.child({
+                                let saved = super::theme_state::saved_custom_themes();
+                                section()
+                                    .child(label("Saved Themes"))
+                                    .when(saved.is_empty(), |sec| {
+                                        sec.child(
+                                            text(12., 400., "--text-muted")
+                                                .child("No saved custom themes yet."),
+                                        )
+                                    })
+                                    .children(saved.into_iter().map(|entry| {
+                                        let load_entry = entry.clone();
+                                        let fav_id = entry.id.clone();
+                                        let del_id = entry.id.clone();
+                                        let first =
+                                            entry.colors.first().copied().unwrap_or(DEFAULT_COLOUR);
+                                        let last = entry.colors.last().copied().unwrap_or(first);
+                                        let is_fav = entry.favorite;
+                                        div()
+                                            .id(gpui::SharedString::from(format!(
+                                                "custom-theme-saved-{}",
+                                                entry.id
+                                            )))
+                                            .h(px(36.))
+                                            .px(px(8.))
+                                            .rounded(px(6.))
+                                            .bg(color("--background-mod-subtle"))
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(8.))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.custom_theme_load_saved(load_entry.clone(), cx)
+                                            }))
+                                            .child(
+                                                div()
+                                                    .size(px(20.))
+                                                    .flex_none()
+                                                    .rounded(px(4.))
+                                                    .bg(linear_gradient(
+                                                        entry.angle,
+                                                        linear_color_stop(
+                                                            rgba((first << 8) | 0xff),
+                                                            0.,
+                                                        ),
+                                                        linear_color_stop(
+                                                            rgba((last << 8) | 0xff),
+                                                            1.,
+                                                        ),
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w(px(0.))
+                                                    .overflow_hidden()
+                                                    .text_size(px(13.))
+                                                    .text_color(color("--text-default"))
+                                                    .child(entry.name),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id(gpui::SharedString::from(format!(
+                                                        "custom-theme-fav-{}",
+                                                        entry.id
+                                                    )))
+                                                    .px(px(4.))
+                                                    .text_size(px(13.))
+                                                    .text_color(color(if is_fav {
+                                                        "--text-feedback-warning"
+                                                    } else {
+                                                        "--text-muted"
+                                                    }))
+                                                    .cursor_pointer()
+                                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        super::theme_state::toggle_favorite_custom_theme(
+                                                            &fav_id,
+                                                        );
+                                                        cx.notify();
+                                                    }))
+                                                    .child(if is_fav {
+                                                        "\u{2605}"
+                                                    } else {
+                                                        "\u{2606}"
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id(gpui::SharedString::from(format!(
+                                                        "custom-theme-del-{}",
+                                                        entry.id
+                                                    )))
+                                                    .px(px(4.))
+                                                    .text_size(px(13.))
+                                                    .text_color(color("--text-muted"))
+                                                    .cursor_pointer()
+                                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        super::theme_state::delete_custom_theme_entry(
+                                                            &del_id,
+                                                        );
+                                                        cx.notify();
+                                                    }))
+                                                    .child("\u{00d7}"),
+                                            )
+                                    }))
+                            })
+                        }),
                 )
                 // The thin scrollbar of `scrollbarGutterStable thin` over the 593 px above the footer.
                 .child(
@@ -1603,10 +1804,35 @@ impl Root {
                                         .child(dc_intl::tr("Back to Settings")),
                                 ),
                         ),
-                )),
-        )
-        .with_priority(0)
-        .into_any_element())
+                ));
+        if eyedropper_active {
+            let overlay = div()
+                .id("custom-theme-eyedropper-capture")
+                .absolute()
+                .inset_0()
+                .cursor_crosshair()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.custom_theme_eyedropper_pick(cx);
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.custom_theme_eyedropper_cancel(cx);
+                    }),
+                );
+            Some(
+                gpui::deferred(div().absolute().inset_0().child(panel).child(overlay))
+                    .with_priority(0)
+                    .into_any_element(),
+            )
+        } else {
+            Some(gpui::deferred(panel).with_priority(0).into_any_element())
+        }
     }
 
     /// `eV` for a Nitro subscriber: Share (`ej`), the secondary Back (`13/7kX`, which closes the editor for the
@@ -1732,6 +1958,32 @@ impl Root {
     /// Drops the editor's state: the preview is over.
     pub(super) fn custom_theme_closed(&mut self) {
         STATE.with(|state| *state.borrow_mut() = None);
+    }
+}
+
+#[cfg(windows)]
+fn sample_screen_pixel() -> Option<u32> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    let mut point = POINT::default();
+    unsafe {
+        if GetCursorPos(&mut point).is_err() {
+            return None;
+        }
+        let hdc = GetDC(None);
+        if hdc.is_invalid() {
+            return None;
+        }
+        let colorref = GetPixel(hdc, point.x, point.y);
+        let _ = ReleaseDC(None, hdc);
+        if colorref.0 == 0xffff_ffff {
+            return None;
+        }
+        let r = colorref.0 & 0xff;
+        let g = (colorref.0 >> 8) & 0xff;
+        let b = (colorref.0 >> 16) & 0xff;
+        Some((r << 16) | (g << 8) | b)
     }
 }
 

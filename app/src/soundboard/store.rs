@@ -167,8 +167,11 @@ pub fn cache_online_call_event_sound(
     let Some(magic_ext) = validate_audio_magic(bytes) else {
         return Err("Downloaded response is not valid audio.".to_owned());
     };
-    let pcm_raw = dc_voice::decode_audio_to_48k_mono(bytes, Some(if ext.is_empty() { magic_ext } else { ext }))
-        .map_err(|e| e.to_owned())?;
+    let pcm_raw = dc_voice::decode_audio_to_48k_mono(
+        bytes,
+        Some(if ext.is_empty() { magic_ext } else { ext }),
+    )
+    .map_err(|e| e.to_owned())?;
     if pcm_raw.is_empty() {
         return Err("Audio contains no playable samples.".to_owned());
     }
@@ -404,6 +407,57 @@ pub fn import_audio_file(
         return import_audio_bytes(lib, dir, &audio, ext, entry);
     }
 
+    if src_path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("gcpack"))
+    {
+        let (pack_cat, imported, skipped) =
+            super::pack::import_gcpack_file(lib, dir, src_path, None)?;
+        if let Some(last) = lib
+            .sounds
+            .iter()
+            .rev()
+            .find(|s| s.category.eq_ignore_ascii_case(&pack_cat))
+            .cloned()
+        {
+            return Ok(last);
+        }
+        return Err(format!(
+            "Sound pack '{pack_cat}' imported {imported} sounds ({skipped} duplicates skipped)."
+        ));
+    }
+
+    if src_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(super::audio_io::is_video_extension)
+    {
+        let (audio_bytes, out_ext, analysis) =
+            super::audio_io::extract_audio_bytes_from_media(src_path)?;
+        let name = src_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Extracted Clip")
+            .to_owned();
+        let resolved_category = category
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| lib.categories.first().map(String::as_str))
+            .unwrap_or(DEFAULT_CATEGORIES[0])
+            .to_owned();
+        let template = PrivateSoundEntry {
+            name,
+            category: resolved_category,
+            duration_ms: analysis.duration_ms,
+            waveform_peaks: analysis.waveform_peaks,
+            norm_gain: analysis.norm_gain,
+            ..PrivateSoundEntry::default()
+        };
+        return import_audio_bytes(lib, dir, &audio_bytes, out_ext, template);
+    }
+
     let mut head = [0u8; 64];
     let head_len = {
         let mut file =
@@ -448,6 +502,39 @@ pub fn import_audio_file(
     entry.sanitized();
     lib.sounds.push(entry.clone());
     Ok(entry)
+}
+
+/// Saves a freshly recorded Ogg Opus microphone clip atomically into `lib` and returns the
+/// new entry with duration, waveform peaks, and auto-normalization pre-computed.
+pub fn import_recorded_clip(
+    lib: &mut PrivateSoundLibrary,
+    dir: &Path,
+    ogg_bytes: &[u8],
+    category: Option<&str>,
+    name: Option<&str>,
+) -> Result<PrivateSoundEntry, String> {
+    let analysis = super::audio_io::decode_and_analyze_bytes(ogg_bytes, Some("ogg"))?;
+    let resolved_category = category
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| lib.categories.first().map(String::as_str))
+        .unwrap_or(DEFAULT_CATEGORIES[0])
+        .to_owned();
+    let clip_name = name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("Mic Clip {}", lib.sounds.len() + 1));
+    let template = PrivateSoundEntry {
+        name: clip_name,
+        emoji: Some("🎙".to_owned()),
+        category: resolved_category,
+        duration_ms: analysis.duration_ms,
+        waveform_peaks: analysis.waveform_peaks,
+        norm_gain: analysis.norm_gain,
+        ..PrivateSoundEntry::default()
+    };
+    import_audio_bytes(lib, dir, ogg_bytes, "ogg", template)
 }
 
 /// Validates magic bytes, writes `bytes` atomically into `dir`, assigns a fresh `id`,
@@ -1101,7 +1188,10 @@ mod tests {
         let lib = PrivateSoundLibrary::default();
         assert_eq!(archive_orphans(&lib, &dir), 0);
         assert_eq!(prune_orphan_files(&lib, &dir), 0);
-        assert!(ce_file.is_file(), "call_events/ must be protected from orphan cleanup");
+        assert!(
+            ce_file.is_file(),
+            "call_events/ must be protected from orphan cleanup"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1118,20 +1208,36 @@ mod tests {
         lib.call_event_sounds.leave.cached_file = Some(shared_name.to_owned());
 
         // Still referenced by both slots.
-        assert!(!remove_call_event_file_if_unreferenced(&lib, &dir, shared_name));
+        assert!(!remove_call_event_file_if_unreferenced(
+            &lib,
+            &dir,
+            shared_name
+        ));
         assert!(shared_path.is_file());
 
         // Still referenced by Leave slot.
         lib.call_event_sounds.join.cached_file = None;
-        assert!(!remove_call_event_file_if_unreferenced(&lib, &dir, shared_name));
+        assert!(!remove_call_event_file_if_unreferenced(
+            &lib,
+            &dir,
+            shared_name
+        ));
         assert!(shared_path.is_file());
 
         // Unsafe filename rejected even when unreferenced.
-        assert!(!remove_call_event_file_if_unreferenced(&lib, &dir, "../escape.wav"));
+        assert!(!remove_call_event_file_if_unreferenced(
+            &lib,
+            &dir,
+            "../escape.wav"
+        ));
 
         // Now unreferenced by both slots: safe to delete.
         lib.call_event_sounds.leave.cached_file = None;
-        assert!(remove_call_event_file_if_unreferenced(&lib, &dir, shared_name));
+        assert!(remove_call_event_file_if_unreferenced(
+            &lib,
+            &dir,
+            shared_name
+        ));
         assert!(!shared_path.exists());
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -1168,8 +1274,15 @@ mod tests {
         )
         .expect("valid wav caches");
         assert!(slot.enabled);
-        assert!((480..=520).contains(&slot.duration_ms), "duration_ms={}", slot.duration_ms);
-        assert_eq!(slot.source_url.as_deref(), Some("https://cdn.example.com/chime.wav"));
+        assert!(
+            (480..=520).contains(&slot.duration_ms),
+            "duration_ms={}",
+            slot.duration_ms
+        );
+        assert_eq!(
+            slot.source_url.as_deref(),
+            Some("https://cdn.example.com/chime.wav")
+        );
         assert!(!pcm.is_empty());
 
         let signed_item = OnlineSoundItem {
@@ -1258,9 +1371,20 @@ mod tests {
         assert!(slot.enabled);
         assert_eq!(slot.sound_id.as_deref(), Some("local:local-test-1"));
         assert_eq!(slot.source_url, None);
-        assert!((slot.gain - 1.0).abs() < 1e-6, "gain must not be double-applied");
-        assert!((480..=520).contains(&slot.duration_ms), "duration_ms={}", slot.duration_ms);
-        assert_eq!(std::fs::read(&src_path).unwrap(), src_wav, "source file must remain untouched");
+        assert!(
+            (slot.gain - 1.0).abs() < 1e-6,
+            "gain must not be double-applied"
+        );
+        assert!(
+            (480..=520).contains(&slot.duration_ms),
+            "duration_ms={}",
+            slot.duration_ms
+        );
+        assert_eq!(
+            std::fs::read(&src_path).unwrap(),
+            src_wav,
+            "source file must remain untouched"
+        );
 
         let reloaded = load_call_event_pcm(&ce_dir, &slot).expect("reloads cached snapshot");
         assert!(!reloaded.is_empty());

@@ -563,7 +563,21 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         let paths = super::plugin_hooks::auto_zipper::prepare_paths(paths);
-        let sizes = file_sizes(&paths);
+        let limit = self.upload_limit_for_guild(guild);
+        let sizes: Vec<u64> = paths
+            .iter()
+            .filter_map(|path| {
+                let meta = std::fs::metadata(path).ok()?;
+                if !meta.is_file() {
+                    return None;
+                }
+                if meta.len() > limit && crate::media_compress::should_auto_fit(path, limit) {
+                    Some(crate::media_compress::TARGET_FIT_BYTES.min(limit))
+                } else {
+                    Some(meta.len())
+                }
+            })
+            .collect();
         let existing = self.composer_draft.pending_files_for(channel).len();
         if self.refuse_upload_for(&sizes, existing, guild) {
             cx.notify();
@@ -616,7 +630,22 @@ impl Root {
             return;
         }
         // A batch the official client refuses (empty, over the limit, too many) adds none of its files.
-        let sizes = file_sizes(&paths);
+        // Compressible images/videos/clips above the limit are allowed through when auto-fit is enabled.
+        let limit = self.current_upload_limit();
+        let sizes: Vec<u64> = paths
+            .iter()
+            .filter_map(|path| {
+                let meta = std::fs::metadata(path).ok()?;
+                if !meta.is_file() {
+                    return None;
+                }
+                if meta.len() > limit && crate::media_compress::should_auto_fit(path, limit) {
+                    Some(crate::media_compress::TARGET_FIT_BYTES.min(limit))
+                } else {
+                    Some(meta.len())
+                }
+            })
+            .collect();
         if self.refuse_upload(&sizes) {
             cx.notify();
             return;

@@ -58,7 +58,7 @@ impl Drop for Menu {
         }
     }
 }
-type IconKey = (IconSet, Icon, u32);
+type IconKey = (IconSet, Option<usize>, Icon, u32);
 struct Native {
     hwnd: HWND,
     desired: Cell<State>,
@@ -160,7 +160,7 @@ impl Native {
         if let Some((_, icon)) = self.icons.borrow().iter().find(|(known, _)| *known == key) {
             return Some(icon.0);
         }
-        let (size, pixels) = crate::branding::tray_pixels(key.0, key.1, key.2)?;
+        let (size, pixels) = crate::branding::tray_pixels(key.0, key.2, key.3)?;
         let icon = crate::notifications::native_icon::create(size as i32, &pixels).ok()?;
         self.icons.borrow_mut().push((key, OwnedIcon(icon)));
         Some(icon)
@@ -193,7 +193,7 @@ impl Native {
         }
         let state = self.desired.get();
         let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(1) as u32;
-        let key = (state.icons, state.icon(), size);
+        let key = (state.icons, state.app_icon, state.icon(), size);
         if self.present.get() && self.applied.get() == Some(key) {
             return;
         }

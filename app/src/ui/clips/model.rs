@@ -4,7 +4,7 @@
 //! `e0`) and module 489496 (`Yy` writes the document, `VO` exports).
 use dc_clips::ClipMetadata;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The crop range may not shrink below this many seconds: `setCropStart` clamps to `end - 1` and `setCropEnd` to
 /// `start + 1` (module 923904). The handles' `aria-valuemax` text says 0.1, but the stored state never gets closer
@@ -181,6 +181,8 @@ pub(in crate::ui) struct Edit {
     pub voice_audio: bool,
     pub soundboard_audio: bool,
     pub muted_users: BTreeSet<String>,
+    /// Linear per-track volume multipliers (`0.0..=2.0`, default `1.0` when absent).
+    pub track_volumes: BTreeMap<String, f32>,
 }
 
 impl Edit {
@@ -206,6 +208,20 @@ impl Edit {
                     .collect()
             })
             .unwrap_or_default();
+        let track_volumes: BTreeMap<String, f32> = meta
+            .edit_metadata
+            .as_ref()
+            .and_then(|edit| edit.get("trackVolumes"))
+            .and_then(Value::as_object)
+            .map(|obj| {
+                obj.iter()
+                    .filter_map(|(k, v)| {
+                        let g = v.as_f64()? as f32;
+                        g.is_finite().then(|| (k.clone(), g.clamp(0.0, 2.0)))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         (
             Self {
                 name: meta.name.clone(),
@@ -214,6 +230,7 @@ impl Edit {
                 voice_audio: flag("voiceAudio"),
                 soundboard_audio: flag("soundboardAudio"),
                 muted_users,
+                track_volumes,
             },
             playhead,
         )
@@ -235,6 +252,20 @@ impl Edit {
         {
             let muted: Vec<String> = self.muted_users.iter().cloned().collect();
             map.insert("mutedUsers".to_owned(), json!(muted));
+        }
+        if self
+            .track_volumes
+            .values()
+            .any(|v| (*v - 1.0).abs() > 0.001)
+            && let Some(map) = obj.as_object_mut()
+        {
+            let vols: serde_json::Map<String, Value> = self
+                .track_volumes
+                .iter()
+                .filter(|(_, v)| (**v - 1.0).abs() > 0.001)
+                .map(|(k, v)| (k.clone(), json!((*v * 100.0).round() / 100.0)))
+                .collect();
+            map.insert("trackVolumes".to_owned(), Value::Object(vols));
         }
         obj
     }
@@ -282,6 +313,45 @@ impl Edit {
         kept
     }
 
+    /// Effective linear gain (`0.0..=2.0`) for an audio track, respecting both mute toggles
+    /// and per-track volume multipliers.
+    pub(in crate::ui) fn track_gain(&self, name: &str) -> f32 {
+        if !self.keeps_track(name) {
+            return 0.0;
+        }
+        self.track_volumes
+            .get(name)
+            .copied()
+            .or_else(|| {
+                if voice_track_user_id(name).is_some() {
+                    self.track_volumes.get("voice").copied()
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(1.0)
+            .clamp(0.0, 2.0)
+    }
+
+    /// Raw configured volume (`0.0..=2.0`, default `1.0`) for a track key (`"application"`, `"voice"`, or `"{uid}:voice"`).
+    pub(in crate::ui) fn track_volume(&self, key: &str) -> f32 {
+        self.track_volumes
+            .get(key)
+            .copied()
+            .unwrap_or(1.0)
+            .clamp(0.0, 2.0)
+    }
+
+    /// Updates a track's linear volume multiplier (`0.0..=2.0`). Removes the entry when set back to `1.0`.
+    pub(in crate::ui) fn set_track_volume(&mut self, key: String, gain: f32) {
+        let clamped = gain.clamp(0.0, 2.0);
+        if (clamped - 1.0).abs() <= 0.001 {
+            self.track_volumes.remove(&key);
+        } else {
+            self.track_volumes.insert(key, clamped);
+        }
+    }
+
     /// Whether the edit differs from what the document already holds (so closing an untouched editor writes nothing).
     pub(super) fn differs_from(&self, meta: &ClipMetadata, preset: &str) -> bool {
         let stored = meta.name.clone().filter(|name| !name.is_empty());
@@ -294,6 +364,10 @@ impl Edit {
                     || self.crop.end != self.crop.duration
                     || !(self.application_audio && self.voice_audio && self.soundboard_audio)
                     || !self.muted_users.is_empty()
+                    || self
+                        .track_volumes
+                        .values()
+                        .any(|v| (*v - 1.0).abs() > 0.001)
             }
         };
         stored != wanted || edits_differ

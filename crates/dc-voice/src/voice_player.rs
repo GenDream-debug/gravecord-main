@@ -260,6 +260,18 @@ impl Mix {
             }),
         }))
     }
+
+    fn playback_with_gains(tracks: Vec<(Arc<PreviewTrack>, f32)>) -> Playback {
+        let audio = PreviewMix::new_with_gains(tracks);
+        Playback::Mixed(Box::new(Self {
+            len: audio.len(),
+            reader: std::cell::RefCell::new(MixReader {
+                audio,
+                start: 0,
+                window: Vec::new(),
+            }),
+        }))
+    }
 }
 
 enum Command {
@@ -344,6 +356,21 @@ impl Engine {
             self.stop_if_current(key.to_owned());
         } else {
             self.play_source(key, Mix::playback(tracks), from);
+        }
+    }
+
+    /// Play complete mono tracks of an edited clip in sync with per-track linear gains (`0.0..=2.0`).
+    pub fn play_tracks_with_gains(
+        &self,
+        key: &str,
+        mut tracks: Vec<(Arc<PreviewTrack>, f32)>,
+        from: f64,
+    ) {
+        tracks.retain(|(clip, gain)| !clip.is_empty() && *gain > 0.0);
+        if tracks.is_empty() {
+            self.stop_if_current(key.to_owned());
+        } else {
+            self.play_source(key, Mix::playback_with_gains(tracks), from);
         }
     }
 

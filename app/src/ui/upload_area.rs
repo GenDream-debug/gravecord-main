@@ -349,7 +349,21 @@ impl Root {
             return;
         };
         let paths = super::plugin_hooks::auto_zipper::prepare_paths(raw_paths.to_vec());
-        let sizes = super::uploads::file_sizes(&paths);
+        let limit = self.current_upload_limit();
+        let sizes: Vec<u64> = paths
+            .iter()
+            .filter_map(|path| {
+                let meta = std::fs::metadata(path).ok()?;
+                if !meta.is_file() {
+                    return None;
+                }
+                if meta.len() > limit && crate::media_compress::should_auto_fit(path, limit) {
+                    Some(crate::media_compress::TARGET_FIT_BYTES.min(limit))
+                } else {
+                    Some(meta.len())
+                }
+            })
+            .collect();
         self.sync_channel_attachments();
         if self.refuse_upload(&sizes) {
             cx.notify();

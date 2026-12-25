@@ -123,7 +123,7 @@ pub(super) fn export_trimmed(
         .filter(|name| edit.keeps_track(name))
         .collect();
     part.keep_audio(&keep);
-    part.fold_audio_to_single_stereo();
+    part.fold_audio_to_single_stereo_with_gains(|name| edit.track_gain(name));
     let (_, length_ms) = part.video_starts_ms();
     std::fs::create_dir_all(folder)?;
     let path = free_path(folder, stem, |path| path.exists());
@@ -367,6 +367,87 @@ impl Root {
             clip_meta: None,
         };
         self.clips_export_job(job, file_name, cx);
+    }
+
+    /// 1-click Export for Discord: trims with per-track volumes/mutes, then compresses strictly under
+    /// `crate::media_compress::TARGET_FIT_BYTES` (9.5 MiB) on a bounded low-priority background worker.
+    pub(super) fn clips_export_for_discord(&mut self, cx: &mut Context<Self>) {
+        self.clips.engine.ui.menu.open = false;
+        let Some(editor) = self.clips_open_editor_ref() else {
+            return;
+        };
+        let mut meta = editor.clip.meta.clone();
+        meta.name = editor.edit.name.clone();
+        let title = super::model::title(&meta);
+        let stem = format!("{}-discord", file_stem(&title));
+        let file_name = export_file_name(Some(&stem), meta.created_at, "mp4");
+        let source = editor.clip.filepath.clone();
+        let start_ms = (editor.edit.crop.start * 1000.).round() as u64;
+        let end_ms = (editor.edit.crop.end * 1000.).round() as u64;
+        let edit = editor.edit.clone();
+        let Some(downloads) = downloads_folder() else {
+            tracing::warn!("clips: export for discord has no Downloads folder");
+            return;
+        };
+        let default_path = downloads.join(&file_name);
+        let scratch = export_scratch_folder();
+        self.clips.engine.ui.last_export = "compressing for Discord".to_owned();
+        cx.spawn(async move |this, cx| {
+            let rendered = cx
+                .background_executor()
+                .spawn(async move {
+                    let trimmed = export_trimmed(&source, start_ms, end_ms, &edit, &scratch, &stem)
+                        .map_err(|e| e.to_string())?;
+                    let target_out = scratch.join(format!("{stem}-fit.mp4"));
+                    let res = crate::media_compress::compress_video_to_path(
+                        &trimmed.path,
+                        &target_out,
+                        crate::media_compress::TARGET_FIT_BYTES,
+                        None,
+                    );
+                    let _ = std::fs::remove_file(&trimmed.path);
+                    match res {
+                        Ok(bytes) => Ok((target_out, bytes, trimmed.length_ms)),
+                        Err(e) => {
+                            let _ = std::fs::remove_dir(&scratch);
+                            Err(e)
+                        }
+                    }
+                })
+                .await;
+            let (rendered_path, bytes, length_ms) = match rendered {
+                Ok(v) => v,
+                Err(error) => {
+                    tracing::warn!("clips: export for discord failed: {error}");
+                    let _ = this.update(cx, |this, cx| {
+                        this.clips.engine.ui.last_export = format!("failed {error}");
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+            let Ok(answer) = this.update(cx, |this, cx| {
+                this.clips.engine.ui.shell.save_dialog(&default_path, cx)
+            }) else {
+                let _ = finish_export(&rendered_path, Ok(None));
+                return;
+            };
+            let chosen = answer.await.unwrap_or(Ok(None));
+            let saved = cx
+                .background_executor()
+                .spawn(async move { finish_export(&rendered_path, chosen) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.clips.engine.ui.last_export = format!(
+                    "{saved} ({:.2} MB, length {} ms)",
+                    bytes as f64 / (1024.0 * 1024.0),
+                    length_ms
+                );
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Export > Video File (module 590146 `clips-export-file`): renders the trimmed video first, then asks where to

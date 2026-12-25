@@ -33,6 +33,44 @@ use std::sync::Arc;
 
 const ID: &str = "MessageLogger";
 const MAX_LOGGED_MESSAGES: usize = 2000;
+/// Default RAM ceiling for in-memory logged edit history strings (16 MiB).
+const DEFAULT_MAX_LOGGED_BYTES: usize = 16 * 1024 * 1024;
+const LIMITS_STORAGE_KEY: &str = "messageLoggerLimits";
+
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+struct LoggerLimits {
+    #[serde(default = "default_max_entries")]
+    max_entries: usize,
+    #[serde(default = "default_max_ram_bytes")]
+    max_ram_bytes: usize,
+}
+
+fn default_max_entries() -> usize {
+    MAX_LOGGED_MESSAGES
+}
+
+fn default_max_ram_bytes() -> usize {
+    DEFAULT_MAX_LOGGED_BYTES
+}
+
+impl Default for LoggerLimits {
+    fn default() -> Self {
+        Self {
+            max_entries: MAX_LOGGED_MESSAGES,
+            max_ram_bytes: DEFAULT_MAX_LOGGED_BYTES,
+        }
+    }
+}
+
+fn logger_limits() -> LoggerLimits {
+    crate::storage::get(LIMITS_STORAGE_KEY)
+        .and_then(|v| serde_json::from_value::<LoggerLimits>(v).ok())
+        .map(|l| LoggerLimits {
+            max_entries: l.max_entries.max(50),
+            max_ram_bytes: l.max_ram_bytes.max(64 * 1024),
+        })
+        .unwrap_or_default()
+}
 /// `MessageFlags.EPHEMERAL`.
 const EPHEMERAL: u64 = 64;
 /// `VENBOT_USER_ID` and `VC_SUPPORT_CATEGORY_ID`, `EQUIBOT_USER_ID` and `SUPPORT_CHANNEL_ID`.
@@ -41,11 +79,11 @@ const VC_SUPPORT_CATEGORY: Id = 1_108_135_649_699_180_705;
 const EQUIBOT: Id = 1_243_063_117_852_835_941;
 const SUPPORT_CHANNEL: Id = 1_297_590_739_911_573_585;
 
-/// One logged edit: when the next version was made, and the text it replaced.
+/// One logged edit: when the next version was made, and the text it replaced (`Arc<str>` keeps cloning zero-copy).
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::ui) struct Edit {
     pub at: DateTime<Utc>,
-    pub content: String,
+    pub content: Arc<str>,
 }
 
 #[derive(Default)]
@@ -65,8 +103,10 @@ struct Logged {
     highlight_off: HashSet<Id>,
     /// The ids the delete being dispatched keeps (decided before the store sees it).
     keep: HashSet<Id>,
-    /// Insertion order of logged message ids, bounded by [`MAX_LOGGED_MESSAGES`].
+    /// LRU order of logged message ids, bounded by `max_entries` and `max_ram_bytes`.
     order: VecDeque<Id>,
+    /// Approximate resident bytes held by `history` strings (`Arc<str>` payloads + entry overhead).
+    history_bytes: usize,
     /// The attachments of the message an update is about, before it.
     before_update: Option<(Id, Vec<dc_state::Attachment>)>,
     /// The open history dialog: the message, its tab and Show Diff.
@@ -75,19 +115,30 @@ struct Logged {
 
 impl Logged {
     fn record_id(&mut self, id: Id) {
-        if self.deleted.contains_key(&id)
-            || self.history.contains_key(&id)
-            || self.first_edit.contains_key(&id)
-        {
-            return;
+        let limits = logger_limits();
+        self.record_id_with_limits(id, limits.max_entries, limits.max_ram_bytes);
+    }
+
+    fn record_id_with_limits(&mut self, id: Id, max_entries: usize, max_ram_bytes: usize) {
+        if let Some(pos) = self.order.iter().position(|&existing| existing == id) {
+            self.order.remove(pos);
         }
         self.order.push_back(id);
-        while self.order.len() > MAX_LOGGED_MESSAGES {
+        self.evict_over_limits(max_entries, max_ram_bytes);
+    }
+
+    fn evict_over_limits(&mut self, max_entries: usize, max_ram_bytes: usize) {
+        while self.order.len() > max_entries
+            || (self.history_bytes > max_ram_bytes && !self.order.is_empty())
+        {
             let Some(oldest) = self.order.pop_front() else {
                 break;
             };
             self.deleted.remove(&oldest);
-            self.history.remove(&oldest);
+            if let Some(edits) = self.history.remove(&oldest) {
+                let freed: usize = edits.iter().map(|e| e.content.len() + 32).sum();
+                self.history_bytes = self.history_bytes.saturating_sub(freed);
+            }
             self.first_edit.remove(&oldest);
             self.diff_off.remove(&oldest);
             self.highlight_off.remove(&oldest);
@@ -99,6 +150,16 @@ impl Logged {
                 self.attachment_owner.retain(|_, owner| *owner != oldest);
             }
         }
+    }
+
+    fn push_edit(&mut self, id: Id, at: DateTime<Utc>, content: Arc<str>) {
+        let added = content.len() + 32;
+        self.history_bytes = self.history_bytes.saturating_add(added);
+        self.history
+            .entry(id)
+            .or_default()
+            .push(Edit { at, content });
+        self.record_id(id);
     }
 }
 
@@ -373,7 +434,12 @@ pub(in crate::ui) fn message_logger_restore(
             }
         }
         if !edits.is_empty() {
-            logged.history.entry(message).or_insert(edits);
+            let added: usize = edits.iter().map(|e| e.content.len() + 32).sum();
+            if !logged.history.contains_key(&message) {
+                logged.history_bytes = logged.history_bytes.saturating_add(added);
+                logged.history.insert(message, edits);
+            }
+            logged.record_id(message);
         }
     });
 }
@@ -665,10 +731,7 @@ impl Root {
                         && let Some(at) = edited
                         && data["content"].as_str() != Some(old_content.as_str())
                     {
-                        logged.history.entry(id).or_default().push(Edit {
-                            at,
-                            content: old_content,
-                        });
+                        logged.push_edit(id, at, Arc::from(old_content));
                     }
                     logged.before_update = (!skip && settings.log_deleted_attachments)
                         .then_some((id, old_attachments));
@@ -776,13 +839,21 @@ impl Root {
             self.message_logger_remove(channel, message);
             LOGGED.with(|logged| {
                 let mut logged = logged.borrow_mut();
-                logged.history.remove(&message);
+                if let Some(edits) = logged.history.remove(&message) {
+                    let freed: usize = edits.iter().map(|e| e.content.len() + 32).sum();
+                    logged.history_bytes = logged.history_bytes.saturating_sub(freed);
+                }
+                logged.order.retain(|&id| id != message);
                 logged.highlight_off.remove(&message);
             });
         } else {
             let gone: HashSet<Id> = LOGGED.with(|logged| {
                 let mut logged = logged.borrow_mut();
-                logged.history.remove(&message);
+                if let Some(edits) = logged.history.remove(&message) {
+                    let freed: usize = edits.iter().map(|e| e.content.len() + 32).sum();
+                    logged.history_bytes = logged.history_bytes.saturating_sub(freed);
+                }
+                logged.order.retain(|&id| id != message);
                 let gone = logged
                     .deleted_attachments
                     .iter()
@@ -1060,18 +1131,44 @@ impl Root {
             .into_any_element()
     }
 
-    /// `renderEdits`: the earlier versions above the content, each with its " (edited)" mark.
+    /// `renderEdits`: the earlier versions above the content, each with its discrete "edited" badge,
+    /// plus a discrete inline "deleted" badge when a message was logged as deleted.
     pub(in crate::ui) fn message_logger_edits_above(
         &self,
         message: &Message,
         cx: &mut gpui::Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        use gpui::{IntoElement, ParentElement, Styled, div};
+        use gpui::{InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div, px};
+        let is_deleted = message_logger_deleted(message.id);
         let history = message_logger_edits(message.id);
-        if history.is_empty() {
+        if history.is_empty() && !is_deleted {
             return None;
         }
-        let settings = settings()?;
+        let deleted_badge = is_deleted.then(|| {
+            div()
+                .flex()
+                .items_center()
+                .mb(px(2.))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("ml-deleted-{}", message.id)))
+                        .px(px(5.))
+                        .py(px(1.))
+                        .rounded(px(4.))
+                        .bg(gpui::rgba(0xED42_4526))
+                        .text_size(px(10.))
+                        .line_height(px(14.))
+                        .text_color(gpui::rgb(0xF47068))
+                        .child("deleted"),
+                )
+                .into_any_element()
+        });
+        let Some(settings) = settings() else {
+            return deleted_badge;
+        };
+        if history.is_empty() {
+            return deleted_badge;
+        }
         let diffs = diffs_for(&settings, message.id);
         if settings.inline_edits && diffs && settings.separated_diffs {
             // The aggregated view: the original with what it lost, and its time.
@@ -1098,10 +1195,19 @@ impl Root {
                     .copied()
                     .unwrap_or(message.timestamp)
             });
-            return Some(self.message_logger_marked(message.id, 0, body, first, cx));
+            let marked = self.message_logger_marked(message.id, 0, body, first, cx);
+            return Some(match deleted_badge {
+                Some(badge) => div()
+                    .flex()
+                    .flex_col()
+                    .child(badge)
+                    .child(marked)
+                    .into_any_element(),
+                None => marked,
+            });
         }
         if !settings.inline_edits {
-            return None;
+            return deleted_badge;
         }
         let rows = history.iter().enumerate().map(|(index, edit)| {
             let next = history
@@ -1111,7 +1217,14 @@ impl Root {
                 self.message_logger_version(message, &edit.content, Some(next), diffs, true, cx);
             self.message_logger_marked(message.id, index, body, edit.at, cx)
         });
-        Some(div().flex().flex_col().children(rows).into_any_element())
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .children(deleted_badge)
+                .children(rows)
+                .into_any_element(),
+        )
     }
 
     /// A version with its " (edited)" mark (`Timestamp isEdited`: the full time in its tooltip).
@@ -1126,11 +1239,15 @@ impl Root {
         use gpui::{InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div, px};
         let mark = div()
             .id(SharedString::from(format!("ml-edited-{message}-{index}")))
+            .ml(px(4.))
+            .px(px(4.))
+            .py(px(1.))
+            .rounded(px(4.))
+            .bg(super::super::color("--background-mod-subtle"))
             .text_size(px(10.))
-            .line_height(px(22.))
+            .line_height(px(14.))
             .text_color(super::super::color("--chat-text-muted"))
-            // `" (" + MESSAGE_EDITED + ")"`, as the row's own mark reads.
-            .child(" (edited)");
+            .child("edited");
         let tip = super::super::message_tips::edited_tip(at);
         div()
             .flex()
@@ -1204,7 +1321,10 @@ impl Root {
         });
         let mut times = vec![first];
         times.extend(history.iter().map(|edit| edit.at));
-        let mut contents: Vec<String> = history.iter().map(|edit| edit.content.clone()).collect();
+        let mut contents: Vec<String> = history
+            .iter()
+            .map(|edit| edit.content.as_ref().to_owned())
+            .collect();
         contents.push(message.content.clone());
         let now = chrono::Local::now();
         let stamp =
@@ -1490,5 +1610,24 @@ mod tests {
                 .deleted
                 .contains_key(&(MAX_LOGGED_MESSAGES as Id + 5))
         );
+    }
+
+    #[test]
+    fn logged_records_evict_when_ram_ceiling_is_exceeded() {
+        let mut logged = Logged::default();
+        let big: Arc<str> = Arc::from("x".repeat(200));
+        let now = Utc::now();
+        for id in 1..=5u64 {
+            logged.history_bytes += big.len() + 32;
+            logged.history.entry(id).or_default().push(Edit {
+                at: now,
+                content: big.clone(),
+            });
+            logged.record_id_with_limits(id, 100, 500);
+        }
+        assert!(logged.history_bytes <= 500);
+        assert!(logged.history.len() <= 2);
+        assert!(!logged.history.contains_key(&1));
+        assert!(logged.history.contains_key(&5));
     }
 }

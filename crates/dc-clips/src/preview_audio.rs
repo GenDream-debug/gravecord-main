@@ -134,6 +134,7 @@ impl PreviewTrack {
 
 struct Reader {
     track: Arc<PreviewTrack>,
+    gain: f32,
     cursor: Option<Cursor>,
     start: usize,
     mono: [f32; PACKET_SAMPLES],
@@ -143,16 +144,23 @@ fn clean(s: f32) -> f32 {
     if s.is_finite() { s.clamp(-1., 1.) } else { 0. }
 }
 
-fn add(dst: &mut [f32], src: &[f32]) {
-    for (value, sample) in dst.iter_mut().zip(src) {
-        *value += *sample;
+fn add(dst: &mut [f32], src: &[f32], gain: f32) {
+    if (gain - 1.0).abs() <= f32::EPSILON {
+        for (value, sample) in dst.iter_mut().zip(src) {
+            *value += *sample;
+        }
+    } else if gain != 0.0 {
+        for (value, sample) in dst.iter_mut().zip(src) {
+            *value += *sample * gain;
+        }
     }
 }
 
 impl Reader {
-    fn new(track: Arc<PreviewTrack>) -> Self {
+    fn new(track: Arc<PreviewTrack>, gain: f32) -> Self {
         Self {
             track,
+            gain: gain.clamp(0.0, 2.0),
             cursor: None,
             start: 0,
             mono: [0.; PACKET_SAMPLES],
@@ -160,6 +168,9 @@ impl Reader {
     }
 
     fn mix_into(&mut self, mut at: usize, out: &mut [f32]) {
+        if self.gain <= 0.0 {
+            return;
+        }
         let len = self.track.len.saturating_sub(at).min(out.len());
         if len == 0 {
             return;
@@ -167,7 +178,7 @@ impl Reader {
         let mut out = &mut out[..len];
         let (stereo, packets, marks) = match &self.track.source {
             Source::Short(samples) => {
-                add(out, &samples[at..at + len]);
+                add(out, &samples[at..at + len], self.gain);
                 return;
             }
             Source::Indexed {
@@ -220,7 +231,7 @@ impl Reader {
                 }
             }
             let (now, rest) = out.split_at_mut(out.len().min(cursor.position - at));
-            add(now, &self.mono[at - self.start..]);
+            add(now, &self.mono[at - self.start..], self.gain);
             at += now.len();
             out = rest;
         }
@@ -236,9 +247,14 @@ pub struct PreviewMix {
 
 impl PreviewMix {
     pub fn new(tracks: Vec<Arc<PreviewTrack>>) -> Self {
-        let len = tracks.iter().map(|t| t.len()).max().unwrap_or(0);
+        Self::new_with_gains(tracks.into_iter().map(|t| (t, 1.0)).collect())
+    }
+
+    /// Creates a mixer where each track is scaled by its linear gain (`0.0..=2.0`).
+    pub fn new_with_gains(tracks: Vec<(Arc<PreviewTrack>, f32)>) -> Self {
+        let len = tracks.iter().map(|(t, _)| t.len()).max().unwrap_or(0);
         Self {
-            readers: tracks.into_iter().map(Reader::new).collect(),
+            readers: tracks.into_iter().map(|(t, g)| Reader::new(t, g)).collect(),
             len,
         }
     }

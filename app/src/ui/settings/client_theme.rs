@@ -245,6 +245,9 @@ fn overlay_opacity(name: &str, light: bool) -> Option<f32> {
 }
 
 pub(in crate::ui) fn overlay(name: &str) -> Option<Rgba> {
+    if let Some(palette) = active_palette() {
+        return palette.overlay_tokens.get(name).copied();
+    }
     let swatch = active()?;
     let light = is_light(swatch);
     if name == "--background-surface-high" {
@@ -730,12 +733,13 @@ fn layer(opacity: f32, light: bool) -> Rgba {
 }
 
 /// The gradient painted behind the whole window, `width` by `height` pixels: the preset's last layer, CSS angle and
-/// stop positions (`--custom-theme-background`).
+/// stop positions (`--custom-theme-background`), sampled from a precomputed 256-entry LUT.
 pub(in crate::ui) fn gradient_pixels(swatch: &Swatch, width: u32, height: u32) -> image::RgbaImage {
     let mut picture = image::RgbaImage::new(width.max(1), height.max(1));
     let Some(layer) = swatch.layers.last() else {
         return picture;
     };
+    let lut = build_gradient_lut(layer.stops);
     let radians = layer.angle.to_radians();
     let (dx, dy) = (radians.sin(), -radians.cos());
     let (w, h) = (width as f32, height as f32);
@@ -743,10 +747,19 @@ pub(in crate::ui) fn gradient_pixels(swatch: &Swatch, width: u32, height: u32) -
     for (x, y, pixel) in picture.enumerate_pixels_mut() {
         let along =
             ((x as f32 + 0.5 - w / 2.) * dx + (y as f32 + 0.5 - h / 2.) * dy) / length + 0.5;
-        let [r, g, b] = colour_at(layer.stops, along);
+        let idx = (along.clamp(0., 1.) * 255.).round() as usize;
+        let [r, g, b] = lut[idx];
         *pixel = image::Rgba([r, g, b, 255]);
     }
     picture
+}
+
+fn build_gradient_lut(stops: &[(u32, f32)]) -> Box<[[u8; 3]; 256]> {
+    let mut lut = Box::new([[0u8; 3]; 256]);
+    for (i, slot) in lut.iter_mut().enumerate() {
+        *slot = colour_at(stops, i as f32 / 255.);
+    }
+    lut
 }
 
 fn colour_at(stops: &[(u32, f32)], at: f32) -> [u8; 3] {
@@ -1035,6 +1048,135 @@ fn mixed(name: &str, swatch: &'static Swatch) -> Option<Rgba> {
     })
 }
 
+/// Precomputed derived theme palette tokens and 256-entry gradient LUT built once per theme change
+/// (zero per-frame OKLab mixing or stop scanning).
+pub(in crate::ui) struct ThemePalette {
+    key: (usize, Theme),
+    #[allow(dead_code)]
+    pub(in crate::ui) light: bool,
+    #[allow(dead_code)]
+    pub(in crate::ui) mix_amount: f32,
+    #[allow(dead_code)]
+    pub(in crate::ui) frame_opacity: f32,
+    #[allow(dead_code)]
+    pub(in crate::ui) highest_opacity: f32,
+    #[allow(dead_code)]
+    pub(in crate::ui) header_bar_opacity: f32,
+    #[allow(dead_code)]
+    pub(in crate::ui) mid_surface: Rgba,
+    overlay_tokens: std::collections::HashMap<&'static str, Rgba>,
+    solid_tokens: std::collections::HashMap<&'static str, Rgba>,
+    #[allow(dead_code)]
+    pub(in crate::ui) gradient_lut: Box<[[u8; 3]; 256]>,
+}
+
+fn build_theme_palette(key: (usize, Theme), swatch: &'static Swatch) -> Arc<ThemePalette> {
+    use super::theme_mix_tokens as tokens;
+    let light = is_light(swatch);
+    let mix_amount = custom_mix_amount().unwrap_or(1.);
+    let mix = theme_mix(swatch);
+    let (base_list, text_list) = if light {
+        (tokens::BASE_LIGHT, tokens::TEXT_LIGHT)
+    } else {
+        (tokens::BASE_DARK, tokens::TEXT_DARK)
+    };
+    let mut solid_tokens = std::collections::HashMap::with_capacity(
+        base_list.len() + text_list.len() + BORDER_TOKENS.len(),
+    );
+    // Insert in ascending precedence order (`text` < `base` < `BORDER_TOKENS`) to match `mixed()` identically.
+    for &name in text_list {
+        solid_tokens.insert(
+            name,
+            mix_oklab(rgba(key.1.color(name)), mix.text, mix.text_amount),
+        );
+    }
+    for &name in base_list {
+        solid_tokens.insert(
+            name,
+            mix_oklab(rgba(key.1.color(name)), mix.base, mix.base_amount),
+        );
+    }
+    for &name in BORDER_TOKENS.iter() {
+        solid_tokens.insert(
+            name,
+            mix_oklab(rgba(key.1.color(name)), mix.base, mix.border_amount),
+        );
+    }
+    let mut overlay_tokens = solid_tokens.clone();
+    let mid = mid_surface(swatch, light);
+    overlay_tokens.insert("--background-surface-high", mid);
+    for name in [
+        "--background-base-lowest",
+        "--background-base-lower",
+        "--channel-background-default",
+        "--background-base-low",
+        "--chat-background-default",
+        "--chat-background",
+    ] {
+        if let Some(opacity) = level(name, light) {
+            overlay_tokens.insert(name, layer(opacity, light));
+        }
+    }
+    let gradient_lut = swatch
+        .layers
+        .last()
+        .map(|l| build_gradient_lut(l.stops))
+        .unwrap_or_else(|| Box::new([[0u8; 3]; 256]));
+    Arc::new(ThemePalette {
+        key,
+        light,
+        mix_amount,
+        frame_opacity: frame_opacity(light, mix_amount),
+        highest_opacity: highest_opacity(light, mix_amount),
+        header_bar_opacity: header_bar_opacity(mix_amount),
+        mid_surface: mid,
+        overlay_tokens,
+        solid_tokens,
+        gradient_lut,
+    })
+}
+
+/// Returns the cached `Arc<ThemePalette>` for the active color theme, rebuilding it only when the theme changes.
+pub(in crate::ui) fn active_palette() -> Option<Arc<ThemePalette>> {
+    let swatch = active()?;
+    let key = (cache_id(), theme());
+    #[cfg(test)]
+    {
+        thread_local! {
+            static TEST_PALETTE: std::cell::RefCell<Option<Arc<ThemePalette>>> =
+                const { std::cell::RefCell::new(None) };
+        }
+        return TEST_PALETTE.with(|slot| {
+            if let Some(palette) = slot.borrow().as_ref()
+                && palette.key == key
+            {
+                return Some(palette.clone());
+            }
+            let built = build_theme_palette(key, swatch);
+            *slot.borrow_mut() = Some(built.clone());
+            Some(built)
+        });
+    }
+    #[cfg(not(test))]
+    {
+        use std::sync::{OnceLock, RwLock};
+        static PALETTE: OnceLock<RwLock<Option<Arc<ThemePalette>>>> = OnceLock::new();
+        let lock = PALETTE.get_or_init(|| RwLock::new(None));
+        {
+            let guard = lock.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(palette) = guard.as_ref()
+                && palette.key == key
+            {
+                return Some(palette.clone());
+            }
+        }
+        let built = build_theme_palette(key, swatch);
+        let mut guard = lock.write().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(built.clone());
+        Some(built)
+    }
+}
+
 /// A token as an element's plain `background-color` reads it (`background-color: var(--background-base-lower)`), not
 /// as one of the gradient surfaces (`background: var(--background-gradient-chat, var(--background-base-lower))`).
 /// Under a colour theme the official's palette token is opaque: the palette colour with the theme's base colour mixed
@@ -1042,10 +1184,10 @@ fn mixed(name: &str, swatch: &'static Swatch) -> Option<Rgba> {
 /// is right for the surfaces laid on the window's gradient and doubles up on a card inside one of them (the audio
 /// player's `wrapperAudio_FJ99sr` came out nearly black in the chat). Without a colour theme this is `color()`.
 pub(in crate::ui) fn solid(name: &str) -> Rgba {
-    if let Some(swatch) = active()
-        && let Some(mixed) = mixed(name, swatch)
+    if let Some(palette) = active_palette()
+        && let Some(colour) = palette.solid_tokens.get(name)
     {
-        return mixed;
+        return *colour;
     }
     crate::ui::color(name)
 }
@@ -1081,12 +1223,13 @@ fn theme_from(value: u8) -> Theme {
 const PANEL_WIDTH: f32 = 298.;
 
 impl Root {
-    /// A colour tile or "Preview Theme": Nitro applies and saves the theme, any other account previews it.
+    /// A colour tile or "Preview Theme": applies and persists locally (or to account with Nitro), unless plugins
+    /// are bypassed on a non-Nitro account (strict stock preview parity).
     pub(super) fn pick_client_theme(&mut self, name: &'static str, cx: &mut Context<Self>) {
         let Some(index) = SWATCHES.iter().position(|swatch| swatch.name == name) else {
             return;
         };
-        if self.premium() == dc_state::premium::PremiumType::None {
+        if !self.has_nitro_or_local_unlock() {
             self.enter_theme_preview(index, cx);
             return;
         }

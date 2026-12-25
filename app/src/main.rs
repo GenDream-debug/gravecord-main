@@ -14,6 +14,7 @@ mod editor;
 mod editor_atoms;
 mod fonts;
 mod games;
+mod hardware;
 #[cfg(feature = "capture")]
 mod harness;
 mod heap_trim;
@@ -27,6 +28,7 @@ mod logging;
 mod login_art;
 mod lottie;
 mod markup_preview;
+mod media_compress;
 mod mem_report;
 mod mem_size;
 mod memory_pressure;
@@ -523,7 +525,8 @@ fn poll_cache_within<T>(
                     return Err(rx);
                 }
                 std::thread::sleep(
-                    std::time::Duration::from_millis(1).min(deadline.saturating_duration_since(now)),
+                    std::time::Duration::from_millis(1)
+                        .min(deadline.saturating_duration_since(now)),
                 );
             }
         }
@@ -556,7 +559,9 @@ pub(crate) fn join_fonts(fonts: &RefCell<Option<std::thread::JoinHandle<Result<(
             start_trace::mark("fonts_fallback");
         }
         Err(_) => {
-            tracing::warn!("font loader thread failed; rendering with system fallback while loading in background");
+            tracing::warn!(
+                "font loader thread failed; rendering with system fallback while loading in background"
+            );
             CORE_FONTS_MISSING.store(true, std::sync::atomic::Ordering::Release);
             start_trace::mark("fonts_fallback");
         }

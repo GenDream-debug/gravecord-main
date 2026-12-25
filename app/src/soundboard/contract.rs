@@ -211,7 +211,10 @@ impl CallEventSounds {
 
     /// Returns `(join_badge, leave_badge)` where `Some(true)` = assigned & On, `Some(false)` = assigned & Off.
     pub fn badges_for_identity(&self, identity: &str) -> (Option<bool>, Option<bool>) {
-        let join = self.join.matches_identity(identity).then_some(self.join.enabled);
+        let join = self
+            .join
+            .matches_identity(identity)
+            .then_some(self.join.enabled);
         let leave = self
             .leave
             .matches_identity(identity)
@@ -220,11 +223,14 @@ impl CallEventSounds {
     }
 
     /// Returns `(join_badge, leave_badge)` matching either `local:<id>` or an optional online fingerprint.
-    pub fn badges_for_private(&self, id: &str, fingerprint: Option<&str>) -> (Option<bool>, Option<bool>) {
+    pub fn badges_for_private(
+        &self,
+        id: &str,
+        fingerprint: Option<&str>,
+    ) -> (Option<bool>, Option<bool>) {
         let local = local_sound_identity(id);
         let matches = |slot: &CallEventSoundSlot| {
-            slot.matches_identity(&local)
-                || fingerprint.is_some_and(|fp| slot.matches_identity(fp))
+            slot.matches_identity(&local) || fingerprint.is_some_and(|fp| slot.matches_identity(fp))
         };
         (
             matches(&self.join).then_some(self.join.enabled),
@@ -359,9 +365,10 @@ pub const ONLINE_CATEGORIES: &[&str] = &[
 /// Default built-in categories shown in the Private Soundboard popout.
 pub const DEFAULT_CATEGORIES: &[&str] = &["Memes", "Reactions", "Clips"];
 
-/// Supported audio file extensions for import, drag-and-drop, and sharing.
-pub const SUPPORTED_AUDIO_EXTENSIONS: &[&str] =
-    &["mp3", "wav", "ogg", "opus", "flac", "m4a", "aac", "webm"];
+/// Supported audio and video-clip file extensions for import, drag-and-drop, and sharing.
+pub const SUPPORTED_AUDIO_EXTENSIONS: &[&str] = &[
+    "mp3", "wav", "ogg", "opus", "flac", "m4a", "aac", "webm", "mp4", "m4v", "mov", "mkv",
+];
 
 /// Ten harmonious Discord-palette accent colors (`0xRRGGBB`).
 pub const ACCENT_PALETTE: &[u32] = &[
@@ -1005,6 +1012,11 @@ pub enum SoundboardUiAction {
     ClearCallEvent {
         slot: CallEventSlotKind,
     },
+    ToggleMicRecord,
+    ShareCategoryPack(String),
+    ExportCategoryPack(String),
+    ToggleDuckFriends,
+    ToggleDuckSbOnMic,
 }
 
 #[cfg(test)]
@@ -1055,15 +1067,18 @@ mod call_event_contract_tests {
                 }
             }
         });
-        let lib: PrivateSoundLibrary =
-            serde_json::from_value(isolate_library_json(raw)).expect("valid library json with malformed join slot");
+        let lib: PrivateSoundLibrary = serde_json::from_value(isolate_library_json(raw))
+            .expect("valid library json with malformed join slot");
         assert_eq!(lib.categories, vec!["Custom"]);
         assert!((lib.tx_volume - 0.8).abs() < 1e-4);
         assert!(lib.monitor_muted);
         assert!(!lib.call_event_sounds.join.enabled);
         assert_eq!(lib.call_event_sounds.join.gain, 1.0);
         assert!(lib.call_event_sounds.leave.enabled);
-        assert_eq!(lib.call_event_sounds.leave.sound_id.as_deref(), Some("online:abc"));
+        assert_eq!(
+            lib.call_event_sounds.leave.sound_id.as_deref(),
+            Some("online:abc")
+        );
         assert_eq!(lib.call_event_sounds.leave.title, "Bye");
         assert_eq!(lib.call_event_sounds.leave.duration_ms, 1200);
         assert!((lib.call_event_sounds.leave.gain - 0.65).abs() < 1e-4);
@@ -1104,7 +1119,10 @@ mod call_event_contract_tests {
         sounds.join.enabled = true;
         sounds.leave.sound_id = Some(local_sound_identity("abc"));
         sounds.leave.enabled = false;
-        assert_eq!(sounds.badges_for_identity(&local_sound_identity("abc")), (Some(true), Some(false)));
+        assert_eq!(
+            sounds.badges_for_identity(&local_sound_identity("abc")),
+            (Some(true), Some(false))
+        );
         assert_eq!(sounds.badges_for_identity("online:xyz"), (None, None));
     }
 }

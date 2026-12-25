@@ -23,11 +23,11 @@ type Clip = nameplate_animation::Clip<StoredFrame>;
 
 pub(super) const ANIMATION_PREFIX: &str = "nameplate-animation:";
 
-/// The decoded clips kept at once. Past this the plates that would play next keep their still picture
-/// until one leaves the screen. Sized so HiDPI and multi-plate `AlwaysAnimate` views stay resident instead of
-/// self-evicting into `over_budget`.
+/// The decoded clips kept at once (baseline; runtime uses `crate::hardware::budgets().nameplate_clip_bytes`).
+#[cfg_attr(not(test), allow(dead_code))]
 const CLIP_BUDGET: usize = 24 * 1024 * 1024;
-/// Maximum total bytes of composed animated `RenderImage` frames kept resident across playing plates.
+/// Maximum total bytes of composed animated `RenderImage` frames (baseline; runtime uses `crate::hardware::budgets().nameplate_composed_bytes`).
+#[cfg_attr(not(test), allow(dead_code))]
 const COMPOSED_BUDGET: usize = 24 * 1024 * 1024;
 
 /// The user slot ID reserved for the bottom-left account panel nameplate in legacy test shims.
@@ -363,11 +363,12 @@ impl Cache {
         }
         // In sku order, so the budget's choice holds from frame to frame. Always allow at least one active clip
         // (`used > 0`) so a single high-DPI nameplate can never evict itself into `over_budget`.
+        let clip_budget = crate::hardware::budgets().nameplate_clip_bytes;
         let mut used = 0;
         for sku in &active_skus {
             if let Some(Some(clip)) = self.animations.get(sku) {
                 let bytes = clip_bytes(clip);
-                if used > 0 && used + bytes > CLIP_BUDGET {
+                if used > 0 && used + bytes > clip_budget {
                     self.animations.remove(sku);
                     self.over_budget.insert(*sku);
                 } else {
@@ -492,7 +493,7 @@ impl Cache {
             let needs_decode = !self.animations.contains_key(&sku) || upgrade_decode.contains(&sku);
             if !needs_decode
                 || self.decoding.contains(&sku)
-                || (!upgrade_decode.contains(&sku) && used >= CLIP_BUDGET)
+                || (!upgrade_decode.contains(&sku) && used >= clip_budget)
             {
                 continue;
             }
@@ -622,8 +623,9 @@ impl Cache {
         }
         let frame_bytes = buffer.as_raw().len();
         let frame = Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
+        let composed_budget = crate::hardware::budgets().nameplate_composed_bytes;
         if let Some(idx) = composed_index
-            && self.composed_bytes() + frame_bytes <= COMPOSED_BUDGET
+            && self.composed_bytes() + frame_bytes <= composed_budget
         {
             let retired = self.frames.remove(&slot).map(|old| old.image);
             self.retired_frames += u64::from(retired.is_some());
@@ -1148,8 +1150,8 @@ impl Root {
                         || (slot.surface == Surface::Channel
                             && dm_selected_user == Some(slot.user)));
                 should_animate_nameplate(
-                    window_active && window_visible,
-                    window_visible,
+                    pace.is_some() && window_active && window_visible,
+                    pace.is_some() && window_visible,
                     reduced,
                     hovered,
                     selected,

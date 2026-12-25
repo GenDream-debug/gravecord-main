@@ -36,6 +36,7 @@ struct State {
 
 struct WindowIcons {
     set: crate::branding::IconSet,
+    app_icon: Option<usize>,
     small: HICON,
     large: HICON,
 }
@@ -59,10 +60,11 @@ pub(super) fn refresh_icons(window: &gpui::Window) {
         return;
     }
     let set = crate::branding::selected();
+    let app_icon = crate::branding::active_app_icon();
     if unsafe { &*(pointer as *const State) }
         .icons
         .as_ref()
-        .is_some_and(|icons| icons.set == set)
+        .is_some_and(|icons| icons.set == set && icons.app_icon == app_icon)
     {
         return;
     }
@@ -93,7 +95,12 @@ pub(super) fn refresh_icons(window: &gpui::Window) {
             Some(WPARAM(1)),
             Some(LPARAM(large.0 as isize)),
         );
-        (*(pointer as *mut State)).icons = Some(WindowIcons { set, small, large });
+        (*(pointer as *mut State)).icons = Some(WindowIcons {
+            set,
+            app_icon,
+            small,
+            large,
+        });
     }
 }
 fn message() -> u32 {

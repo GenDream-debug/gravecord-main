@@ -430,6 +430,8 @@ impl ActiveLayer {
 pub(crate) struct SoundboardTx {
     layers: Vec<ActiveLayer>,
     cmds: VecDeque<BoardCmd>,
+    mic_duck: crate::ducking::DuckEnv,
+    fx_scratch: crate::Frame,
 }
 
 impl Default for SoundboardTx {
@@ -437,6 +439,8 @@ impl Default for SoundboardTx {
         Self {
             layers: Vec::with_capacity(MAX_LAYERS * 2 + 1),
             cmds: VecDeque::with_capacity(MAX_LAYERS * 2),
+            mic_duck: crate::ducking::DuckEnv::new(),
+            fx_scratch: [0.0; OPUS_FRAME_SAMPLES],
         }
     }
 }
@@ -537,6 +541,9 @@ impl SoundboardTx {
         }
         self.cmds = cmds;
         self.layers.retain(|l| !l.is_done());
+        crate::audio::prefs()
+            .ducking
+            .set_soundboard_tx_active(!self.layers.is_empty());
         self.publish_telemetry(board);
     }
 
@@ -549,6 +556,10 @@ impl SoundboardTx {
         for layer in self.layers.drain(..) {
             layer.cancel.stop();
         }
+        self.mic_duck.reset();
+        crate::audio::prefs()
+            .ducking
+            .set_soundboard_tx_active(false);
     }
 
     /// Reuse the snapshot across frames. The mixer already enforces a single
@@ -586,13 +597,19 @@ impl SoundboardTx {
     pub fn mix(&mut self, captured: &mut Captured) {
         self.layers.retain(|l| !l.is_done());
         if self.layers.is_empty() {
+            self.mic_duck.reset();
+            crate::audio::prefs()
+                .ducking
+                .set_soundboard_tx_active(false);
             return;
         }
         // Never open the microphone as a side effect of playing a sound, even on the last partial frame.
-        if !captured.open {
+        let mic_open = captured.open;
+        if !mic_open {
             captured.frame.fill(0.);
         }
-        for sample in captured.frame.iter_mut() {
+        let mut produced_len = 0usize;
+        for dst in self.fx_scratch.iter_mut() {
             let mut fx_sum = 0.0f32;
             let mut produced = false;
             for layer in &mut self.layers {
@@ -604,10 +621,41 @@ impl SoundboardTx {
             if !produced {
                 break;
             }
-            *sample = mix_sample(*sample, fx_sum);
+            *dst = fx_sum;
+            produced_len += 1;
+        }
+        if produced_len > 0 {
+            let duck_prefs = &crate::audio::prefs().ducking;
+            if duck_prefs.duck_sb_on_mic_enabled() || self.mic_duck.current() < 0.9999 {
+                let mic_rms = if mic_open {
+                    crate::ducking::slice_rms(&captured.frame)
+                } else {
+                    0.0
+                };
+                let target = duck_prefs.soundboard_tx_target_gain(mic_open, mic_rms);
+                let attack_ms = duck_prefs.attack_ms();
+                let release_ms = duck_prefs.release_ms();
+                self.mic_duck.apply_slice(
+                    &mut self.fx_scratch[..produced_len],
+                    target,
+                    SAMPLE_RATE,
+                    attack_ms,
+                    release_ms,
+                );
+            }
+            // Contiguous auto-vectorizable mix loop over the produced slice.
+            for (dst, &fx) in captured.frame[..produced_len]
+                .iter_mut()
+                .zip(self.fx_scratch[..produced_len].iter())
+            {
+                *dst = mix_sample(*dst, fx);
+            }
             captured.open = true;
         }
         self.layers.retain(|l| !l.is_done());
+        crate::audio::prefs()
+            .ducking
+            .set_soundboard_tx_active(!self.layers.is_empty());
     }
 }
 
@@ -713,9 +761,27 @@ pub fn play_local_preview(
     let tracker_handle = handle.clone();
     let tracker_progress = Arc::clone(&progress_bits);
     let tracker_active = Arc::clone(&active);
-    let _ = std::thread::Builder::new()
+    static LOCAL_PREVIEWS_ACTIVE: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
+    struct LocalPreviewDuckGuard;
+    impl Drop for LocalPreviewDuckGuard {
+        fn drop(&mut self) {
+            let prev = LOCAL_PREVIEWS_ACTIVE.fetch_sub(1, Ordering::AcqRel);
+            if prev <= 1 {
+                crate::audio::prefs()
+                    .ducking
+                    .set_soundboard_local_active(false);
+            }
+        }
+    }
+    LOCAL_PREVIEWS_ACTIVE.fetch_add(1, Ordering::AcqRel);
+    crate::audio::prefs()
+        .ducking
+        .set_soundboard_local_active(true);
+    let spawned = std::thread::Builder::new()
         .name("dc-voice-sb-preview".into())
         .spawn(move || {
+            let _duck_guard = LocalPreviewDuckGuard;
             let started = std::time::Instant::now();
             while !tracker_handle.is_stopped() && !tracker_handle.is_finished() {
                 let elapsed = started.elapsed().as_secs_f64();
@@ -735,6 +801,14 @@ pub fn play_local_preview(
             }
             tracker_active.store(false, Ordering::Release);
         });
+    if spawned.is_err() {
+        let prev = LOCAL_PREVIEWS_ACTIVE.fetch_sub(1, Ordering::AcqRel);
+        if prev <= 1 {
+            crate::audio::prefs()
+                .ducking
+                .set_soundboard_local_active(false);
+        }
+    }
     LocalPreviewHandle {
         sound_id,
         name,

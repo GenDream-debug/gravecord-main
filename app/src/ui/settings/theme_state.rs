@@ -32,6 +32,88 @@ use std::sync::Mutex;
 pub(super) const SAME_AS_DEVICE: &str = "appearance_same_as_device_theme";
 pub(super) const SYNC_THEME: &str = "appearance_sync_theme";
 const STORAGE_KEY: &str = "settings.theme_state";
+const SAVED_CUSTOM_KEY: &str = "settings.custom_themes_saved";
+
+/// One locally saved/favorited custom theme stored in `storage.json` (`settings.custom_themes_saved`).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(super) struct SavedCustomTheme {
+    pub id: String,
+    pub name: String,
+    pub colors: Vec<u32>,
+    pub angle: f32,
+    pub base_mix: f32,
+    pub light: bool,
+    pub favorite: bool,
+}
+
+impl Default for SavedCustomTheme {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            colors: vec![0x5865f2],
+            angle: 0.,
+            base_mix: 74.,
+            light: false,
+            favorite: false,
+        }
+    }
+}
+
+pub(super) fn saved_custom_themes() -> Vec<SavedCustomTheme> {
+    let mut list: Vec<SavedCustomTheme> = storage::get(SAVED_CUSTOM_KEY)
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    list.sort_by_key(|item| !item.favorite);
+    list
+}
+
+fn write_saved_custom_themes(list: &[SavedCustomTheme]) {
+    if let Ok(value) = serde_json::to_value(list) {
+        storage::set(SAVED_CUSTOM_KEY, value);
+    }
+}
+
+pub(super) fn save_custom_theme_entry(
+    colors: &[u32],
+    angle: f32,
+    base_mix: f32,
+    light: bool,
+) -> SavedCustomTheme {
+    let mut list = saved_custom_themes();
+    let idx = list.len() + 1;
+    let first = colors.first().copied().unwrap_or(0x5865f2);
+    let entry = SavedCustomTheme {
+        id: format!("custom-{}-{}", chrono::Utc::now().timestamp_millis(), idx),
+        name: format!("Custom #{idx} (#{first:06X})"),
+        colors: colors.iter().map(|c| c & 0x00ff_ffff).collect(),
+        angle: angle.clamp(0., 360.),
+        base_mix: base_mix.clamp(0., 100.),
+        light,
+        favorite: false,
+    };
+    list.push(entry.clone());
+    write_saved_custom_themes(&list);
+    entry
+}
+
+pub(super) fn toggle_favorite_custom_theme(id: &str) {
+    let mut list = saved_custom_themes();
+    if let Some(item) = list.iter_mut().find(|item| item.id == id) {
+        item.favorite = !item.favorite;
+        write_saved_custom_themes(&list);
+    }
+}
+
+pub(super) fn delete_custom_theme_entry(id: &str) {
+    let mut list = saved_custom_themes();
+    let before = list.len();
+    list.retain(|item| item.id != id);
+    if list.len() != before {
+        write_saved_custom_themes(&list);
+    }
+}
 
 /// `Theme` proto values: DARK (Ash) 1, LIGHT 2, DARKER (Dark) 3, MIDNIGHT (Onyx) 4.
 pub(super) const ASH: u8 = 1;
@@ -252,7 +334,7 @@ fn update(change: impl FnOnce(&mut ThemeState)) {
 }
 
 /// What the last frame applied, so a change of any input is applied once.
-type Applied = (Pick, bool, Option<CustomTheme>);
+type Applied = (Pick, bool, bool, Option<CustomTheme>);
 static APPLIED: Mutex<Option<Applied>> = Mutex::new(None);
 
 impl Root {
@@ -285,14 +367,25 @@ impl Root {
     /// The theme wanted now.
     pub(super) fn theme_wanted(&self) -> Pick {
         let state = state();
+        let sync_on = self.theme_sync_on();
         let mut pick = resolve(
             &state,
             self.theme_same_as_device(),
-            self.theme_sync_on(),
+            sync_on,
             super::controls::device_light(),
             self.account_pick(&state),
         );
-        if self.premium() == dc_state::premium::PremiumType::None {
+        // When local unlocks are active on a non-Nitro account, prefer locally persisted preset/custom picks
+        // even if account sync is left enabled (Nitro-only fields are never sent to Discord API).
+        if self.premium() == dc_state::premium::PremiumType::None
+            && !crate::plugins::bypassed()
+            && !self.theme_same_as_device()
+            && let Some(local) = state.local
+            && (local.preset.is_some() || state.local_custom.is_some())
+        {
+            pick = local;
+        }
+        if self.premium() == dc_state::premium::PremiumType::None && crate::plugins::bypassed() {
             pick.preset = None;
         }
         pick
@@ -318,6 +411,7 @@ impl Root {
         let key = (
             wanted,
             self.premium() == dc_state::premium::PremiumType::None,
+            crate::plugins::bypassed(),
             custom.clone(),
         );
         let mut applied = APPLIED.lock().unwrap_or_else(|e| e.into_inner());
@@ -337,14 +431,19 @@ impl Root {
     }
 
     /// The custom theme worn now (`customUserThemeSettings` of `SelectivelySyncedUserSettingsStore`): this device's
-    /// while syncing is off, the account's otherwise (the last one it held until it has answered). None while "Same as
-    /// Device Theme" is on: per-mode theming ignores it (module 590703).
+    /// while syncing is off or on non-Nitro accounts, the account's otherwise (the last one it held until it has
+    /// answered). None while "Same as Device Theme" is on or when plugins are bypassed on a non-Nitro account.
     pub(super) fn custom_wanted(&self) -> Option<CustomTheme> {
         if self.theme_same_as_device() {
             return None;
         }
+        if self.premium() == dc_state::premium::PremiumType::None && crate::plugins::bypassed() {
+            return None;
+        }
         let state = state();
-        if !self.theme_sync_on() && state.local.is_some() {
+        if (!self.theme_sync_on() || self.premium() == dc_state::premium::PremiumType::None)
+            && (state.local.is_some() || state.local_custom.is_some())
+        {
             return state.local_custom;
         }
         if self.stores.theme == 0 {
@@ -448,7 +547,8 @@ impl Root {
     }
 
     fn write_custom(&mut self, custom: &CustomTheme, theme: u8) {
-        if self.theme_sync_on() {
+        // Never send Nitro-only custom theme fields to Discord API on non-Nitro accounts.
+        if self.theme_sync_on() && self.premium() != dc_state::premium::PremiumType::None {
             let patch = self.stores.set_custom_theme(u64::from(theme), custom);
             self.send_theme_patch(patch);
         } else {
@@ -474,11 +574,19 @@ impl Root {
 
     /// Writes the account's `appearance` the way `u_` does: the theme set and the colour theme set or taken out, in
     /// one PATCH of the whole message. Only while syncing is on; with it off the choice stays in `local`.
+    /// Never sends Nitro-only `CLIENT_THEME_PRESET` or `CUSTOM_THEME_PREF` on non-Nitro accounts.
     fn write_account_theme(&mut self, pick: Pick) {
         use dc_proto::settings::{CLIENT_THEME_PRESET, CUSTOM_THEME_PREF, THEME};
+        let is_nitro = self.premium() != dc_state::premium::PremiumType::None;
+        let theme_value = u64::from(pick.theme);
+        if !is_nitro {
+            self.stores.theme = theme_value;
+            let patch = self.stores.set_pref(&THEME, theme_value);
+            self.send_theme_patch(patch);
+            return;
+        }
         // `u_` writes the whole client theme settings: a colour theme or a default theme takes the custom one out.
         self.stores.clear_pref(&CUSTOM_THEME_PREF);
-        let theme_value = u64::from(pick.theme);
         match pick.preset {
             Some(id) => {
                 self.stores.theme = theme_value;
@@ -507,10 +615,17 @@ impl Root {
         });
     }
 
-    /// A theme was picked by hand: where it goes (account, or this device while syncing is off) and the screen.
+    /// A theme was picked by hand: where it goes (account, or this device while syncing is off or when picking a
+    /// Nitro-only preset on a non-Nitro account) and the screen.
     fn take_theme(&mut self, pick: Pick) {
-        if self.theme_sync_on() {
+        let non_nitro_preset =
+            self.premium() == dc_state::premium::PremiumType::None && pick.preset.is_some();
+        if self.theme_sync_on() && !non_nitro_preset {
             self.write_account_theme(pick);
+            update(|next| {
+                next.local = None;
+                next.local_custom = None;
+            });
         } else {
             update(|next| {
                 next.local = Some(pick);
@@ -585,19 +700,23 @@ impl Root {
             self.reset_theme_sync();
         } else if key == SYNC_THEME {
             if self.theme_sync_on() {
-                // `setShouldSyncAppearanceSettings(true)`: the theme worn now becomes the account's.
+                // `setShouldSyncAppearanceSettings(true)`: the theme worn now becomes the account's (Nitro-only
+                // preset/custom fields stay local on non-Nitro accounts).
                 let pick = self.theme_wanted();
+                let is_nitro = self.premium() != dc_state::premium::PremiumType::None;
                 match state().local_custom.clone() {
                     Some(custom) => self.write_custom(&custom, pick.theme),
                     None => self.write_account_theme(pick),
                 }
-                update(|next| {
-                    next.local = None;
-                    next.local_custom = None;
-                });
+                if is_nitro {
+                    update(|next| {
+                        next.local = None;
+                        next.local_custom = None;
+                    });
+                }
             } else {
                 let pick = self.theme_wanted();
-                let held = self.stores.custom_theme();
+                let held = self.custom_wanted();
                 update(|next| {
                     next.local = Some(pick);
                     next.local_custom = held;
@@ -633,8 +752,7 @@ impl Root {
     pub(super) fn appearance_row_shown(&self, key: &str) -> bool {
         match key {
             "appearance_custom_themes_upsell" | "appearance_client_themes" => {
-                !self.theme_same_as_device()
-                    || self.premium() == dc_state::premium::PremiumType::None
+                !self.theme_same_as_device() || !self.has_nitro_or_local_unlock()
             }
             _ => true,
         }
@@ -670,7 +788,7 @@ impl Root {
     /// above), each a heading and its tiles 8px apart, 16px under it.
     pub(super) fn dual_theme_selector(&self, cx: &mut Context<Self>) -> AnyElement {
         let state = state();
-        let nitro = self.premium() != dc_state::premium::PremiumType::None;
+        let nitro = self.has_nitro_or_local_unlock();
         let side = |light: bool, heading: &'static str, cx: &mut Context<Self>| {
             let chosen = if light { state.light } else { state.dark };
             let preset = state.synced(light).and_then(|pick| pick.preset);

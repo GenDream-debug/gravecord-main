@@ -471,7 +471,65 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
             )
             .when(!is_favorites, |this| {
                 let on_clean = on_action.clone();
+                let on_record = on_action.clone();
+                let on_share_pack = on_action.clone();
+                let has_shareable_cat = {
+                    let c = selected_category.trim();
+                    !c.is_empty() && !c.eq_ignore_ascii_case("All")
+                };
+                let share_cat = selected_category.to_owned();
                 this.child(
+                    div()
+                        .id("psb-record-mic")
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w(px(34.))
+                        .h(px(34.))
+                        .rounded(px(9.))
+                        .flex_shrink_0()
+                        .cursor_pointer()
+                        .bg(color("--background-mod-subtle"))
+                        .border_1()
+                        .border_color(rgba(0xED42_4555))
+                        .hover(|style| style.bg(rgba(0xED42_4526)))
+                        .tooltip(|_, cx| cx.new(|_| ActionTooltip("Record Mic -> Trimmer")).into())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            on_record(this, SoundboardUiAction::ToggleMicRecord, window, cx);
+                        }))
+                        .child(div().size(px(10.)).rounded_full().bg(rgba(0xED42_45FF))),
+                )
+                .when(has_shareable_cat, |this| {
+                    this.child(
+                        div()
+                            .id("psb-share-pack")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(34.))
+                            .h(px(34.))
+                            .rounded(px(9.))
+                            .flex_shrink_0()
+                            .cursor_pointer()
+                            .bg(color("--background-mod-subtle"))
+                            .border_1()
+                            .border_color(rgba(0x5865_F255))
+                            .hover(|style| style.bg(rgba(0x5865_F226)))
+                            .tooltip(|_, cx| {
+                                cx.new(|_| ActionTooltip("Share Category Pack")).into()
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                on_share_pack(
+                                    this,
+                                    SoundboardUiAction::ShareCategoryPack(share_cat.clone()),
+                                    window,
+                                    cx,
+                                );
+                            }))
+                            .child(div().text_size(px(13.)).child("📦")),
+                    )
+                })
+                .child(
                     div()
                         .id("psb-add-btn")
                         .flex()
@@ -510,9 +568,7 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
                         .border_1()
                         .border_color(rgba(0xFFFF_FF14))
                         .hover(|style| style.bg(color("--interactive-background-hover")))
-                        .tooltip(|_, cx| {
-                            cx.new(|_| ActionTooltip("Clean orphan files")).into()
-                        })
+                        .tooltip(|_, cx| cx.new(|_| ActionTooltip("Clean orphan files")).into())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             on_clean(this, SoundboardUiAction::CleanOrphans, window, cx);
                         }))

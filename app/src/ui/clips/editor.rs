@@ -123,6 +123,7 @@ pub(in crate::ui) struct Editor {
     _title_events: Subscription,
 }
 
+#[cfg(test)]
 fn editor_audio_tracks(
     tracks: &[player::AudioTrack],
     edit: &Edit,
@@ -131,6 +132,19 @@ fn editor_audio_tracks(
         .iter()
         .filter(|(name, clip)| edit.keeps_track(name) && !clip.is_empty())
         .map(|(_, clip)| Arc::clone(clip))
+        .collect()
+}
+
+fn editor_audio_tracks_with_gains(
+    tracks: &[player::AudioTrack],
+    edit: &Edit,
+) -> Vec<(Arc<dc_clips::preview_audio::PreviewTrack>, f32)> {
+    tracks
+        .iter()
+        .filter_map(|(name, clip)| {
+            let gain = edit.track_gain(name);
+            (gain > 0.0 && !clip.is_empty()).then(|| (Arc::clone(clip), gain))
+        })
         .collect()
 }
 
@@ -218,7 +232,7 @@ impl Editor {
     }
 
     /// Keep only references to the original tracks. The playback worker
-    /// sums the selected samples as it fills the speaker queue.
+    /// sums the selected samples with their per-track gains as it fills the speaker queue.
     fn play_audio(&self) {
         let engine = Self::audio_engine();
         let key = self.audio_key();
@@ -227,14 +241,14 @@ impl Editor {
             .shared
             .audio_tracks
             .get()
-            .map(|tracks| editor_audio_tracks(tracks, &self.edit))
+            .map(|tracks| editor_audio_tracks_with_gains(tracks, &self.edit))
             .unwrap_or_default();
         if !tracks.is_empty() {
             engine.set_speed(1.0);
             engine.set_volume(1.0);
             engine.set_muted(false);
         }
-        engine.play_tracks(&key, tracks, self.position);
+        engine.play_tracks_with_gains(&key, tracks, self.position);
     }
 
     pub(super) fn duration(&self) -> f64 {
@@ -983,6 +997,23 @@ impl Root {
             cx.notify();
         }
     }
+
+    /// Adjusts a track's linear volume multiplier (`0.0..=2.0`) by `delta`.
+    pub(super) fn clips_adjust_track_volume(
+        &mut self,
+        track_key: String,
+        delta: f32,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(editor) = self.clips_editor_mut() {
+            let next = (editor.edit.track_volume(&track_key) + delta).clamp(0.0, 2.0);
+            editor.edit.set_track_volume(track_key, next);
+            if editor.playing {
+                editor.play_audio();
+            }
+            cx.notify();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1034,6 +1065,7 @@ mod tests {
             voice_audio: true,
             soundboard_audio: true,
             muted_users: Default::default(),
+            track_volumes: Default::default(),
         };
         let both = editor_audio_tracks(&tracks, &edit);
         assert_eq!(both.len(), 2);

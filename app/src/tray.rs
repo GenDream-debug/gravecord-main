@@ -33,6 +33,8 @@ pub struct State {
     pub voice: Voice,
     pub unread: bool,
     pub icons: IconSet,
+    /// Optional local Nitro-unlocked App Icon preset index (`None` uses `icons`).
+    pub app_icon: Option<usize>,
     pub close_to_tray: bool,
     /// The icon never changes from the plain one (the NoSystemBadge plugin's `setSystemTrayIcon(){}`).
     pub still_icon: bool,
@@ -43,6 +45,7 @@ impl Default for State {
             voice: Voice::default(),
             unread: false,
             icons: IconSet::default(),
+            app_icon: None,
             close_to_tray: true,
             still_icon: false,
         }
@@ -289,6 +292,22 @@ impl Runtime {
         if let Some(binding) = &self.binding {
             binding.refresh(state);
         }
+    }
+
+    /// Re-applies only the icon fields against the live tray binding without disturbing unread or voice state.
+    pub fn refresh_icon(&self, icons: IconSet, app_icon: Option<usize>) {
+        if self.capture {
+            return;
+        }
+        let mut state = self.state;
+        state.icons = icons;
+        state.app_icon = app_icon;
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Some(binding) = &self.binding {
+            binding.refresh(state);
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let _ = state;
     }
 }
 

@@ -1083,13 +1083,62 @@ impl Root {
         let has_voice = tracks.iter().any(|(name, _)| waveform::is_voice(name));
         let has_audio = has_app || has_voice;
         let mut audio = div().flex().flex_col().gap(px(8.));
+        let vol_controls = |track_key: String, gain: f32, cx: &mut Context<Root>| -> gpui::Div {
+            let pct = (gain * 100.0).round() as u32;
+            let down_key = track_key.clone();
+            let up_key = track_key.clone();
+            let id_base = track_key.replace(':', "-");
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("clips-vol-dn-{id_base}")))
+                        .px(px(4.))
+                        .py(px(1.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .text_size(px(11.))
+                        .text_color(color("--text-muted"))
+                        .hover(|s| s.bg(color("--background-mod-subtle")))
+                        .child("-")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.clips_adjust_track_volume(down_key.clone(), -0.1, cx);
+                        })),
+                )
+                .child(
+                    div()
+                        .min_w(px(30.))
+                        .text_size(px(11.))
+                        .text_color(color("--text-muted"))
+                        .child(format!("{pct}%")),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("clips-vol-up-{id_base}")))
+                        .px(px(4.))
+                        .py(px(1.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .text_size(px(11.))
+                        .text_color(color("--text-muted"))
+                        .hover(|s| s.bg(color("--background-mod-subtle")))
+                        .child("+")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.clips_adjust_track_volume(up_key.clone(), 0.1, cx);
+                        })),
+                )
+        };
         if has_app {
             let on = editor.edit.application_audio;
+            let app_vol = editor.edit.track_volume("application");
             audio = audio.child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(px(6.))
                     .child(icon("clips_screen", 20., "--text-muted"))
                     .child(
                         div()
@@ -1102,6 +1151,7 @@ impl Root {
                             .text_color(color("--text-default"))
                             .child(meta.application_name.clone()),
                     )
+                    .child(vol_controls("application".to_owned(), app_vol, cx))
                     .child(
                         widgets::icon_button(
                             "clips-audio-application",
@@ -1159,6 +1209,11 @@ impl Root {
                                 )
                             }),
                     )
+                    .child(vol_controls(
+                        "voice".to_owned(),
+                        editor.edit.track_volume("voice"),
+                        cx,
+                    ))
                     .child(
                         widgets::icon_button(
                             "clips-audio-voice",
@@ -1210,6 +1265,11 @@ impl Root {
                                     }))
                                     .child(name),
                             )
+                            .child(vol_controls(
+                                format!("{uid_str}:voice"),
+                                editor.edit.track_volume(&format!("{uid_str}:voice")),
+                                cx,
+                            ))
                             .child(
                                 widgets::icon_button(
                                     SharedString::from(format!("clips-audio-user-{uid_str}")),
@@ -1260,6 +1320,22 @@ impl Root {
                     .p(px(16.))
                     .border_t_1()
                     .border_color(color("--border-muted"))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(
+                        widgets::button(
+                            "clips-export-discord",
+                            "Export for Discord (<10 MB)",
+                            None,
+                            widgets::Variant::Secondary,
+                            Size::Md,
+                            true,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.clips_export_for_discord(cx);
+                        })),
+                    )
                     .child(
                         widgets::button(
                             "clips-share",

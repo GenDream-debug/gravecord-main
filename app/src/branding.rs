@@ -1,7 +1,122 @@
 //! User-selected application artwork. This preference is local to the active profile.
 use crate::storage;
 use gpui::{Image, ImageFormat};
-use std::{path::Path, sync::Arc};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+/// Active local Nitro-unlocked App Icon preset index (`0` = none/default, `1..` = `APP_ICONS` index).
+static ACTIVE_APP_ICON: AtomicUsize = AtomicUsize::new(0);
+
+struct CustomAppIcon {
+    index: usize,
+    image: image::RgbaImage,
+    /// Cached `(size, premultiplied)` bitmaps so HICON/tray creation never resizes repeatedly.
+    resized: Mutex<HashMap<(u32, bool), Vec<u8>>>,
+}
+
+impl CustomAppIcon {
+    fn pixels(&self, size: u32, premultiply: bool) -> Vec<u8> {
+        let mut cache = self
+            .resized
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(cached) = cache.get(&(size, premultiply)) {
+            return cached.clone();
+        }
+        let img = if self.image.dimensions() == (size, size) {
+            self.image.clone()
+        } else {
+            image::imageops::resize(
+                &self.image,
+                size,
+                size,
+                image::imageops::FilterType::Lanczos3,
+            )
+        };
+        let bytes = if premultiply {
+            premultiplied(img)
+        } else {
+            img.into_raw()
+        };
+        if cache.len() >= 16 {
+            cache.clear();
+        }
+        cache.insert((size, premultiply), bytes.clone());
+        bytes
+    }
+}
+
+fn custom_icon_slot() -> &'static Mutex<Option<Arc<CustomAppIcon>>> {
+    static SLOT: OnceLock<Mutex<Option<Arc<CustomAppIcon>>>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(None))
+}
+
+/// Decodes and caches the selected App Icon preset's bytes once. Returns `true` if newly cached.
+pub fn cache_app_icon_bytes(index: usize, bytes: &[u8]) -> bool {
+    if index == 0 || bytes.is_empty() {
+        return false;
+    }
+    let mut slot = custom_icon_slot()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if slot.as_ref().is_some_and(|icon| icon.index == index) {
+        return false;
+    }
+    let Ok(decoded) = image::load_from_memory(bytes) else {
+        return false;
+    };
+    *slot = Some(Arc::new(CustomAppIcon {
+        index,
+        image: decoded.into_rgba8(),
+        resized: Mutex::new(HashMap::new()),
+    }));
+    true
+}
+
+/// Sets the active local App Icon preset index (`None` or `Some(0)` restores the default `IconSet`).
+pub fn set_active_app_icon(index: Option<usize>) {
+    ACTIVE_APP_ICON.store(index.unwrap_or(0), Ordering::Relaxed);
+}
+
+/// Returns the active custom App Icon index when unlocked and its bitmap is cached.
+pub fn active_app_icon() -> Option<usize> {
+    if crate::plugins::bypassed() {
+        return None;
+    }
+    let index = ACTIVE_APP_ICON.load(Ordering::Relaxed);
+    if index == 0 {
+        return None;
+    }
+    let slot = custom_icon_slot()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    slot.as_ref()
+        .filter(|icon| icon.index == index)
+        .map(|_| index)
+}
+
+fn custom_app_icon_pixels(size: u32, premultiply: bool) -> Option<Vec<u8>> {
+    if crate::plugins::bypassed() {
+        return None;
+    }
+    let index = ACTIVE_APP_ICON.load(Ordering::Relaxed);
+    if index == 0 {
+        return None;
+    }
+    let icon = {
+        let slot = custom_icon_slot()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        slot.as_ref().filter(|icon| icon.index == index).cloned()?
+    };
+    Some(icon.pixels(size, premultiply))
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum IconSet {
@@ -105,6 +220,9 @@ fn ico_frame(bytes: &[u8], size: u32) -> Option<Vec<u8>> {
 }
 
 pub fn app_pixels(set: IconSet, size: u32) -> Option<Vec<u8>> {
+    if let Some(custom) = custom_app_icon_pixels(size, true) {
+        return Some(custom);
+    }
     let root = crate::find_assets()?;
     let file = match set {
         IconSet::Gravecord => "gravecord/app/gravecord.ico",
@@ -126,11 +244,21 @@ pub fn badge_pixels(set: IconSet, index: usize) -> Option<Vec<u8>> {
 }
 
 pub fn tray_pixels(set: IconSet, icon: crate::tray::Icon, size: u32) -> Option<(u32, Vec<u8>)> {
+    if matches!(icon, crate::tray::Icon::Default | crate::tray::Icon::Unread)
+        && let Some(custom) = custom_app_icon_pixels(size, true)
+    {
+        return Some((size, custom));
+    }
     tray_at(&crate::find_assets()?, set, icon, size)
 }
 /// The tray icon as straight (not premultiplied) RGBA, for a tray that takes plain pixels.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn tray_rgba(set: IconSet, icon: crate::tray::Icon, size: u32) -> Option<(u32, Vec<u8>)> {
+    if matches!(icon, crate::tray::Icon::Default | crate::tray::Icon::Unread)
+        && let Some(custom) = custom_app_icon_pixels(size, false)
+    {
+        return Some((size, custom));
+    }
     let image = tray_image(&crate::find_assets()?, set, icon, size)?;
     Some((image.width(), image.into_raw()))
 }

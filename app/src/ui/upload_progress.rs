@@ -37,7 +37,8 @@ pub(super) fn percent_of(loaded: u64, total: u64) -> u32 {
 }
 
 /// Resolves `(display_total_bytes, percent)` for an active upload batch. Supports both aggregate
-/// progress ticks from parallel `upload_flow` (`current == 0 && reported_total == batch_total`)
+/// progress ticks from parallel `upload_flow` (`current == 0 && reported_total == batch_total`),
+/// auto-compressed batches whose uploaded total is smaller than original disk sizes,
 /// and sequential per-file progress ticks.
 pub(super) fn batch_progress(sizes: &[u64], progress: Option<(usize, u64, u64)>) -> (u64, u32) {
     let batch_total: u64 = sizes.iter().sum();
@@ -46,6 +47,20 @@ pub(super) fn batch_progress(sizes: &[u64], progress: Option<(usize, u64, u64)>)
         // official Discord hides the size note and shows a 0% bar.
         return (0, 0);
     };
+    if current == crate::upload_flow::COMPRESS_PROGRESS_SENTINEL {
+        return (0, sent.min(100) as u32);
+    }
+    let is_aggregate = current == 0
+        && reported_total > 0
+        && (reported_total == batch_total
+            || sizes.len() <= 1
+            || sizes.first().copied() != Some(reported_total));
+    if is_aggregate {
+        return (
+            reported_total,
+            percent_of(sent.min(reported_total), reported_total),
+        );
+    }
     let total = if batch_total > 0 {
         batch_total
     } else {
@@ -54,12 +69,8 @@ pub(super) fn batch_progress(sizes: &[u64], progress: Option<(usize, u64, u64)>)
     if total == 0 {
         return (0, 0);
     }
-    let done = if current == 0 && reported_total == total {
-        sent.min(total)
-    } else {
-        sizes.iter().take(current).sum::<u64>()
-            + sent.min(sizes.get(current).copied().unwrap_or(sent))
-    };
+    let done = sizes.iter().take(current).sum::<u64>()
+        + sent.min(sizes.get(current).copied().unwrap_or(sent));
     (total, percent_of(done, total))
 }
 
@@ -113,17 +124,24 @@ impl Root {
         }
         let sending = send.state == super::send_state::SendState::Sending;
         let names: Vec<String> = send.files.iter().map(Upload::filename).collect();
+        let raw_progress = self.send_ui_progress(message.id);
+        let compressing_pct = raw_progress.and_then(|(current, sent, _)| {
+            (current == crate::upload_flow::COMPRESS_PROGRESS_SENTINEL)
+                .then_some(sent.min(100) as u32)
+        });
         let progress = if !sending {
             None
         } else if send.preparing {
             // Clip export/trimming runs before GCS upload starts: show official "Processing..." card immediately.
             Some((0, 1.0))
+        } else if let Some(pct) = compressing_pct {
+            Some((0, (pct.min(99)) as f32 / 100.))
         } else {
-            let (display_total, pct) =
-                batch_progress(&send.file_sizes, self.send_ui_progress(message.id));
+            let (display_total, pct) = batch_progress(&send.file_sizes, raw_progress);
             Some((display_total, pct as f32 / 100.))
         };
-        let card = self.sending_upload_card(message.id, &names, progress, cx);
+        let card =
+            self.sending_upload_card_with_status(message.id, &names, progress, compressing_pct, cx);
         Some(
             div()
                 .when(!sending, |this| this.mt(px(8.)))
@@ -139,6 +157,17 @@ impl Root {
         progress: Option<(u64, f32)>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.sending_upload_card_with_status(message, names, progress, None, cx)
+    }
+
+    fn sending_upload_card_with_status(
+        &self,
+        message: dc_state::Id,
+        names: &[String],
+        progress: Option<(u64, f32)>,
+        compressing_pct: Option<u32>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         // The icon follows the label, so several files take the plain one.
         let name = label(names);
         let kind = file_kind(&name, None);
@@ -147,10 +176,17 @@ impl Root {
         let custom_theme = super::settings::client_theme::active().is_some();
         // Official `905394.js` (`I`) + `433777.js` (`currentSize: total`):
         // "— 25.20 MB" (static total size) once progress ticks start until 100%; "Processing..." at 100%.
-        let processing = progress.is_some_and(|(_, fraction)| fraction >= 1.);
-        let size_note = progress
-            .filter(|(total, _)| *total > 0 && !processing)
-            .map(|(total, _)| format!("\u{2014} {}", super::components::humanize_filesize(total)));
+        let processing =
+            compressing_pct.is_none() && progress.is_some_and(|(_, fraction)| fraction >= 1.);
+        let size_note = if let Some(pct) = compressing_pct {
+            Some(format!("\u{2014} Compressing\u{2026} {pct}%"))
+        } else {
+            progress
+                .filter(|(total, _)| *total > 0 && !processing)
+                .map(|(total, _)| {
+                    format!("\u{2014} {}", super::components::humanize_filesize(total))
+                })
+        };
         let shown = fill.filter(|_| !processing).map(|fraction| {
             motion::value_from(
                 motion::key(&("upload-progress", message)),

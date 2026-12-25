@@ -69,6 +69,15 @@ pub(super) const APP_ICON_IDS: [&str; 23] = [
 
 /// Active App Icon preview (`0` = off, `i + 1` = previewing icon index `i`).
 static APP_ICON_PREVIEW: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Set whenever a stored or newly chosen App Icon still needs its downloaded bitmap synced to OS window/tray icons.
+static APP_ICON_SYNC_PENDING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+/// Last custom App Icon index applied to OS window/tray icons (`usize::MAX` = not yet synced).
+static LAST_SYNCED_APP_ICON: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(usize::MAX);
+/// Last observed `plugins::bypassed()` state when syncing OS window/tray icons.
+static LAST_SYNCED_BYPASSED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 /// Clears any active App Icon preview (e.g. when Settings close).
 pub(in crate::ui) fn clear_app_icon_preview() {
@@ -545,12 +554,18 @@ impl Root {
             .into_any_element()
     }
 
-    /// The App Icon header's buttons (`useHeaderDecoration`): Preview Icon, then Unlock with Nitro.
+    /// Whether local Nitro-unlocked cosmetics (Color Themes, Custom Themes, App Icons) are enabled.
+    /// Gated on `!crate::plugins::bypassed()` so plugins-off mode keeps strict stock parity.
+    pub(super) fn has_nitro_or_local_unlock(&self) -> bool {
+        self.premium() != dc_state::premium::PremiumType::None || !crate::plugins::bypassed()
+    }
+
+    /// The App Icon header's buttons (`useHeaderDecoration`): Preview Icon, then Unlock with Nitro when locked.
     pub(super) fn app_icon_buttons(&self, cx: &mut Context<Self>) -> AnyElement {
-        // `isUpsellPreview` of `AppIconPersistedStore` (module 526162) is `!canUsePremiumAppIcons`: a subscriber has no
-        // upsell button, only Preview Icon.
-        let unlock = (self.premium() == dc_state::premium::PremiumType::None)
-            .then(|| self.unlock_with_nitro("icon-unlock", cx));
+        // `isUpsellPreview` of `AppIconPersistedStore` (module 526162) is `!canUsePremiumAppIcons`: a subscriber or
+        // local unlock has no upsell button, only Preview Icon.
+        let unlock =
+            (!self.has_nitro_or_local_unlock()).then(|| self.unlock_with_nitro("icon-unlock", cx));
         let previewing = app_icon_preview_index().is_some();
         let preview_label = if previewing {
             dc_intl::tr("Exit Preview")
@@ -584,13 +599,13 @@ impl Root {
             .into_any_element()
     }
 
-    /// The in-app icon worn now (`getCurrentDesktopIcon`). Without Nitro the store falls back to the default
-    /// (`f` of module 526162 resets it while `isUpsellPreview`), unless an App Icon preview is active.
+    /// The in-app icon worn now (`getCurrentDesktopIcon`). Without Nitro or local unlock the store falls back to the
+    /// default (`f` of module 526162 resets it while `isUpsellPreview`), unless an App Icon preview is active.
     pub(in crate::ui) fn app_icon_selected(&self) -> usize {
         if let Some(preview) = app_icon_preview_index() {
             return preview;
         }
-        if self.premium() == dc_state::premium::PremiumType::None {
+        if !self.has_nitro_or_local_unlock() {
             return 0;
         }
         stored_app_icon()
@@ -606,26 +621,84 @@ impl Root {
         self.images.get(&app_icon_key(index)).cloned()
     }
 
+    /// Ensures the cached OS window/tray bitmap in `crate::branding` matches the selected local App Icon preset.
+    pub(in crate::ui) fn sync_os_app_icon_cache(&self) {
+        if !self.has_nitro_or_local_unlock() {
+            crate::branding::set_active_app_icon(None);
+            APP_ICON_SYNC_PENDING.store(false, std::sync::atomic::Ordering::Relaxed);
+            return;
+        }
+        let index = stored_app_icon();
+        if index == 0 {
+            crate::branding::set_active_app_icon(None);
+            APP_ICON_SYNC_PENDING.store(false, std::sync::atomic::Ordering::Relaxed);
+            return;
+        }
+        crate::branding::set_active_app_icon(Some(index));
+        if let Some(image) = self.images.get(&app_icon_key(index)) {
+            crate::branding::cache_app_icon_bytes(index, image.bytes());
+            APP_ICON_SYNC_PENDING.store(false, std::sync::atomic::Ordering::Relaxed);
+        } else {
+            APP_ICON_SYNC_PENDING.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// Cheap per-frame check that refreshes OS window/taskbar and tray icons as soon as an `app_icon:*` download lands
+    /// or plugins-bypass state changes.
+    pub(in crate::ui) fn poll_os_app_icon_sync(&self, window: &Window) {
+        use std::sync::atomic::Ordering;
+        let bypassed = crate::plugins::bypassed();
+        let pending = APP_ICON_SYNC_PENDING.load(Ordering::Relaxed);
+        let last = LAST_SYNCED_APP_ICON.load(Ordering::Relaxed);
+        let last_bypassed = LAST_SYNCED_BYPASSED.load(Ordering::Relaxed);
+        if !pending && last != usize::MAX && bypassed == last_bypassed {
+            return;
+        }
+        self.sync_os_app_icon_cache();
+        let active = crate::branding::active_app_icon();
+        let active_id = active.unwrap_or(0);
+        LAST_SYNCED_BYPASSED.store(bypassed, Ordering::Relaxed);
+        if last != active_id {
+            LAST_SYNCED_APP_ICON.store(active_id, Ordering::Relaxed);
+            crate::notifications::refresh_window_icons(window);
+            self.tray_runtime
+                .refresh_icon(crate::branding::selected(), active);
+        }
+    }
+
     /// Asks for the stored in-app icon's picture, so the Home button can wear it before Appearance ever opens.
     pub(in crate::ui) fn request_stored_app_icon(&mut self) {
+        APP_ICON_SYNC_PENDING.store(true, std::sync::atomic::Ordering::Relaxed);
         let index = stored_app_icon();
         if index != 0 {
             self.request_image(app_icon_key(index), app_icon_url(index));
         }
     }
 
-    fn choose_app_icon(&mut self, index: usize, cx: &mut Context<Self>) {
+    fn choose_app_icon(&mut self, index: usize, window: &Window, cx: &mut Context<Self>) {
         let state = crate::storage::get(APP_ICON_STORE).unwrap_or(serde_json::Value::Null);
         crate::storage::set(APP_ICON_STORE, app_icon_updated(state, index));
+        APP_ICON_SYNC_PENDING.store(true, std::sync::atomic::Ordering::Relaxed);
+        if index != 0 {
+            self.request_image(app_icon_key(index), app_icon_url(index));
+        }
+        self.sync_os_app_icon_cache();
+        let active = crate::branding::active_app_icon();
+        LAST_SYNCED_APP_ICON.store(active.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
+        LAST_SYNCED_BYPASSED.store(
+            crate::plugins::bypassed(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        crate::notifications::refresh_window_icons(window);
+        self.refresh_notification_badge();
         cx.notify();
     }
 
-    /// `appIconSelection_jWcVMn`: the in-app icons, 48px, 8px apart. A free account sees them locked
-    /// (`disabled: isUpsellPreview`): Blurple wears the brand ring and the check, the rest take no clicks. A Nitro
-    /// account picks one (`APP_ICON_UPDATED`, module 92533 `w`).
+    /// `appIconSelection_jWcVMn`: the in-app icons, 48px, 8px apart. Locked only when plugins are bypassed on a
+    /// non-Nitro account; otherwise any preset applies locally and updates Home, window/taskbar, and tray icons live.
     pub(super) fn app_icon_grid(&self, cx: &mut Context<Self>) -> AnyElement {
         let chosen = self.app_icon_selected();
-        let enabled = self.premium() != dc_state::premium::PremiumType::None;
+        let enabled = self.has_nitro_or_local_unlock();
         let previewing = app_icon_preview_index().is_some();
         let tiles: Vec<AnyElement> = APP_ICONS
             .iter()
@@ -641,9 +714,9 @@ impl Root {
                     .rounded(px(8.))
                     .when(enabled || previewing, |this| {
                         this.cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 if enabled {
-                                    this.choose_app_icon(index, cx);
+                                    this.choose_app_icon(index, window, cx);
                                 } else {
                                     APP_ICON_PREVIEW
                                         .store(index + 1, std::sync::atomic::Ordering::Relaxed);
@@ -697,7 +770,7 @@ impl Root {
     }
 
     pub(super) fn color_themes(&self, cx: &mut Context<Self>) -> AnyElement {
-        let nitro = self.premium() != dc_state::premium::PremiumType::None;
+        let nitro = self.has_nitro_or_local_unlock();
         let saved_tile = self
             .custom_wanted()
             .and_then(|saved| super::custom_theme::tile_image(&saved));

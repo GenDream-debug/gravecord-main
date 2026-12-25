@@ -621,11 +621,20 @@ impl Root {
                 shop_idle,
             )
         } else {
+            let hw = crate::hardware::budgets();
+            let encoded_budget = match hw.encoded_image_budget {
+                0 => super::image_retry::ENCODED_BUDGET,
+                n => n,
+            };
+            let encoded_soft = match hw.encoded_image_soft {
+                0 => super::image_retry::ENCODED_SOFT_BUDGET,
+                n => n,
+            };
             self.images.evict_with_shop_idle(
                 super::image_retry::now_ms(),
                 &protected,
-                super::image_retry::ENCODED_BUDGET,
-                super::image_retry::ENCODED_SOFT_BUDGET,
+                encoded_budget,
+                encoded_soft,
                 super::image_retry::ENCODED_IDLE_MS,
                 super::image_retry::ENCODED_RECENT_MS,
                 shop_idle,

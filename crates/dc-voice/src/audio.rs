@@ -35,6 +35,8 @@ pub struct Prefs {
     pub(crate) input_generation: AtomicU64,
     /// Echo cancellation, Reduce Room Echo and Noise Suppression, read by the worker before every frame.
     pub processing: crate::process::ProcessingPrefs,
+    /// Lock-free Auto-Ducking preferences (duck friends on soundboard, duck soundboard TX on mic speech).
+    pub ducking: crate::ducking::DuckingPrefs,
     /// `qos`: mark the voice UDP packets high priority.
     qos: AtomicBool,
     /// `inputDetected` of the call's microphone: 0 unknown, 1 input, 2 silence.
@@ -59,6 +61,7 @@ pub fn prefs() -> &'static Prefs {
         generation: AtomicU64::new(0),
         input_generation: AtomicU64::new(0),
         processing: crate::process::ProcessingPrefs::new(),
+        ducking: crate::ducking::DuckingPrefs::new(),
         qos: AtomicBool::new(false),
         input_detected: AtomicU8::new(0),
         input_detected_this_connection: AtomicBool::new(false),

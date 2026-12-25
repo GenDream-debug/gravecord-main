@@ -602,6 +602,14 @@ impl PersonalQolStore {
     }
 
     pub fn is_favorite(&self, kind_id: i64, sku: Id) -> bool {
+        let mut buf = [0u8; 48];
+        let mut cursor = std::io::Cursor::new(&mut buf[..]);
+        if write!(cursor, "{kind_id}:{sku}").is_ok() {
+            let len = cursor.position() as usize;
+            if let Ok(key) = std::str::from_utf8(&buf[..len]) {
+                return self.favorites.contains(key);
+            }
+        }
         self.favorites.contains(&Self::item_key(kind_id, sku))
     }
 
