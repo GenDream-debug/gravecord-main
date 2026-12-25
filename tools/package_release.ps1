@@ -243,4 +243,4 @@ Write-Host "  - Gravecord-windows-x64-portable.zip ($zipHash)"
 Write-Host "  - SHA256SUMS.txt"
 Write-Host ""
 Write-Host "Publish to GitHub with:" -ForegroundColor Yellow
-Write-Host "  gh release create $Version `"$zipPath`" `"$sumsPath`" --repo GenDream-debug/gravecord-main --title `"Gravecord $Version`" --generate-notes"
+Write-Host "  gh release create $Version `"$zipPath`" `"$sumsPath`" --repo GenDream-debug/gravecord --title `"Gravecord $Version`" --generate-notes"

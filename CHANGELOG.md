@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.16 - 2026-12-25
+
+### Highlights
+- **GitHub fork migration**: the plus build now lives at [`GenDream-debug/gravecord`](https://github.com/GenDream-debug/gravecord), a GitHub fork of [`LoreanXavier/gravecord`](https://github.com/LoreanXavier/gravecord). The update feed, repository metadata and release helper scripts point at the fork's new address; all plus features from v0.6.1 through v0.6.15 (Private Soundboard Studio, LocalCosmetics, audio/video/clip work, updater hardening, release pipeline fixes) are included unchanged.
+- **Release pipeline**: tag `v0.6.16` is the first release built from the fork repository; `app/Cargo.toml` and `Cargo.lock` are bumped in step.
+
 ## 0.6.9 - 2026-12-23
 
 ### Highlights

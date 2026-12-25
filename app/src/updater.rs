@@ -45,7 +45,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 /// Stable REST endpoint for this fork.
 pub const DEFAULT_FEED: &str =
-    "https://api.github.com/repos/GenDream-debug/gravecord-main/releases/latest";
+    "https://api.github.com/repos/GenDream-debug/gravecord/releases/latest";
 /// The renderer checks again every hour on the stable channel (`HOUR` in module 578152).
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 /// Nightly builds publish more frequently, so check every 10 minutes while idle.
@@ -93,7 +93,7 @@ pub fn tester_build() -> bool {
 
 /// Fixed release origin for this fork.
 pub fn repository() -> &'static str {
-    "https://github.com/GenDream-debug/gravecord-main"
+    "https://github.com/GenDream-debug/gravecord"
 }
 
 /// Which builds an install follows.
@@ -614,11 +614,11 @@ impl Manifest {
             let on_github = feed_host == "api.github.com" && host == "github.com";
             if feed
                 .as_str()
-                .starts_with("https://api.github.com/repos/GenDream-debug/gravecord-main/releases/")
+                .starts_with("https://api.github.com/repos/GenDream-debug/gravecord/releases/")
                 && (!on_github
                     || !url
                         .path()
-                        .starts_with("/GenDream-debug/gravecord-main/releases/download/")
+                        .starts_with("/GenDream-debug/gravecord/releases/download/")
                     || url.port().is_some())
             {
                 bail!("release asset outside Gravecord repository");
@@ -832,7 +832,7 @@ async fn web_release(client: &reqwest::Client) -> Result<Vec<u8>> {
         2 * 1024 * 1024,
     )
     .await?;
-    let prefix = format!("href=\"/GenDream-debug/gravecord-main/releases/download/{tag}/");
+    let prefix = format!("href=\"/GenDream-debug/gravecord/releases/download/{tag}/");
     let mut assets = Vec::new();
     for chunk in std::str::from_utf8(&html)?.split(&prefix).skip(1) {
         let Some((name, rest)) = chunk.split_once('"') else {
@@ -900,7 +900,7 @@ async fn check_offer_with_notes(
             }
             if status.as_u16() == 404 && endpoint == *feed {
                 endpoint = Url::parse(
-                    "https://api.github.com/repos/GenDream-debug/gravecord-main/releases?per_page=5",
+                    "https://api.github.com/repos/GenDream-debug/gravecord/releases?per_page=5",
                 )?;
                 continue;
             }

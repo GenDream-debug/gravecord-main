@@ -175,7 +175,7 @@ fn redirects_stay_on_the_feed_host_and_github_may_use_its_download_host() {
     let github = Url::parse(DEFAULT_FEED).unwrap();
     assert!(go(
         &github,
-        "https://github.com/GenDream-debug/gravecord-main/releases/download/v1/gravecord-setup.exe"
+        "https://github.com/GenDream-debug/gravecord/releases/download/v1/gravecord-setup.exe"
     ));
     assert!(go(
         &github,
@@ -889,23 +889,23 @@ fn nightly_builds_update_in_order_and_channels_do_not_cross_by_themselves() {
 
 #[test]
 fn each_channel_has_a_feed_on_github_and_its_downloads_are_allowed() {
-    let repository = "https://github.com/GenDream-debug/gravecord-main";
+    let repository = "https://github.com/GenDream-debug/gravecord";
     assert_eq!(Channel::Stable.feed(repository), DEFAULT_FEED);
     let nightly = Channel::Nightly.feed(&format!("{repository}/"));
     assert_eq!(
         nightly,
-        "https://api.github.com/repos/GenDream-debug/gravecord-main/releases/tags/nightly"
+        "https://api.github.com/repos/GenDream-debug/gravecord/releases/tags/nightly"
     );
     let feed = Policy::STRICT.feed_url(&nightly).unwrap();
     let go = |to: &str| redirect_allowed(&feed, &Url::parse(to).unwrap(), Policy::STRICT);
     assert!(go(
-        "https://github.com/GenDream-debug/gravecord-main/releases/download/nightly/gravecord-setup.exe"
+        "https://github.com/GenDream-debug/gravecord/releases/download/nightly/gravecord-setup.exe"
     ));
     assert!(go("https://release-assets.githubusercontent.com/x"));
     assert!(go("https://objects.githubusercontent.com/x"));
     assert!(!go("https://example.com/x"));
     // The API names the file on github.com, which the API's answer may point at; another host may not.
-    let at = "https://github.com/GenDream-debug/gravecord-main/releases/download/nightly/gravecord-setup.exe";
+    let at = "https://github.com/GenDream-debug/gravecord/releases/download/nightly/gravecord-setup.exe";
     let json = feed_json("0.0.0-nightly.202611171830", at, b"x");
     let manifest = Manifest::parse(json.as_bytes(), &feed, Policy::STRICT).unwrap();
     assert_eq!(manifest.url.as_str(), at);
@@ -2382,7 +2382,7 @@ mod at_launch {
             manifest: Manifest {
                 version: version("0.5.3-nightly.202612081510"),
                 name: SETUP_ASSET.to_owned(),
-                url: Url::parse("https://github.com/GenDream-debug/gravecord-main/releases/download/nightly/gravecord-setup.exe").unwrap(),
+                url: Url::parse("https://github.com/GenDream-debug/gravecord/releases/download/nightly/gravecord-setup.exe").unwrap(),
                 size: old_setup.len() as u64,
                 sha256: Sha256::digest(&old_setup).into(),
                 prerelease: true,
@@ -2511,13 +2511,13 @@ fn portable_manifest_prefers_windows_zip_and_parses_sha256sums() {
     let json = serde_json::json!({
         "tag_name": "v0.9.0",
         "body": "## What's New\n- Faster GPU renderer",
-        "html_url": "https://github.com/GenDream-debug/gravecord-main/releases/tag/v0.9.0",
+        "html_url": "https://github.com/GenDream-debug/gravecord/releases/tag/v0.9.0",
         "draft": false,
         "prerelease": false,
         "assets": [
-            {"name": "gravecord.exe", "browser_download_url": "https://github.com/GenDream-debug/gravecord-main/releases/download/v0.9.0/gravecord.exe", "size": 100},
-            {"name": "Gravecord-windows-x64-portable.zip", "browser_download_url": "https://github.com/GenDream-debug/gravecord-main/releases/download/v0.9.0/Gravecord-windows-x64-portable.zip", "size": 200},
-            {"name": "SHA256SUMS.txt", "browser_download_url": "https://github.com/GenDream-debug/gravecord-main/releases/download/v0.9.0/SHA256SUMS.txt", "size": 90}
+            {"name": "gravecord.exe", "browser_download_url": "https://github.com/GenDream-debug/gravecord/releases/download/v0.9.0/gravecord.exe", "size": 100},
+            {"name": "Gravecord-windows-x64-portable.zip", "browser_download_url": "https://github.com/GenDream-debug/gravecord/releases/download/v0.9.0/Gravecord-windows-x64-portable.zip", "size": 200},
+            {"name": "SHA256SUMS.txt", "browser_download_url": "https://github.com/GenDream-debug/gravecord/releases/download/v0.9.0/SHA256SUMS.txt", "size": 90}
         ]
     }).to_string();
     let feed = Url::parse(DEFAULT_FEED).unwrap();
