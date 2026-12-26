@@ -825,7 +825,9 @@ struct Store {
     /// Evicted images, released from the atlas at the next draw or deferred trim.
     retired: Vec<Arc<RenderImage>>,
     tick: u64,
+    #[cfg(any(test, feature = "capture"))]
     rendered: u64,
+    #[cfg(any(test, feature = "capture"))]
     render_us: u64,
     #[cfg(feature = "capture")]
     probe: Option<Probe>,
@@ -1001,8 +1003,11 @@ impl Store {
         cached.last_used = now;
         let art = cached.art.as_ref()?;
         let image = render_color_square(art, frame, side)?;
-        self.render_us += now.elapsed().as_micros() as u64;
-        self.rendered += 1;
+        #[cfg(any(test, feature = "capture"))]
+        {
+            self.render_us += now.elapsed().as_micros() as u64;
+            self.rendered += 1;
+        }
         self.wave_frames.insert(key, (image.clone(), tick, now));
         while self.wave_frames.len() > WAVE_IMAGE_LIMIT {
             let oldest = self
@@ -1056,8 +1061,11 @@ impl Store {
         if !self.masks.contains_key(&mask_key) {
             let mut mask = render_mask(self.art(anim, now)?, frame, side)?;
             mask.last_used = now;
-            self.render_us += now.elapsed().as_micros() as u64;
-            self.rendered += 1;
+            #[cfg(any(test, feature = "capture"))]
+            {
+                self.render_us += now.elapsed().as_micros() as u64;
+                self.rendered += 1;
+            }
             self.masks.insert(mask_key, mask);
             // Once a static resting frame is cached as a tiny alpha mask (~2.3 KiB), release the prepared AST
             // immediately if no player for this animation is actively playing.

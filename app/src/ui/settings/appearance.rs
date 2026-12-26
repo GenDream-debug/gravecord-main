@@ -249,6 +249,90 @@ impl Root {
             .into_any_element()
     }
 
+    pub(super) fn inline_translate_setting_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let active = crate::ui::translate_inline::target_lang();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .pb(px(24.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(16.))
+                            .line_height(px(20.))
+                            .font_weight(FontWeight(500.))
+                            .text_color(color("--text-strong"))
+                            .child("Inline Message Translator"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .line_height(px(19.))
+                            .text_color(color("--text-subtle"))
+                            .child("Target language for 1-click message translation (uses isolated HTTP, zero Discord tokens)."),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .children(
+                        crate::ui::translate_inline::TARGET_LANGUAGES
+                            .iter()
+                            .map(|&(code, name)| {
+                                let selected = active.eq_ignore_ascii_case(code);
+                                div()
+                                    .id(SharedString::from(format!("inline-tr-lang-{code}")))
+                                    .px(px(10.))
+                                    .py(px(4.))
+                                    .rounded(px(8.))
+                                    .border_1()
+                                    .border_color(if selected {
+                                        color("--background-brand")
+                                    } else {
+                                        color("--border-subtle")
+                                    })
+                                    .bg(if selected {
+                                        color("--background-brand")
+                                    } else {
+                                        color("--background-mod-subtle")
+                                    })
+                                    .cursor_pointer()
+                                    .text_size(px(12.))
+                                    .font_weight(if selected {
+                                        FontWeight(600.)
+                                    } else {
+                                        FontWeight(500.)
+                                    })
+                                    .text_color(if selected {
+                                        gpui::white()
+                                    } else {
+                                        color("--text-default").into()
+                                    })
+                                    .hover(|s| {
+                                        if selected {
+                                            s
+                                        } else {
+                                            s.bg(color("--interactive-background-hover"))
+                                        }
+                                    })
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        crate::ui::translate_inline::set_target_lang(code);
+                                        cx.notify();
+                                    }))
+                                    .child(name)
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
+
     pub(super) fn icon_set_picker(&self, cx: &mut Context<Self>) -> AnyElement {
         use crate::branding::{self, IconSet};
         let selected = branding::selected();

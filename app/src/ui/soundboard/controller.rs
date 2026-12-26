@@ -14,20 +14,20 @@ use crate::{
     soundboard::{
         audio_io,
         contract::{
-            ActiveSoundTelemetry, OnlineSoundItem, PrivateSoundEntry, SUPPORTED_AUDIO_EXTENSIONS,
-            SoundboardDragTarget, SoundboardMixMode, SoundboardPlaybackSnapshot,
-            SoundboardPopoutTab, SoundboardUiAction,
+            ActiveSoundTelemetry, CallEventSlotKind, OnlineSoundItem, PrivateSoundEntry,
+            SUPPORTED_AUDIO_EXTENSIONS, SoundboardDragTarget, SoundboardMixMode,
+            SoundboardPlaybackSnapshot, SoundboardPopoutTab, SoundboardUiAction,
         },
         hotkeys::{self, PrivateHotkeyEvent},
         online, pack, share, store,
     },
     ui::{Root, color, saved::ToastIcon},
 };
-use dc_state::{ChannelKind, Message};
+use dc_state::{ChannelKind, Id, Message};
 use dc_voice::sound::{self, Decoded, Handle, Output};
 use gpui::{
-    AnyElement, ClipboardItem, Context, Entity, FontWeight, IntoElement, PathPromptOptions,
-    ScrollHandle, SharedString, Subscription, Window, div, prelude::*, px, rgba,
+    AnyElement, ClipboardItem, Context, Entity, FontWeight, IntoElement, MouseButton,
+    PathPromptOptions, ScrollHandle, SharedString, Subscription, Window, div, prelude::*, px, rgba,
 };
 use serde_json::Value;
 use std::{
@@ -37,6 +37,14 @@ use std::{
     time::{Duration, Instant},
 };
 use tracing::warn;
+
+/// Compact picker state for assigning a custom local-only Join/Leave sound to a friend.
+#[derive(Clone, Debug)]
+pub(in crate::ui) struct FriendSoundPickerState {
+    pub user_id: Id,
+    pub display_name: String,
+    pub active_slot: CallEventSlotKind,
+}
 
 /// Live playback state tracked in the UI for decoding/downloading clips, local-only
 /// playback (while self-muted or alone in VC), and Server Sounds.
@@ -1882,7 +1890,7 @@ impl Root {
         };
         let offset = self.soundboard.private.library.sounds.len();
         cx.spawn(async move |this, cx| {
-            let (entries, failed, open_trimmer_id) = cx
+            let (entries, imported_categories, failed, open_trimmer_id) = cx
                 .background_executor()
                 .spawn(async move {
                     let _permit = crate::hardware::acquire_bg_worker(2);
@@ -1916,7 +1924,7 @@ impl Root {
                             }
                         }
                     }
-                    (staging.sounds, failed, auto_trim_id)
+                    (staging.sounds, staging.categories, failed, auto_trim_id)
                 })
                 .await;
             let _ = this.update(cx, |root, cx| {
@@ -1924,6 +1932,9 @@ impl Root {
                 let Some(dir) = store::private_soundboard_dir() else {
                     return;
                 };
+                for cat in imported_categories {
+                    store::add_category(&mut root.soundboard.private.library, &cat);
+                }
                 for entry in entries {
                     root.soundboard.private.library.sounds.push(entry.clone());
                     if (entry.waveform_peaks.is_empty() || entry.duration_ms == 0)
@@ -2760,6 +2771,59 @@ impl Root {
                     !self.soundboard.private.call_sounds_expanded;
                 cx.notify();
             }
+            SoundboardUiAction::ToggleOnlineCallSoundsExpanded => {
+                self.soundboard.private.online_call_sounds_expanded =
+                    !self.soundboard.private.online_call_sounds_expanded;
+                cx.notify();
+            }
+            SoundboardUiAction::ToggleFriendSoundsExpanded => {
+                self.soundboard.private.friend_sounds_expanded =
+                    !self.soundboard.private.friend_sounds_expanded;
+                cx.notify();
+            }
+            SoundboardUiAction::OpenFriendSoundPicker {
+                user_id,
+                display_name,
+            } => {
+                self.soundboard.private.friend_sound_picker = Some(FriendSoundPickerState {
+                    user_id,
+                    display_name,
+                    active_slot: CallEventSlotKind::Join,
+                });
+                cx.notify();
+            }
+            SoundboardUiAction::PreviewFriendCallEvent { user_id, slot } => {
+                self.preview_friend_call_event(user_id, slot, cx);
+            }
+            SoundboardUiAction::ClearFriendCallEvent { user_id, slot } => {
+                match slot {
+                    Some(kind) => self
+                        .soundboard
+                        .private
+                        .library
+                        .call_event_sounds
+                        .clear_friend_slot(user_id, kind),
+                    None => self
+                        .soundboard
+                        .private
+                        .library
+                        .call_event_sounds
+                        .clear_friend(user_id),
+                }
+                self.save_private_library();
+                if let Some(ce_dir) = store::call_events_dir() {
+                    let lib = self.soundboard.private.library.clone();
+                    cx.background_executor()
+                        .spawn(async move {
+                            let _ = store::prune_orphan_call_event_files(&ce_dir, &lib);
+                        })
+                        .detach();
+                }
+                cx.notify();
+            }
+            SoundboardUiAction::ImportPackDialog => {
+                self.open_import_pack_dialog(cx);
+            }
             SoundboardUiAction::ExportFile(id) => self.export_private_sound(&id, cx),
             SoundboardUiAction::SaveEdit(draft) => {
                 if store::apply_edit(&mut self.soundboard.private.library, &draft).is_some() {
@@ -3121,40 +3185,429 @@ impl Root {
         .detach();
     }
 
-    fn export_category_pack(&mut self, category: &str, cx: &mut Context<Self>) {
-        let Some(dir) = store::private_soundboard_dir() else {
+    fn open_import_pack_dialog(&mut self, cx: &mut Context<Self>) {
+        const PACK_FILTERS: &[crate::ui::native_dialog::FileFilter] = &[
+            crate::ui::native_dialog::FileFilter {
+                name: "Gravecord Sound Pack",
+                extensions: &["gcpack"],
+            },
+        ];
+        let rx = crate::ui::native_dialog::open_paths(
+            PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("Import Sound Pack (.gcpack)".into()),
+            },
+            PACK_FILTERS,
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(pack_path) = paths.into_iter().next() else {
+                return;
+            };
+            let Some(dir) = store::private_soundboard_dir() else {
+                return;
+            };
+            let lib_snapshot = this
+                .update(cx, |root, _| root.soundboard.private.library.clone())
+                .ok();
+            let Some(mut staging) = lib_snapshot else {
+                return;
+            };
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let _permit = crate::hardware::acquire_bg_worker(2);
+                    crate::hardware::lower_current_thread_priority();
+                    crate::soundboard::pack::import_gcpack_file(&mut staging, &dir, &pack_path, None)
+                        .map(|summary| (summary, staging))
+                })
+                .await;
+            let _ = this.update(cx, |root, cx| {
+                match res {
+                    Ok(((category, imported, skipped), staging)) => {
+                        for cat in staging.categories {
+                            store::add_category(&mut root.soundboard.private.library, &cat);
+                        }
+                        for entry in staging.sounds {
+                            if root
+                                .soundboard
+                                .private
+                                .library
+                                .find(&entry.id)
+                                .is_none()
+                            {
+                                root.soundboard.private.library.sounds.push(entry);
+                            }
+                        }
+                        root.save_private_library();
+                        root.sync_private_hotkeys();
+                        let msg = if skipped > 0 {
+                            format!(
+                                "Imported {imported} sound(s) into {category} ({skipped} skipped duplicate(s))."
+                            )
+                        } else {
+                            format!("Imported {imported} sound(s) into {category}.")
+                        };
+                        root.show_toast(msg, ToastIcon::Bookmark, cx);
+                    }
+                    Err(err) => {
+                        root.show_toast(format!("Pack import failed: {err}"), ToastIcon::Clock, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(in crate::ui) fn open_friend_sound_picker(&mut self, user: Id, cx: &mut Context<Self>) {
+        let display_name = self
+            .stores
+            .users
+            .get(&user)
+            .map(|u| {
+                u.global_name
+                    .clone()
+                    .unwrap_or_else(|| u.username.clone())
+            })
+            .unwrap_or_else(|| format!("User {user}"));
+        self.soundboard.private.friend_sound_picker = Some(FriendSoundPickerState {
+            user_id: user,
+            display_name,
+            active_slot: CallEventSlotKind::Join,
+        });
+        cx.notify();
+    }
+
+    fn assign_friend_call_event_from_private(
+        &mut self,
+        user_id: Id,
+        display_name: String,
+        kind: CallEventSlotKind,
+        sound_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(entry) = self.soundboard.private.library.find(&sound_id).cloned() else {
             return;
         };
-        let lib = self.soundboard.private.library.clone();
-        let cat = category.to_owned();
+        let Some(priv_dir) = store::private_soundboard_dir() else {
+            return;
+        };
+        let Some(ce_dir) = store::call_events_dir() else {
+            return;
+        };
+        let src_path = store::resolve_sound_path(&priv_dir, &entry);
+        let Some(src_path) = src_path else {
+            return;
+        };
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
                 .spawn(async move {
                     let _permit = crate::hardware::acquire_bg_worker(2);
                     crate::hardware::lower_current_thread_priority();
-                    crate::soundboard::pack::prepare_category_pack_upload(&lib, &dir, &cat, None)
+                    let raw = std::fs::read(&src_path)
+                        .map_err(|e| format!("Failed reading sound: {e}"))?;
+                    let ext = src_path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("ogg");
+                    let pcm = dc_voice::decode_audio_to_48k_mono(&raw, Some(ext))
+                        .map_err(|e| format!("Failed decoding sound: {e}"))?;
+                    let spec = dc_voice::SoundboardPlaySpec {
+                        sound_id: entry.id.clone(),
+                        name: entry.name.clone(),
+                        trim_start_ms: entry.trim_start_ms,
+                        trim_end_ms: entry.trim_end_ms,
+                        fade_in_ms: entry.fade_in_ms,
+                        fade_out_ms: entry.fade_out_ms,
+                        gain: entry.gain
+                            * if entry.auto_normalize {
+                                entry.norm_gain
+                            } else {
+                                1.0
+                            },
+                        loop_enabled: false,
+                        mix_mode: dc_voice::SoundboardMixMode::Replace,
+                    };
+                    let trimmed = dc_voice::render_trimmed_pcm(&pcm, &spec);
+                    let encoded = dc_voice::encode_ogg_opus_48k_mono(&trimmed, 96_000)
+                        .map_err(|e| format!("Failed encoding sound snapshot: {e}"))?;
+                    let rel_name = format!(
+                        "friend_{user_id}_{}_{}.ogg",
+                        kind.key(),
+                        uuid::Uuid::new_v4().simple()
+                    );
+                    std::fs::create_dir_all(&ce_dir)
+                        .map_err(|e| format!("Failed creating call_events dir: {e}"))?;
+                    let dest = ce_dir.join(&rel_name);
+                    std::fs::write(&dest, &encoded)
+                        .map_err(|e| format!("Failed writing snapshot: {e}"))?;
+                    let duration_ms = ((trimmed.len() as u64 * 1000) / 48_000) as u32;
+                    Ok::<_, String>((rel_name, duration_ms, entry.id, entry.name))
                 })
                 .await;
             let _ = this.update(cx, |root, cx| {
                 match res {
-                    Ok((_token, temp_path, filename, manifest)) => {
+                    Ok((rel_name, duration_ms, sid, title)) => {
+                        let slot = crate::soundboard::contract::CallEventSoundSlot {
+                            enabled: true,
+                            sound_id: Some(crate::soundboard::contract::local_sound_identity(&sid)),
+                            title: title.clone(),
+                            source_url: None,
+                            cached_file: Some(rel_name),
+                            duration_ms,
+                            gain: 1.0,
+                        };
+                        root.soundboard
+                            .private
+                            .library
+                            .call_event_sounds
+                            .set_friend_slot(user_id, display_name.clone(), kind, slot);
+                        root.save_private_library();
                         root.show_toast(
-                            format!(
-                                "Exported '{}' ({} sounds) to {}",
-                                manifest.category,
-                                manifest.clips.len(),
-                                temp_path.display()
-                            ),
+                            format!("Set {} {} sound to \"{}\".", display_name, kind.label(), title),
                             ToastIcon::Bookmark,
                             cx,
                         );
-                        let _ = filename;
+                    }
+                    Err(err) => {
+                        root.show_toast(
+                            format!("Could not assign friend sound: {err}"),
+                            ToastIcon::Clock,
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(in crate::ui) fn preview_friend_call_event(
+        &mut self,
+        user_id: Id,
+        kind: CallEventSlotKind,
+        cx: &mut Context<Self>,
+    ) {
+        if self.self_deaf {
+            return;
+        }
+        let Some(slot) = self
+            .soundboard
+            .private
+            .library
+            .call_event_sounds
+            .friend_slot(user_id, kind)
+            .cloned()
+        else {
+            return;
+        };
+        let mon_vol = self.soundboard.private.library.monitor_volume;
+        self.play_friend_slot_local_only(slot, (mon_vol * 1.0).clamp(0.0, 1.0), cx);
+    }
+
+    pub(in crate::ui) fn trigger_friend_call_event_sound(
+        &mut self,
+        user_id: Id,
+        kind: CallEventSlotKind,
+        cx: &mut Context<Self>,
+    ) {
+        if crate::storage::is_capture_run() || crate::inert::active() {
+            return;
+        }
+        let mon_muted = self.soundboard.private.library.monitor_muted;
+        let mon_vol = self.soundboard.private.library.monitor_volume;
+        let slot_opt = self
+            .soundboard
+            .private
+            .library
+            .call_event_sounds
+            .friend_slot(user_id, kind)
+            .cloned();
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        let Some(plan) = self.soundboard.private.friend_event_cooldowns.try_plan(
+            now_ms,
+            user_id,
+            kind,
+            self.self_deaf,
+            mon_muted,
+            mon_vol,
+            slot_opt.as_ref(),
+        ) else {
+            return;
+        };
+        let Some(slot) = slot_opt else {
+            return;
+        };
+        debug_assert!(plan.local_monitor_only);
+        self.play_friend_slot_local_only(slot, plan.gain, cx);
+    }
+
+    /// Plays a friend's custom Join/Leave sound STRICTLY on local monitor (`Output::Voice`).
+    /// NEVER touches `controls.send_soundboard_pcm`, so it can never echo into microphone TX.
+    fn play_friend_slot_local_only(
+        &mut self,
+        slot: crate::soundboard::contract::CallEventSoundSlot,
+        mon_gain: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(file_name) = slot.cached_file.clone() else {
+            return;
+        };
+        let Some(ce_dir) = store::call_events_dir() else {
+            return;
+        };
+        let path = ce_dir.join(&file_name);
+        if !path.is_file() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let pcm_res = cx
+                .background_executor()
+                .spawn(async move {
+                    let bytes = std::fs::read(&path)
+                        .map_err(|e| format!("Failed reading friend sound: {e}"))?;
+                    let ext = path.extension().and_then(|e| e.to_str());
+                    dc_voice::decode_audio_to_48k_mono(&bytes, ext)
+                        .map_err(|e| format!("Failed decoding friend sound: {e}"))
+                })
+                .await;
+            let Ok(pcm) = pcm_res else {
+                return;
+            };
+            let _ = this.update(cx, |root, _| {
+                if root.self_deaf {
+                    return;
+                }
+                let decoded = Arc::new(dc_voice::sound::Decoded {
+                    rate: crate::soundboard::audio_io::SOUNDBOARD_SAMPLE_RATE,
+                    channels: 1,
+                    samples: pcm,
+                });
+                let factor = crate::ui::soundboard::engine_factor(
+                    mon_gain.clamp(0.0, 1.0),
+                    dc_voice::prefs().output_gain(),
+                );
+                let handle = dc_voice::sound::Handle::new();
+                dc_voice::sound::play(decoded, factor, dc_voice::sound::Output::Voice, &handle);
+                root.soundboard.private.local_handles.push(handle);
+            });
+        })
+        .detach();
+    }
+
+    fn export_category_pack(&mut self, category: &str, cx: &mut Context<Self>) {
+        let Some(dir) = store::private_soundboard_dir() else {
+            return;
+        };
+        let lib = self.soundboard.private.library.clone();
+        let cat = category.to_owned();
+        let all_mode = cat.trim().is_empty() || cat.eq_ignore_ascii_case("All");
+        let export_label = if all_mode {
+            "All Sounds".to_owned()
+        } else {
+            cat.clone()
+        };
+        let slug: String = export_label
+            .to_ascii_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let suggested = format!("{}.gcpack", slug.trim_matches('-'));
+        let default_dir = crate::storage::home_dir().unwrap_or_else(std::env::temp_dir);
+        let rx = crate::ui::native_dialog::save_path_with(
+            &default_dir,
+            Some(&suggested),
+            vec![("Gravecord Sound Pack".to_owned(), "gcpack".to_owned())],
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(dest_path))) = rx.await else {
+                return;
+            };
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let _permit = crate::hardware::acquire_bg_worker(2);
+                    crate::hardware::lower_current_thread_priority();
+                    let entries: Vec<_> = lib
+                        .sounds
+                        .iter()
+                        .filter(|s| all_mode || s.category.eq_ignore_ascii_case(&cat))
+                        .take(crate::soundboard::pack::MAX_PACK_CLIPS)
+                        .cloned()
+                        .collect();
+                    if entries.is_empty() {
+                        return Err("No sounds found to export.".to_owned());
+                    }
+                    let mut clips = Vec::with_capacity(entries.len());
+                    for entry in &entries {
+                        let Some(path) = store::resolve_sound_path(&dir, entry) else {
+                            continue;
+                        };
+                        let Ok(bytes) = std::fs::read(&path) else {
+                            continue;
+                        };
+                        let ext = path
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .unwrap_or("ogg")
+                            .to_owned();
+                        clips.push((
+                            crate::soundboard::pack::SoundPackClipMeta {
+                                name: entry.name.clone(),
+                                emoji: entry.emoji.clone(),
+                                accent_color: entry.accent_color,
+                                duration_ms: entry.duration_ms,
+                                trim_start_ms: entry.trim_start_ms,
+                                trim_end_ms: entry.trim_end_ms,
+                                fade_in_ms: entry.fade_in_ms,
+                                fade_out_ms: entry.fade_out_ms,
+                                gain: entry.gain,
+                                auto_normalize: entry.auto_normalize,
+                                norm_gain: entry.norm_gain,
+                                ext,
+                                offset: 0,
+                                byte_len: bytes.len() as u64,
+                                waveform_peaks: entry.waveform_peaks.clone(),
+                                fingerprint: entry.source_fingerprint.clone(),
+                            },
+                            bytes,
+                        ));
+                    }
+                    let (zip_bytes, manifest) =
+                        crate::soundboard::pack::write_gcpack_zip(&export_label, &clips)?;
+                    std::fs::write(&dest_path, &zip_bytes)
+                        .map_err(|e| format!("Failed writing .gcpack: {e}"))?;
+                    Ok::<_, String>((dest_path, manifest.clips.len()))
+                })
+                .await;
+            let _ = this.update(cx, |root, cx| {
+                match res {
+                    Ok((dest_path, count)) => {
+                        let fname = dest_path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("pack.gcpack");
+                        root.show_toast(
+                            format!("Exported {count} sounds to {fname}"),
+                            ToastIcon::Bookmark,
+                            cx,
+                        );
                     }
                     Err(err) => {
                         root.show_toast(
                             format!("Pack export failed: {err}"),
-                            ToastIcon::Bookmark,
+                            ToastIcon::Clock,
                             cx,
                         );
                     }
@@ -3892,7 +4345,6 @@ impl Root {
                 trimmer.hotkey = None;
                 trimmer.recording_hotkey = false;
             }
-            TrimmerLocalEvent::StartDrag(h) => trimmer.dragging_handle = Some(h),
             TrimmerLocalEvent::StopDrag => trimmer.dragging_handle = None,
         }
         cx.notify();
@@ -4085,6 +4537,13 @@ impl Root {
                 .when_some(drag_capture, |this, cap| this.child(cap))
                 .child(modal);
             out.push(gpui::deferred(modal).with_priority(6).into_any_element());
+        }
+        if let Some(picker) = self.soundboard.private.friend_sound_picker.clone() {
+            out.push(
+                gpui::deferred(self.render_friend_sound_picker_modal(picker, cx))
+                    .with_priority(7)
+                    .into_any_element(),
+            );
         }
         if let Some(sound_id) = self.soundboard.private.share_picker_sound_id.clone()
             && let Some(entry) = self.soundboard.private.library.find(&sound_id).cloned()
@@ -4532,7 +4991,323 @@ impl Root {
         ))
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(in crate::ui) fn private_sound_move_categories(&self) -> Vec<String> {
         self.soundboard.private.library.categories.clone()
+    }
+
+    fn render_friend_sound_picker_modal(
+        &self,
+        picker: FriendSoundPickerState,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let user_id = picker.user_id;
+        let display_name = picker.display_name.clone();
+        let active_slot = picker.active_slot;
+        let current_slot = self
+            .soundboard
+            .private
+            .library
+            .call_event_sounds
+            .friend_slot(user_id, active_slot)
+            .cloned();
+        let sounds: Vec<(String, String, Option<String>)> = self
+            .soundboard
+            .private
+            .library
+            .sounds
+            .iter()
+            .take(64)
+            .map(|s| (s.id.clone(), s.name.clone(), s.emoji.clone()))
+            .collect();
+
+        let slot_tab = |kind: CallEventSlotKind, cx: &mut Context<Self>| {
+            let active = active_slot == kind;
+            div()
+                .id(SharedString::from(format!("fsp-tab-{}", kind.key())))
+                .flex_1()
+                .h(px(30.))
+                .rounded(px(7.))
+                .border_1()
+                .border_color(if active {
+                    color("--background-brand")
+                } else {
+                    color("--border-subtle")
+                })
+                .bg(if active {
+                    color("--background-brand")
+                } else {
+                    color("--background-mod-subtle")
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .text_size(px(12.))
+                .font_weight(FontWeight(600.))
+                .text_color(if active {
+                    gpui::white()
+                } else {
+                    color("--text-default").into()
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(st) = this.soundboard.private.friend_sound_picker.as_mut() {
+                        st.active_slot = kind;
+                    }
+                    cx.notify();
+                }))
+                .child(kind.label())
+        };
+
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .font_weight(FontWeight(700.))
+                            .text_color(color("--text-strong"))
+                            .truncate()
+                            .child(format!("Call Sounds for {}", display_name)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(color("--text-subtle"))
+                            .child("Plays on local monitor only — never echoes to mic."),
+                    ),
+            )
+            .child(
+                div()
+                    .id("fsp-close")
+                    .w(px(28.))
+                    .h(px(28.))
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_size(px(15.))
+                    .text_color(color("--text-subtle"))
+                    .hover(|s| {
+                        s.bg(color("--interactive-background-hover"))
+                            .text_color(color("--text-strong"))
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.soundboard.private.friend_sound_picker = None;
+                        cx.notify();
+                    }))
+                    .child("×"),
+            );
+
+        let current_row = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .px(px(10.))
+            .py(px(8.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(color("--border-subtle"))
+            .bg(color("--background-base-low"))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(color("--text-default"))
+                    .child(match &current_slot {
+                        Some(s) => format!("Assigned: {}", s.title),
+                        None => "Assigned: None".to_owned(),
+                    }),
+            )
+            .when(current_slot.is_some(), |r| {
+                r.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .flex_none()
+                        .child(
+                            div()
+                                .id("fsp-preview")
+                                .px(px(8.))
+                                .py(px(4.))
+                                .rounded(px(6.))
+                                .bg(color("--background-mod-subtle"))
+                                .border_1()
+                                .border_color(color("--border-subtle"))
+                                .cursor_pointer()
+                                .text_size(px(11.))
+                                .text_color(color("--text-default"))
+                                .hover(|s| s.bg(color("--interactive-background-hover")))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.preview_friend_call_event(user_id, active_slot, cx);
+                                }))
+                                .child("Preview"),
+                        )
+                        .child(
+                            div()
+                                .id("fsp-clear")
+                                .px(px(8.))
+                                .py(px(4.))
+                                .rounded(px(6.))
+                                .bg(color("--background-mod-subtle"))
+                                .border_1()
+                                .border_color(color("--border-subtle"))
+                                .cursor_pointer()
+                                .text_size(px(11.))
+                                .text_color(color("--control-critical-secondary-text-default"))
+                                .hover(|s| s.bg(color("--interactive-background-hover")))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.dispatch_soundboard_action(
+                                        SoundboardUiAction::ClearFriendCallEvent {
+                                            user_id,
+                                            slot: Some(active_slot),
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                }))
+                                .child("Clear"),
+                        ),
+                )
+            });
+
+        let list = div()
+            .id("fsp-list")
+            .max_h(px(260.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(if sounds.is_empty() {
+                div()
+                    .p(px(16.))
+                    .text_size(px(12.))
+                    .text_color(color("--text-muted"))
+                    .child("No private sounds yet. Import or save a sound in Soundboard first.")
+                    .into_any_element()
+            } else {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .children(sounds.into_iter().map(|(sid, sname, emoji)| {
+                        let dname = display_name.clone();
+                        div()
+                            .id(SharedString::from(format!("fsp-pick-{sid}")))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .px(px(10.))
+                            .py(px(6.))
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(color("--border-subtle"))
+                            .bg(color("--background-mod-subtle"))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(color("--interactive-background-hover")))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.assign_friend_call_event_from_private(
+                                    user_id,
+                                    dname.clone(),
+                                    active_slot,
+                                    sid.clone(),
+                                    cx,
+                                );
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .min_w_0()
+                                    .flex_1()
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .text_size(px(13.))
+                                            .child(emoji.unwrap_or_else(|| "🔊".to_owned())),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(12.5))
+                                            .text_color(color("--text-default"))
+                                            .child(sname),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight(600.))
+                                    .text_color(color("--text-brand"))
+                                    .child("Assign"),
+                            )
+                    }))
+                    .into_any_element()
+            });
+
+        div()
+            .id("fsp-backdrop")
+            .occlude()
+            .absolute()
+            .inset_0()
+            .bg(gpui::hsla(0., 0., 0., 0.55))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.soundboard.private.friend_sound_picker = None;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .id("fsp-dialog")
+                    .occlude()
+                    .w(px(380.))
+                    .max_w_full()
+                    .p(px(16.))
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(color("--border-subtle"))
+                    .bg(color("--background-surface-high"))
+                    .shadow(vec![gpui::BoxShadow {
+                        color: gpui::hsla(0., 0., 0., 0.35),
+                        offset: gpui::point(px(0.), px(8.)),
+                        blur_radius: px(24.),
+                        spread_radius: px(0.),
+                        inset: false,
+                    }])
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(header)
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(6.))
+                            .child(slot_tab(CallEventSlotKind::Join, cx))
+                            .child(slot_tab(CallEventSlotKind::Leave, cx)),
+                    )
+                    .child(current_row)
+                    .child(list),
+            )
+            .into_any_element()
     }
 }

@@ -85,6 +85,7 @@ pub struct ProcessingPrefs {
     snr_db: AtomicU32,
     bypass_dsp: AtomicBool,
     frame_us: AtomicU32,
+    voice_fx: AtomicU8,
 }
 
 impl Default for ProcessingPrefs {
@@ -122,6 +123,7 @@ impl ProcessingPrefs {
             snr_db: AtomicU32::new(0),
             bypass_dsp: AtomicBool::new(false),
             frame_us: AtomicU32::new(0),
+            voice_fx: AtomicU8::new(crate::voice_fx::VoiceFxPreset::Off as u8),
         }
     }
     pub fn suppression(&self) -> Suppression {
@@ -132,6 +134,12 @@ impl ProcessingPrefs {
     }
     pub fn set_suppression(&self, suppression: Suppression) {
         self.suppression.store(suppression as u8, Ordering::Release);
+    }
+    pub fn voice_fx(&self) -> crate::voice_fx::VoiceFxPreset {
+        crate::voice_fx::VoiceFxPreset::from_u8(self.voice_fx.load(Ordering::Acquire))
+    }
+    pub fn set_voice_fx(&self, preset: crate::voice_fx::VoiceFxPreset) {
+        self.voice_fx.store(preset as u8, Ordering::Release);
     }
     pub fn isolation_strength(&self) -> f32 {
         f32::from_bits(self.isolation_strength.load(Ordering::Acquire)).clamp(0.0, 1.0)
@@ -1100,6 +1108,7 @@ pub(crate) struct Processor {
     last_vad: f32,
     last_gate_open: bool,
     last_snr_db: f32,
+    voice_fx: crate::voice_fx::VoiceFxProcessor,
 }
 
 pub(crate) fn webrtc(config: Config) -> AudioProcessing {
@@ -1227,6 +1236,7 @@ impl Processor {
             last_vad: 0.0,
             last_gate_open: false,
             last_snr_db: 0.0,
+            voice_fx: crate::voice_fx::VoiceFxProcessor::new(),
         }
     }
 
@@ -1328,6 +1338,7 @@ impl Processor {
         self.last_vad = 0.0;
         self.last_gate_open = false;
         self.last_snr_db = 0.0;
+        self.voice_fx.reset();
         if self.room.is_some() {
             self.room = Some(crate::dereverb::Dereverb::new());
         }
@@ -1414,10 +1425,13 @@ impl Processor {
                 *x = self.last_sample * (1.0 - mix) + *x * mix;
             }
         }
+        let voice_fx_preset = prefs.voice_fx();
+        self.voice_fx.process(frame, voice_fx_preset);
         if settings.suppression != Suppression::Off
             || settings.agc
             || settings.echo
             || settings.room_echo
+            || voice_fx_preset != crate::voice_fx::VoiceFxPreset::Off
         {
             for x in &mut *frame {
                 *x = bounded(*x);
@@ -1517,10 +1531,13 @@ impl Processor {
                 *x = self.last_sample * (1.0 - mix) + *x * mix;
             }
         }
+        let voice_fx_preset = prefs.voice_fx();
+        self.voice_fx.process(frame, voice_fx_preset);
         if settings.suppression != Suppression::Off
             || settings.agc
             || settings.echo
             || settings.room_echo
+            || voice_fx_preset != crate::voice_fx::VoiceFxPreset::Off
         {
             for x in &mut *frame {
                 *x = bounded(*x);

@@ -509,6 +509,7 @@ pub(crate) enum Popout {
     Noise,
     Soundboard,
     ManageStreams,
+    VoiceFx,
 }
 
 #[derive(Default)]
@@ -533,6 +534,7 @@ fn same_kind(a: Popout, b: Popout) -> bool {
             | (Popout::Noise, Popout::Noise)
             | (Popout::Soundboard, Popout::Soundboard)
             | (Popout::ManageStreams, Popout::ManageStreams)
+            | (Popout::VoiceFx, Popout::VoiceFx)
     )
 }
 
@@ -612,6 +614,7 @@ impl Root {
                 return self.soundboard_picker(window, cx).into_iter().collect();
             }
             Popout::ManageStreams => return self.manage_streams_panel_menu(cx),
+            Popout::VoiceFx => self.voice_fx_popout(cx),
         };
         vec![deferred(body).with_priority(3).into_any_element()]
     }
@@ -1341,6 +1344,132 @@ impl Root {
         };
         cx.notify();
         line
+    }
+
+    fn voice_fx_popout(&self, cx: &mut Context<Self>) -> AnyElement {
+        let active = self.voice_fx_preset();
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .pb(px(4.))
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight(600.))
+                    .text_color(color("--text-strong"))
+                    .child("Voice FX"),
+            )
+            .when(active != dc_voice::VoiceFxPreset::Off, |h| {
+                h.child(
+                    div()
+                        .id("voice-fx-popout-reset")
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .bg(color("--background-mod-subtle"))
+                        .border_1()
+                        .border_color(color("--border-subtle"))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight(600.))
+                        .text_color(color("--text-default"))
+                        .hover(|s| s.bg(color("--interactive-background-hover")))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.select_voice_fx(dc_voice::VoiceFxPreset::Off, cx);
+                        }))
+                        .child("Off"),
+                )
+            });
+
+        let rows = div()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .children(dc_voice::VoiceFxPreset::ALL.into_iter().map(|preset| {
+                let selected = active == preset;
+                div()
+                    .id(("voice-fx-popout-item", preset as usize))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .bg(if selected {
+                        color("--interactive-background-selected")
+                    } else {
+                        gpui::rgba(0)
+                    })
+                    .hover(|s| s.bg(color("--interactive-background-hover")))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_voice_fx(preset, cx);
+                        this.close_panel_popout(cx);
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .font_weight(if selected {
+                                        FontWeight(600.)
+                                    } else {
+                                        FontWeight(500.)
+                                    })
+                                    .text_color(color("--text-strong"))
+                                    .child(preset.label()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(color("--text-subtle"))
+                                    .truncate()
+                                    .child(preset.description()),
+                            ),
+                    )
+                    .when(selected, |row| {
+                        row.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight(700.))
+                                .text_color(color("--text-brand"))
+                                .child("✓"),
+                        )
+                    })
+            }));
+
+        div()
+            .id("voice-fx-popout")
+            .occlude()
+            .absolute()
+            .left(px(12.))
+            .bottom(px(POPOUT_BOTTOM))
+            .w(px(NOISE_WIDTH))
+            .p(px(12.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(color("--border-subtle"))
+            .bg(color("--background-surface-high"))
+            .shadow(vec![gpui::BoxShadow {
+                color: gpui::hsla(0., 0., 0., 0.28),
+                offset: gpui::point(px(0.), px(6.)),
+                blur_radius: px(16.),
+                spread_radius: px(0.),
+                inset: false,
+            }])
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(header)
+            .child(rows)
+            .into_any_element()
     }
 
     fn noise_popout(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

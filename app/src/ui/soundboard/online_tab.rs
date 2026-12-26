@@ -35,6 +35,7 @@ pub struct OnlineTabProps<'a> {
     pub in_call: bool,
     pub scroll: ScrollHandle,
     pub call_events: &'a CallEventSounds,
+    pub call_sounds_expanded: bool,
 }
 
 /// Formats play counts compactly (e.g. `12400 -> "12.4K"`, `420 -> "420"`).
@@ -604,6 +605,107 @@ fn render_online_tile<V: 'static>(
         .into_any_element()
 }
 
+/// Renders a single Join/Leave Call summary row inside the collapsible Online tab strip.
+fn render_online_call_event_row<V: 'static>(
+    kind: CallEventSlotKind,
+    title: String,
+    assigned: bool,
+    enabled: bool,
+    on_prev: impl Fn(&mut V, SoundboardUiAction, &mut Window, &mut Context<V>) + 'static,
+    on_clr: impl Fn(&mut V, SoundboardUiAction, &mut Window, &mut Context<V>) + 'static,
+    cx: &mut Context<V>,
+) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(6.))
+        .h(px(26.))
+        .px(px(6.))
+        .rounded(px(6.))
+        .bg(color("--background-mod-subtle"))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(color(if enabled {
+                            "--text-feedback-positive"
+                        } else {
+                            "--text-muted"
+                        }))
+                        .child(kind.label()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(11.))
+                        .text_color(color("--text-default"))
+                        .child(title),
+                ),
+        )
+        .when(assigned, |r| {
+            r.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .flex_none()
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("psb-onl-ce-prev-{}", kind.key())))
+                            .px(px(6.))
+                            .py(px(2.))
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .text_size(px(10.))
+                            .text_color(color("--text-default"))
+                            .bg(color("--background-surface-high"))
+                            .hover(|s| s.bg(color("--interactive-background-hover")))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                on_prev(
+                                    this,
+                                    SoundboardUiAction::PreviewCallEvent { slot: kind },
+                                    window,
+                                    cx,
+                                );
+                            }))
+                            .child("Play"),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("psb-onl-ce-clr-{}", kind.key())))
+                            .px(px(5.))
+                            .py(px(2.))
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .text_size(px(10.))
+                            .text_color(color("--control-critical-secondary-text-default"))
+                            .hover(|s| s.bg(color("--interactive-background-hover")))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                on_clr(
+                                    this,
+                                    SoundboardUiAction::ClearCallEvent { slot: kind },
+                                    window,
+                                    cx,
+                                );
+                            }))
+                            .child("×"),
+                    ),
+            )
+        })
+        .into_any_element()
+}
+
 /// Renders the unified Online Soundboard browser tab.
 pub(in crate::ui) fn render_online_tab<V: 'static>(
     props: OnlineTabProps<'_>,
@@ -625,6 +727,7 @@ pub(in crate::ui) fn render_online_tab<V: 'static>(
         in_call,
         scroll,
         call_events,
+        call_sounds_expanded,
     } = props;
 
     // Sleek full-width search bar with icon, optional inline Searching pill, and clear button.
@@ -750,12 +853,12 @@ pub(in crate::ui) fn render_online_tab<V: 'static>(
                 .whitespace_nowrap()
                 .border_1()
                 .border_color(if active {
-                    rgba(0x5865_F2FF)
+                    color("--background-brand")
                 } else {
-                    rgba(0xFFFF_FF12)
+                    color("--border-subtle")
                 })
                 .bg(if active {
-                    rgba(0x5865_F2FF)
+                    color("--background-brand")
                 } else {
                     color("--background-mod-subtle")
                 })
@@ -798,7 +901,7 @@ pub(in crate::ui) fn render_online_tab<V: 'static>(
                 .rounded(px(12.))
                 .cursor_pointer()
                 .border_1()
-                .border_color(rgba(0xFFFF_FF12))
+                .border_color(color("--border-subtle"))
                 .bg(color("--background-mod-subtle"))
                 .text_size(px(12.))
                 .text_color(color("--text-muted"))
@@ -1057,6 +1160,121 @@ pub(in crate::ui) fn render_online_tab<V: 'static>(
         )
         .child(crate::ui::settings::auto_scrollbar(scroll));
 
+    let on_toggle_ce = on_action.clone();
+    let on_prev_j = on_action.clone();
+    let on_prev_l = on_action.clone();
+    let on_clr_j = on_action.clone();
+    let on_clr_l = on_action.clone();
+    let join_label = if call_events.join.is_assigned() {
+        truncate_title(&call_events.join.title, 14)
+    } else {
+        "None".to_owned()
+    };
+    let leave_label = if call_events.leave.is_assigned() {
+        truncate_title(&call_events.leave.title, 14)
+    } else {
+        "None".to_owned()
+    };
+    let call_sounds_strip = div()
+        .w_full()
+        .min_w_0()
+        .px(px(12.))
+        .pb(px(6.))
+        .flex_none()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .min_w_0()
+                .rounded(px(8.))
+                .overflow_hidden()
+                .bg(color("--background-base-low"))
+                .border_1()
+                .border_color(color("--border-subtle"))
+                .child(
+                    div()
+                        .id("psb-onl-call-sounds-toggle")
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.))
+                        .h(px(26.))
+                        .px(px(8.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(color("--interactive-background-hover")))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            on_toggle_ce(
+                                this,
+                                SoundboardUiAction::ToggleOnlineCallSoundsExpanded,
+                                window,
+                                cx,
+                            );
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.))
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_size(px(10.))
+                                        .text_color(color("--text-muted"))
+                                        .child(if call_sounds_expanded { "▾" } else { "▸" }),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(9.5))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(color("--text-muted"))
+                                        .child("CALL SOUNDS"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .min_w_0()
+                                .text_size(px(10.5))
+                                .text_color(color("--text-subtle"))
+                                .child(format!("J: {join_label}"))
+                                .child(format!("L: {leave_label}")),
+                        ),
+                )
+                .when(call_sounds_expanded, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .p(px(6.))
+                            .border_t_1()
+                            .border_color(color("--border-subtle"))
+                            .child(render_online_call_event_row(
+                                CallEventSlotKind::Join,
+                                join_label.clone(),
+                                call_events.join.is_assigned(),
+                                call_events.join.enabled,
+                                on_prev_j,
+                                on_clr_j,
+                                cx,
+                            ))
+                            .child(render_online_call_event_row(
+                                CallEventSlotKind::Leave,
+                                leave_label.clone(),
+                                call_events.leave.is_assigned(),
+                                call_events.leave.enabled,
+                                on_prev_l,
+                                on_clr_l,
+                                cx,
+                            )),
+                    )
+                }),
+        );
+
     div()
         .flex()
         .flex_col()
@@ -1068,6 +1286,7 @@ pub(in crate::ui) fn render_online_tab<V: 'static>(
         .overflow_hidden()
         .child(search_row)
         .child(cat_row)
+        .child(call_sounds_strip)
         .child(scroll_body)
         .into_any_element()
 }

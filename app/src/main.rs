@@ -4,6 +4,7 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 mod autostart;
+mod backup_archive;
 mod bidi;
 mod branding;
 mod clipboard_image;
@@ -73,6 +74,7 @@ mod webauthn;
 mod webhook_demo;
 mod window_frame;
 mod window_state;
+mod zip_codec;
 
 use anyhow::{Context as _, Result};
 use dc_proto::identity::Identity;

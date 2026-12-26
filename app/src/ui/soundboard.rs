@@ -965,6 +965,10 @@ pub(super) struct PrivateState {
     pub(super) renaming_category: Option<String>,
     pub(super) rename_category_editor: Option<(Entity<Editor>, Subscription)>,
     pub(super) call_sounds_expanded: bool,
+    pub(super) online_call_sounds_expanded: bool,
+    pub(super) friend_sounds_expanded: bool,
+    pub(super) friend_event_cooldowns: crate::soundboard::call_events::FriendEventCooldowns,
+    pub(super) friend_sound_picker: Option<controller::FriendSoundPickerState>,
     pub(super) trimmer: Option<trimmer_modal::TrimmerState>,
     pub(super) share_picker_sound_id: Option<String>,
     pub(super) share_picker_search: Option<(Entity<Editor>, Subscription)>,
@@ -1014,6 +1018,10 @@ impl Default for PrivateState {
             renaming_category: None,
             rename_category_editor: None,
             call_sounds_expanded: false,
+            online_call_sounds_expanded: false,
+            friend_sounds_expanded: false,
+            friend_event_cooldowns: crate::soundboard::call_events::FriendEventCooldowns::default(),
+            friend_sound_picker: None,
             trimmer: None,
             share_picker_sound_id: None,
             share_picker_search: None,
@@ -3462,6 +3470,10 @@ impl Root {
                             in_call: self.call.is_some(),
                             scroll: self.soundboard.private.online.scroll.clone(),
                             call_events: &self.soundboard.private.library.call_event_sounds,
+                            call_sounds_expanded: self
+                                .soundboard
+                                .private
+                                .online_call_sounds_expanded,
                         };
                         online_tab::render_online_tab(
                             online_props,
@@ -3492,6 +3504,7 @@ impl Root {
                         .as_ref()
                         .map(|(ed, _)| ed.clone()),
                     call_sounds_expanded: self.soundboard.private.call_sounds_expanded,
+                    friend_sounds_expanded: self.soundboard.private.friend_sounds_expanded,
                     call_event_loading: self.soundboard.private.call_event_loading,
                     call_event_error: [
                         &self.soundboard.private.call_event_error[0],

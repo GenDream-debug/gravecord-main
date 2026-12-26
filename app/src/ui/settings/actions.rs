@@ -136,6 +136,10 @@ pub(in crate::ui) struct State {
     pub subpage: Option<Subpage>,
     /// Live private working set readout and refresh timer for Settings > Gravecord.
     pub memory: super::tester::MemoryMonitor,
+    /// Summary message after a successful `.gcbak` restore, prompting 1-click restart.
+    pub backup_restore_ready: Option<String>,
+    /// True while a full backup export or restore is running in the background.
+    pub backup_busy: bool,
     /// The Family Center panel's tab: Activity 0, My Family 1, Settings 2.
     pub family_tab: usize,
     /// The Server Boost page's open FAQ item (one at a time).

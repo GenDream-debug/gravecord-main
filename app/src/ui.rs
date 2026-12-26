@@ -230,6 +230,7 @@ mod stream_zoom;
 mod timestamps;
 mod top_emoji;
 mod tray;
+mod translate_inline;
 mod typing_avatar;
 mod unread_badges;
 mod unread_dms;
@@ -4180,7 +4181,7 @@ impl Root {
                 self.stream_dispatch(&name, &data, cx);
                 if name == "VOICE_STATE_UPDATE" {
                     let (others, streamers) = voice_before.unwrap_or_default();
-                    self.after_voice_state(others, streamers, &data);
+                    self.after_voice_state(others, streamers, &data, cx);
                     self.dm_auto_watch(cx);
                     let vcl_guild = data["guild_id"]
                         .as_str()
@@ -4726,6 +4727,7 @@ impl Root {
                     || self.timezones_fetched(&key, &body, cx)
                     || self.translate_fetched(&key, &body, cx)
                     || self.message_translate_fetched(&key, &body, cx)
+                    || self.inline_translate_fetched(&key, &body, cx)
                 {
                     return;
                 }
@@ -17165,6 +17167,7 @@ impl Root {
                         .children(self.thread_embed(message, compact, cx))
                         // Not in the pinned client: Translate+'s translation, the last of the accessories
                         // (`plugin_hooks/translate_plus.rs`).
+                        .children(self.inline_translate_callout(message, cx))
                         .children(self.translate_plus_accessory(message, cx))
                         .children(self.translate_accessory(message, cx))
                         .children(self.message_translate_accessory(message))
@@ -18078,11 +18081,16 @@ impl Root {
                     let content = message.content.clone();
                     bar.child(tipped(cx).on_click(cx.listener(move |this, _, _, cx| {
                         this.tip = None;
+                        let used_plugin = super::ui::plugin_hooks::translate_plus(&content)
+                            || super::ui::plugin_hooks::translate::offers_translate(&content);
                         if super::ui::plugin_hooks::translate_plus(&content) {
                             this.translate_plus_start(id, content.clone());
                         }
                         if super::ui::plugin_hooks::translate::offers_translate(&content) {
                             this.translate_start_message(id, content.clone());
+                        }
+                        if !used_plugin {
+                            this.start_inline_translate(id, content.clone(), cx);
                         }
                         cx.notify();
                     })))

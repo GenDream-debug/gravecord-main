@@ -33,6 +33,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub const DISCORD_FREE_LIMIT_BYTES: u64 = 10 * 1024 * 1024;
 /// Target output size ceiling (9.5 MiB) leaving headroom for multipart/MP4 metadata overhead.
 pub const TARGET_FIT_BYTES: u64 = 9 * 1024 * 1024 + 512 * 1024;
+/// Threshold above which any image offers the manual 1-click "Compress" pill (8 MiB).
+pub const MANUAL_COMPRESS_ANY_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
+/// Threshold above which PNG images offer the manual 1-click "Compress" pill (4 MiB).
+pub const MANUAL_COMPRESS_PNG_BYTES: u64 = 4 * 1024 * 1024;
+/// Target output ceiling for manual 1-click image compression (8.5 MiB).
+pub const MANUAL_COMPRESS_TARGET_BYTES: u64 = 8 * 1024 * 1024 + 512 * 1024;
 /// Storage key for the auto-fit upload compression toggle.
 const STORAGE_KEY: &str = "autoFitUploads";
 
@@ -146,6 +152,50 @@ pub fn should_auto_fit(path: &Path, limit_bytes: u64) -> bool {
         return false;
     }
     is_image_path(path) || is_video_path(path)
+}
+
+/// Returns `true` when a pending image attachment should show the 1-click "Compress" pill.
+pub fn should_offer_manual_compress(path: &Path, file_bytes: u64) -> bool {
+    if !is_image_path(path) {
+        return false;
+    }
+    let ext = extension_lower(path);
+    file_bytes > MANUAL_COMPRESS_ANY_IMAGE_BYTES
+        || (ext == "png" && file_bytes > MANUAL_COMPRESS_PNG_BYTES)
+}
+
+/// Compresses an oversized pending image attachment off the UI thread targeting `<= 8.5 MiB`
+/// and strictly smaller than its original byte size. Uses only already-present `image` codecs
+/// (JPEG / WebP).
+pub fn compress_image_for_discord(path: &Path) -> Result<CompressOutcome, String> {
+    let meta = fs::metadata(path).map_err(|e| format!("failed to stat image: {e}"))?;
+    let original_bytes = meta.len();
+    if !is_image_path(path) {
+        return Ok(CompressOutcome::Unchanged(path.to_path_buf()));
+    }
+    let _permit = crate::hardware::acquire_bg_worker(2);
+    crate::hardware::lower_current_thread_priority();
+
+    let target = MANUAL_COMPRESS_TARGET_BYTES.min(original_bytes.saturating_sub(1));
+    if target == 0 {
+        return Ok(CompressOutcome::Unchanged(path.to_path_buf()));
+    }
+    let progress = None;
+    let outcome = compress_image_to_fit(path, original_bytes, target, &progress)?;
+    if let CompressOutcome::Compressed {
+        compressed_bytes,
+        path: ref out_path,
+        is_temp,
+        ..
+    } = outcome
+        && compressed_bytes >= original_bytes
+    {
+        if is_temp {
+            let _ = fs::remove_file(out_path);
+        }
+        return Ok(CompressOutcome::Unchanged(path.to_path_buf()));
+    }
+    Ok(outcome)
 }
 
 fn temp_dir() -> PathBuf {
@@ -771,5 +821,30 @@ mod tests {
     fn target_fit_stays_under_discord_limit() {
         assert!(TARGET_FIT_BYTES < DISCORD_FREE_LIMIT_BYTES);
         assert_eq!(TARGET_FIT_BYTES, 9 * 1024 * 1024 + 512 * 1024);
+    }
+
+    #[test]
+    fn manual_compress_thresholds_match_discord_policy() {
+        assert!(!should_offer_manual_compress(
+            Path::new("small.png"),
+            2 * 1024 * 1024
+        ));
+        assert!(should_offer_manual_compress(
+            Path::new("large.png"),
+            5 * 1024 * 1024
+        ));
+        assert!(!should_offer_manual_compress(
+            Path::new("photo.jpg"),
+            6 * 1024 * 1024
+        ));
+        assert!(should_offer_manual_compress(
+            Path::new("huge.jpg"),
+            9 * 1024 * 1024
+        ));
+        assert!(!should_offer_manual_compress(
+            Path::new("archive.zip"),
+            20 * 1024 * 1024
+        ));
+        assert!(MANUAL_COMPRESS_TARGET_BYTES < DISCORD_FREE_LIMIT_BYTES);
     }
 }

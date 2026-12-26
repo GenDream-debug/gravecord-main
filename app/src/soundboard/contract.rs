@@ -162,17 +162,19 @@ impl CallEventSoundSlot {
     }
 }
 
-/// Independent Join Call and Leave Call sound slots stored under `soundboard.private_library`.
+/// Per-friend custom local-monitor-only Join/Leave Call sound slots.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct CallEventSounds {
+pub struct FriendCallEventSounds {
     #[serde(default, deserialize_with = "deserialize_resilient_call_event_slot")]
     pub join: CallEventSoundSlot,
     #[serde(default, deserialize_with = "deserialize_resilient_call_event_slot")]
     pub leave: CallEventSoundSlot,
+    #[serde(default)]
+    pub display_name: String,
 }
 
-impl CallEventSounds {
+impl FriendCallEventSounds {
     pub fn slot(&self, kind: CallEventSlotKind) -> &CallEventSoundSlot {
         match kind {
             CallEventSlotKind::Join => &self.join,
@@ -190,23 +192,118 @@ impl CallEventSounds {
     pub fn sanitized(&mut self) {
         self.join.sanitized();
         self.leave.sanitized();
+        self.display_name = self.display_name.trim().chars().take(64).collect();
     }
 
-    /// True when either slot currently references `filename` (case-insensitive).
+    pub fn is_empty(&self) -> bool {
+        !self.join.is_assigned() && !self.leave.is_assigned()
+    }
+}
+
+/// Independent Join Call and Leave Call sound slots stored under `soundboard.private_library`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CallEventSounds {
+    #[serde(default, deserialize_with = "deserialize_resilient_call_event_slot")]
+    pub join: CallEventSoundSlot,
+    #[serde(default, deserialize_with = "deserialize_resilient_call_event_slot")]
+    pub leave: CallEventSoundSlot,
+    #[serde(default)]
+    pub friend_overrides: std::collections::BTreeMap<String, FriendCallEventSounds>,
+}
+
+/// Alias kept for clarity across call-event configuration code.
+#[allow(dead_code)]
+pub type CallEventSoundsConfig = CallEventSounds;
+
+impl CallEventSounds {
+    pub fn slot(&self, kind: CallEventSlotKind) -> &CallEventSoundSlot {
+        match kind {
+            CallEventSlotKind::Join => &self.join,
+            CallEventSlotKind::Leave => &self.leave,
+        }
+    }
+
+    pub fn slot_mut(&mut self, kind: CallEventSlotKind) -> &mut CallEventSoundSlot {
+        match kind {
+            CallEventSlotKind::Join => &mut self.join,
+            CallEventSlotKind::Leave => &mut self.leave,
+        }
+    }
+
+    pub fn friend_slot(
+        &self,
+        user_id: u64,
+        kind: CallEventSlotKind,
+    ) -> Option<&CallEventSoundSlot> {
+        let entry = self.friend_overrides.get(&user_id.to_string())?;
+        let slot = entry.slot(kind);
+        slot.is_assigned().then_some(slot)
+    }
+
+    pub fn set_friend_slot(
+        &mut self,
+        user_id: u64,
+        display_name: String,
+        kind: CallEventSlotKind,
+        mut slot: CallEventSoundSlot,
+    ) {
+        slot.sanitized();
+        let key = user_id.to_string();
+        let entry = self.friend_overrides.entry(key).or_default();
+        if !display_name.trim().is_empty() {
+            entry.display_name = display_name.trim().chars().take(64).collect();
+        }
+        *entry.slot_mut(kind) = slot;
+        if entry.is_empty() {
+            self.friend_overrides.remove(&user_id.to_string());
+        }
+    }
+
+    pub fn clear_friend_slot(&mut self, user_id: u64, kind: CallEventSlotKind) {
+        let key = user_id.to_string();
+        if let Some(entry) = self.friend_overrides.get_mut(&key) {
+            *entry.slot_mut(kind) = CallEventSoundSlot::default();
+            if entry.is_empty() {
+                self.friend_overrides.remove(&key);
+            }
+        }
+    }
+
+    pub fn clear_friend(&mut self, user_id: u64) {
+        self.friend_overrides.remove(&user_id.to_string());
+    }
+
+    pub fn sanitized(&mut self) {
+        self.join.sanitized();
+        self.leave.sanitized();
+        self.friend_overrides.retain(|uid, entry| {
+            let valid_uid = !uid.is_empty() && uid.bytes().all(|b| b.is_ascii_digit());
+            if !valid_uid {
+                return false;
+            }
+            entry.sanitized();
+            !entry.is_empty()
+        });
+    }
+
+    /// True when either self slot or any friend override references `filename` (case-insensitive).
     pub fn references_file(&self, filename: &str) -> bool {
         let target = filename.trim();
         if target.is_empty() {
             return false;
         }
-        self.join
-            .cached_file
-            .as_deref()
-            .is_some_and(|f| f.eq_ignore_ascii_case(target))
-            || self
-                .leave
-                .cached_file
+        let slot_matches = |s: &CallEventSoundSlot| {
+            s.cached_file
                 .as_deref()
                 .is_some_and(|f| f.eq_ignore_ascii_case(target))
+        };
+        slot_matches(&self.join)
+            || slot_matches(&self.leave)
+            || self
+                .friend_overrides
+                .values()
+                .any(|f| slot_matches(&f.join) || slot_matches(&f.leave))
     }
 
     /// Returns `(join_badge, leave_badge)` where `Some(true)` = assigned & On, `Some(false)` = assigned & Off.
@@ -279,6 +376,43 @@ where
     Ok(parse_resilient_call_event_slot(&value))
 }
 
+fn parse_resilient_friend_overrides(
+    value: Option<&serde_json::Value>,
+) -> std::collections::BTreeMap<String, FriendCallEventSounds> {
+    let mut out = std::collections::BTreeMap::new();
+    let Some(map) = value.and_then(serde_json::Value::as_object) else {
+        return out;
+    };
+    for (uid, raw) in map {
+        if uid.is_empty() || !uid.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Some(obj) = raw.as_object() else {
+            continue;
+        };
+        let mut entry = FriendCallEventSounds {
+            join: obj
+                .get("join")
+                .map(parse_resilient_call_event_slot)
+                .unwrap_or_default(),
+            leave: obj
+                .get("leave")
+                .map(parse_resilient_call_event_slot)
+                .unwrap_or_default(),
+            display_name: obj
+                .get("display_name")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+        };
+        entry.sanitized();
+        if !entry.is_empty() {
+            out.insert(uid.clone(), entry);
+        }
+    }
+    out
+}
+
 fn deserialize_resilient_call_event_sounds<'de, D>(
     deserializer: D,
 ) -> Result<CallEventSounds, D::Error>
@@ -297,7 +431,12 @@ where
         .get("leave")
         .map(parse_resilient_call_event_slot)
         .unwrap_or_default();
-    Ok(CallEventSounds { join, leave })
+    let friend_overrides = parse_resilient_friend_overrides(obj.get("friend_overrides"));
+    Ok(CallEventSounds {
+        join,
+        leave,
+        friend_overrides,
+    })
 }
 
 /// Sanitizes a raw `soundboard.private_library` JSON value so malformed `call_event_sounds`
@@ -317,6 +456,7 @@ pub fn isolate_library_json(mut value: serde_json::Value) -> serde_json::Value {
                     .get("leave")
                     .map(parse_resilient_call_event_slot)
                     .unwrap_or_default(),
+                friend_overrides: parse_resilient_friend_overrides(ce.get("friend_overrides")),
             },
             None => CallEventSounds::default(),
         };
@@ -1001,6 +1141,21 @@ pub enum SoundboardUiAction {
     },
     CancelRenameCategory,
     ToggleCallSoundsExpanded,
+    ToggleOnlineCallSoundsExpanded,
+    ToggleFriendSoundsExpanded,
+    OpenFriendSoundPicker {
+        user_id: u64,
+        display_name: String,
+    },
+    PreviewFriendCallEvent {
+        user_id: u64,
+        slot: CallEventSlotKind,
+    },
+    ClearFriendCallEvent {
+        user_id: u64,
+        slot: Option<CallEventSlotKind>,
+    },
+    ImportPackDialog,
     ExportFile(PrivateSoundId),
     SaveEdit(PrivateSoundEditDraft),
     SetMixMode(SoundboardMixMode),

@@ -1446,6 +1446,7 @@ impl Root {
         before: Option<Vec<Id>>,
         streams_before: Option<Vec<Id>>,
         data: &serde_json::Value,
+        cx: &mut Context<Self>,
     ) {
         let parse =
             |value: &serde_json::Value| value.as_str().and_then(|text| text.parse::<Id>().ok());
@@ -1489,6 +1490,26 @@ impl Root {
         }
         if user == Some(me) {
             return;
+        }
+        if let Some(uid) = user {
+            let was_here = before.as_deref().is_some_and(|list| list.contains(&uid));
+            let is_here = data["channel_id"]
+                .as_str()
+                .and_then(|s| s.parse::<Id>().ok())
+                == Some(channel);
+            if !was_here && is_here {
+                self.trigger_friend_call_event_sound(
+                    uid,
+                    crate::soundboard::contract::CallEventSlotKind::Join,
+                    cx,
+                );
+            } else if was_here && !is_here {
+                self.trigger_friend_call_event_sound(
+                    uid,
+                    crate::soundboard::contract::CallEventSlotKind::Leave,
+                    cx,
+                );
+            }
         }
         self.vc_narrator_on_voice_update(before.as_deref(), data);
         if self.rtc_join_sounds() {
@@ -2126,6 +2147,88 @@ impl Root {
                                     self.can_use_soundboard()
                                         .then(|| div().flex_1().child(soundboard)),
                                 )
+                        }))
+                        .children((!stage).then(|| {
+                            let fx = self.voice_fx_preset();
+                            let fx_on = fx != dc_voice::VoiceFxPreset::Off;
+                            div()
+                                .id("voice-bar-fx-pill")
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(6.))
+                                .h(px(26.))
+                                .px(px(8.))
+                                .rounded(px(8.))
+                                .border_1()
+                                .border_color(if fx_on {
+                                    color("--background-brand")
+                                } else {
+                                    color("--border-subtle")
+                                })
+                                .bg(if fx_on {
+                                    color("--background-brand")
+                                } else {
+                                    color("--background-mod-subtle")
+                                })
+                                .cursor_pointer()
+                                .hover(|s| {
+                                    if fx_on {
+                                        s
+                                    } else {
+                                        s.bg(color("--interactive-background-hover"))
+                                    }
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.toggle_panel_popout(
+                                        super::voice_panel::Popout::VoiceFx,
+                                        cx,
+                                    );
+                                }))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(11.5))
+                                        .font_weight(if fx_on {
+                                            FontWeight(600.)
+                                        } else {
+                                            FontWeight(500.)
+                                        })
+                                        .text_color(if fx_on {
+                                            gpui::white()
+                                        } else {
+                                            color("--text-default").into()
+                                        })
+                                        .child(format!("Voice FX: {}", fx.short_label())),
+                                )
+                                .when(fx_on, |pill| {
+                                    pill.child(
+                                        div()
+                                            .id("voice-bar-fx-reset")
+                                            .flex_none()
+                                            .w(px(18.))
+                                            .h(px(18.))
+                                            .rounded(px(9.))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .text_size(px(12.))
+                                            .font_weight(FontWeight(700.))
+                                            .text_color(gpui::white())
+                                            .hover(|s| s.bg(gpui::hsla(0., 0., 1., 0.2)))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.select_voice_fx(
+                                                    dc_voice::VoiceFxPreset::Off,
+                                                    cx,
+                                                );
+                                            }))
+                                            .child("×"),
+                                    )
+                                })
                         }))
                         .children(self.stop_soundboard_pill("voice-bar-stop-sound", false, cx))
                         .children(self.vc_panel_settings_section(cx)),

@@ -120,6 +120,8 @@ mod transport_cc;
 #[cfg(test)]
 mod vad_lab;
 mod video;
+pub mod voice_fx;
+pub use voice_fx::{VoiceFxPreset, VoiceFxProcessor};
 pub mod voice_player;
 pub mod voice_recorder;
 pub mod voice_wave;

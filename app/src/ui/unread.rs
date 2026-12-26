@@ -507,6 +507,19 @@ impl Root {
                 dc_intl::tr("Jump To Present"),
             ),
         };
+        let unread_count: usize = {
+            let mentions = self.stores.read_states.mentions(channel) as usize;
+            let loaded_unread = self
+                .stores
+                .read_states
+                .states
+                .get(&channel)
+                .zip(self.stores.messages.get(&channel))
+                .map_or(0, |(rs, list)| {
+                    list.iter().filter(|m| m.id > rs.acked).count()
+                });
+            loaded_unread.max(mentions)
+        };
         Some(
             div()
                 .absolute()
@@ -528,7 +541,7 @@ impl Root {
                         .gap(px(12.))
                         .rounded(px(super::theme_radii().lg_or(16.)))
                         .border_1()
-                        .border_color(color("--border-normal"))
+                        .border_color(color("--border-subtle"))
                         .bg(color("--background-surface-highest"))
                         .shadow(vec![gpui::BoxShadow {
                             color: gpui::hsla(0., 0., 0., 0.16),
@@ -554,12 +567,29 @@ impl Root {
                         .child(
                             div()
                                 .flex_1()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
                                 .pl(px(4.))
                                 .text_size(px(14.))
                                 .line_height(px(18.))
                                 .font_weight(FontWeight(500.))
                                 .text_color(color("--text-default"))
-                                .child(label),
+                                .child(label)
+                                .when(unread_count > 0 && reply.is_none(), |row| {
+                                    row.child(
+                                        div()
+                                            .flex_none()
+                                            .px(px(6.))
+                                            .py(px(2.))
+                                            .rounded_full()
+                                            .bg(color("--background-brand"))
+                                            .text_size(px(11.))
+                                            .font_weight(FontWeight(600.))
+                                            .text_color(gpui::white())
+                                            .child(format!("{unread_count} unread")),
+                                    )
+                                }),
                         )
                         .child(div().flex_none().child(super::sticker_popout::small_button(
                             "jump-to-present",

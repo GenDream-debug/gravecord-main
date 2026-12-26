@@ -173,6 +173,32 @@ pub(crate) struct Pending {
     pub description: Option<String>,
     /// Not in the pinned client: the card's AnonymiseFileNames switch, `None` until pressed (`plugin_hooks.rs`).
     pub anonymise: Option<bool>,
+    /// Current file size on disk in bytes, if known.
+    pub file_bytes: Option<u64>,
+    /// Original file size before manual compression, used to show live savings.
+    pub original_bytes: Option<u64>,
+    /// True while manual background image compression is running for this card.
+    pub compressing: bool,
+    /// Temporary compressed file owned by this card and deleted on remove/cancel/send.
+    pub temp_compressed: Option<PathBuf>,
+}
+
+/// Formats a byte count cleanly for attachment badges (e.g. `"1.6 MB"`, `"420 KB"`).
+pub(crate) fn format_file_size(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{:.0} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// Removes any temporary compressed file owned by `pending`.
+pub(crate) fn cleanup_pending_temp(pending: &Pending) {
+    if let Some(ref tmp) = pending.temp_compressed {
+        let _ = std::fs::remove_file(tmp);
+    }
 }
 
 /// The accessible name of an upload card's picture (module 914905): `8TRAzR` with the alt text, else `lXoOEZ`; a
@@ -231,6 +257,7 @@ impl Pending {
         } else {
             (None, None)
         };
+        let file_bytes = std::fs::metadata(&path).ok().map(|m| m.len());
         Some(Self {
             path,
             name,
@@ -240,6 +267,10 @@ impl Pending {
             blurred,
             description: None,
             anonymise: None,
+            file_bytes,
+            original_bytes: None,
+            compressing: false,
+            temp_compressed: None,
         })
     }
 
@@ -832,7 +863,7 @@ impl Root {
             .p(px(8.))
             .rounded(px(8.))
             .border_1()
-            .border_color(color("--border-normal"))
+            .border_color(color("--border-subtle"))
             .bg(color("--background-surface-high"))
             .shadow(vec![BoxShadow {
                 color: hsla(0., 0., 0., 0.14),
@@ -841,7 +872,25 @@ impl Root {
                 spread_radius: px(0.),
                 inset: false,
             }])
-            .child(
+            .child({
+                let size_text = match (pending.original_bytes, pending.file_bytes) {
+                    (Some(orig), Some(now)) if now < orig => Some(format!(
+                        "{} → {}",
+                        format_file_size(orig),
+                        format_file_size(now)
+                    )),
+                    (_, Some(now)) => Some(format_file_size(now)),
+                    _ => None,
+                };
+                let compressed_savings = matches!(
+                    (pending.original_bytes, pending.file_bytes),
+                    (Some(orig), Some(now)) if now < orig
+                );
+                let offer_compress = pending.original_bytes.is_none()
+                    && pending.file_bytes.is_some_and(|b| {
+                        crate::media_compress::should_offer_manual_compress(&pending.path, b)
+                    });
+                let is_compressing = pending.compressing;
                 div()
                     .size_full()
                     .flex()
@@ -850,23 +899,74 @@ impl Root {
                     .when(pending.preview.is_none(), |this| this.child(div().flex_1()))
                     .child(
                         div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.))
                             .h(px(26.))
-                            .pt(px(8.))
-                            .text_size(px(14.))
-                            .line_height(px(18.))
-                            .text_color(color("--text-default"))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
+                            .pt(px(6.))
                             .child(
-                                pending
-                                    .name
-                                    .strip_prefix(SPOILER_PREFIX)
-                                    .unwrap_or(&pending.name)
-                                    .to_owned(),
-                            ),
-                    ),
-            )
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(13.))
+                                    .line_height(px(17.))
+                                    .text_color(color("--text-default"))
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(
+                                        pending
+                                            .name
+                                            .strip_prefix(SPOILER_PREFIX)
+                                            .unwrap_or(&pending.name)
+                                            .to_owned(),
+                                    ),
+                            )
+                            .when_some(size_text, |row, text| {
+                                row.child(
+                                    div()
+                                        .flex_none()
+                                        .px(px(5.))
+                                        .py(px(1.))
+                                        .rounded(px(4.))
+                                        .bg(color("--background-mod-subtle"))
+                                        .text_size(px(10.))
+                                        .font_weight(FontWeight(600.))
+                                        .text_color(color(if compressed_savings {
+                                            "--text-feedback-positive"
+                                        } else {
+                                            "--text-muted"
+                                        }))
+                                        .child(text),
+                                )
+                            })
+                            .when(offer_compress, |row| {
+                                row.child(
+                                    div()
+                                        .id(SharedString::from(format!("upload-compress-{index}")))
+                                        .flex_none()
+                                        .px(px(6.))
+                                        .py(px(2.))
+                                        .rounded(px(5.))
+                                        .bg(color("--background-brand"))
+                                        .cursor_pointer()
+                                        .text_size(px(10.))
+                                        .font_weight(FontWeight(600.))
+                                        .text_color(gpui::white())
+                                        .hover(|s| s.opacity(0.9))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.compress_pending_attachment(index, cx);
+                                        }))
+                                        .child(if is_compressing {
+                                            "Compressing…"
+                                        } else {
+                                            "Compress"
+                                        }),
+                                )
+                            }),
+                    )
+            })
             // `actionBar_JyxBSo`: pinned to the corner and pushed out by a quarter of its size.
             .child(
                 div()
@@ -880,7 +980,7 @@ impl Root {
                     .rounded(px(4.))
                     .bg(color("--background-surface-highest"))
                     .border_1()
-                    .border_color(hsla(0., 0., 1., 0.08))
+                    .border_color(color("--border-subtle"))
                     .flex()
                     // Not in the pinned client: AnonymiseFileNames' switch, first in the bar (`plugin_hooks.rs`).
                     .children(super::plugin_hooks::anonymise_default().map(|default| {
@@ -993,7 +1093,8 @@ impl Root {
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
                                     if index < this.pending_files.len() {
-                                        this.pending_files.remove(index);
+                                        let removed = this.pending_files.remove(index);
+                                        cleanup_pending_temp(&removed);
                                         this.on_pending_file_removed(index);
                                     }
                                     cx.notify();
@@ -1004,6 +1105,89 @@ impl Root {
                     ),
             )
             .into_any_element()
+    }
+
+    pub(super) fn compress_pending_attachment(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(pending) = self.pending_files.get_mut(index) else {
+            return;
+        };
+        if pending.compressing || pending.original_bytes.is_some() {
+            return;
+        }
+        let source_path = pending.path.clone();
+        pending.compressing = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::media_compress::compress_image_for_discord(&source_path)
+                })
+                .await;
+            let _ = this.update(cx, |root, cx| {
+                if let Some(item) = root.pending_files.get_mut(index) {
+                    item.compressing = false;
+                    match res {
+                        Ok(crate::media_compress::CompressOutcome::Compressed {
+                            path,
+                            original_bytes,
+                            compressed_bytes,
+                            is_temp,
+                        }) => {
+                            if let Some(old_tmp) = item.temp_compressed.take() {
+                                let _ = std::fs::remove_file(old_tmp);
+                            }
+                            let new_ext = path
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .unwrap_or("jpg");
+                            let stem = item
+                                .name
+                                .rsplit_once('.')
+                                .map_or(item.name.as_str(), |(s, _)| s);
+                            item.name = format!("{stem}.{new_ext}");
+                            item.path = path.clone();
+                            item.original_bytes = Some(original_bytes);
+                            item.file_bytes = Some(compressed_bytes);
+                            item.temp_compressed = is_temp.then_some(path.clone());
+                            if let Ok(bytes) = std::fs::read(&path) {
+                                let format = match new_ext.to_ascii_lowercase().as_str() {
+                                    "webp" => ImageFormat::Webp,
+                                    "png" => ImageFormat::Png,
+                                    _ => ImageFormat::Jpeg,
+                                };
+                                item.preview = Some(Arc::new(Image::from_bytes(format, bytes)));
+                            }
+                            root.show_toast(
+                                format!(
+                                    "Compressed {} → {}",
+                                    format_file_size(original_bytes),
+                                    format_file_size(compressed_bytes)
+                                ),
+                                super::saved::ToastIcon::Bookmark,
+                                cx,
+                            );
+                        }
+                        Ok(crate::media_compress::CompressOutcome::Unchanged(_)) => {
+                            root.show_toast(
+                                "Image is already as small as possible.",
+                                super::saved::ToastIcon::Bookmark,
+                                cx,
+                            );
+                        }
+                        Err(err) => {
+                            root.show_toast(
+                                format!("Compression failed: {err}"),
+                                super::saved::ToastIcon::Clock,
+                                cx,
+                            );
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn upload_area(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

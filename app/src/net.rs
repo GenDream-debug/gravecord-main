@@ -502,6 +502,12 @@ pub enum Request {
         sitelen: bool,
         shavian: bool,
     },
+    /// Built-in 1-click inline message translation via isolated plain HTTP (zero Discord auth).
+    InlineTranslate {
+        key: String,
+        target: String,
+        text: String,
+    },
     /// Not in the pinned client: Translate and MessageTranslate external translation calls (`plugins::translate_ext`).
     PluginTranslateExt {
         key: String,
@@ -1759,6 +1765,7 @@ impl Request {
             Request::FetchZip { .. } => "FetchZip",
             Request::GifProvider { .. } => "GifProvider",
             Request::PluginTranslate { .. } => "PluginTranslate",
+            Request::InlineTranslate { .. } => "InlineTranslate",
             Request::PluginTranslateExt { .. } => "PluginTranslateExt",
             Request::PluginService { .. } => "PluginService",
             Request::PluginRawService { .. } => "PluginRawService",
@@ -1844,6 +1851,7 @@ impl Request {
             | Request::PluginSongSpotlightRender { .. }
             | Request::PluginSongSpotlightValidate { .. }
             | Request::PluginTranslate { .. }
+            | Request::InlineTranslate { .. }
             | Request::PluginTranslateExt { .. }
             | Request::ResolveRedirect { .. }
             | Request::PluginProbeUrl { .. }
@@ -5292,6 +5300,37 @@ pub async fn run(token: Token, updates: mpsc::UnboundedSender<Update>, requests:
                     let body = translate_plus(&client, text, &target, toki, sitelen, shavian)
                         .await
                         .unwrap_or(Value::Null);
+                    let _ = updates.send(Update::Fetched { key, body });
+                });
+            }
+            Request::InlineTranslate { key, target, text } => {
+                tokio::spawn(async move {
+                    let url = crate::plugins::translate_ext::google_translate_url(
+                        "auto", &target, &text,
+                    );
+                    let body = async {
+                        let resp = dc_http::plain::client()
+                            .get(url)
+                            .timeout(std::time::Duration::from_secs(10))
+                            .send()
+                            .await
+                            .ok()?;
+                        if !resp.status().is_success() {
+                            return None;
+                        }
+                        let bytes = resp.bytes().await.ok()?;
+                        let parsed: Value = serde_json::from_slice(&bytes).ok()?;
+                        let (detected, out, confidence) =
+                            crate::plugins::translate_ext::parse_google_gtx_answer(&parsed)?;
+                        Some(json!({
+                            "ok": true,
+                            "src": detected,
+                            "text": out,
+                            "confidence": confidence
+                        }))
+                    }
+                    .await
+                    .unwrap_or(Value::Null);
                     let _ = updates.send(Update::Fetched { key, body });
                 });
             }

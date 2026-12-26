@@ -664,13 +664,14 @@ pub(super) enum Act {
     FooterAcknowledgements,
     FooterSupport,
     SortEmoji(super::picker::PickerSort),
+    SetFriendCallSound,
 }
 
 impl Act {
     /// Every row kind once (`Correction` with its first index). `ordinal` is an exhaustive match, so adding a variant
     /// without listing it here fails the build or the `act_list_is_complete` test.
     #[cfg(test)]
-    pub(super) const ALL: [Act; 282] = [
+    pub(super) const ALL: [Act; 283] = [
         Act::InventoryAbout,
         Act::CopyApplicationId,
         Act::InventoryHide,
@@ -939,6 +940,7 @@ impl Act {
         Act::PluginRemixImage,
         Act::PluginFileUpload,
         Act::PluginEditSharedDecorations,
+        Act::SetFriendCallSound,
         Act::OpenThreadFullView,
         Act::OpenThreadSplitView,
         Act::ThreadSearch,
@@ -1240,6 +1242,7 @@ impl Act {
             Act::SortEmoji(_) => 266,
             Act::CloseOtherChannelTabs => 267,
             Act::CloseChannelTabsRight => 268,
+            Act::SetFriendCallSound => 282,
         }
     }
 }
@@ -1529,7 +1532,8 @@ pub(super) fn status(act: Act) -> Status {
         | Act::ThreadSearch
         | Act::ThreadPins
         | Act::ThreadJumpToTop
-        | Act::OpenChannelFullView => Wired,
+        | Act::OpenChannelFullView
+        | Act::SetFriendCallSound => Wired,
     }
 }
 
@@ -6794,17 +6798,23 @@ impl Root {
                     rows.extend(activity_rows);
                 }
                 let show_color = super::plugin_hooks::custom_user_colors::is_enabled();
-                let show_silence = super::plugin_hooks::silence_users::is_enabled()
-                    && self
-                        .stores
-                        .current_user
-                        .as_ref()
-                        .is_none_or(|me| me.id != user);
+                let is_other_user = self
+                    .stores
+                    .current_user
+                    .as_ref()
+                    .is_none_or(|me| me.id != user);
+                let show_silence = super::plugin_hooks::silence_users::is_enabled() && is_other_user;
                 let show_decor = crate::plugins::local_cosmetics::sharing_enabled()
                     && (Some(user) == self.local.owner
                         || self.local.shared.entries.contains_key(&user));
-                if show_color || show_silence || show_decor {
+                if show_color || show_silence || show_decor || is_other_user {
                     rows.push(Entry::Separator);
+                    if is_other_user {
+                        rows.push(Entry::Row(Row::new(
+                            Act::SetFriendCallSound,
+                            "Set Join/Leave Sound...",
+                        )));
+                    }
                     if show_color {
                         rows.push(Entry::Row(Row::new(Act::PluginSetCustomColor, "Set Color")));
                     }
@@ -7568,6 +7578,14 @@ impl Root {
             (Act::PluginEditSharedDecorations, Target::Dm(channel)) => {
                 if let Some(user) = self.dm_user(channel) {
                     self.open_decorations_for(user, None, cx);
+                }
+            }
+            (Act::SetFriendCallSound, Target::User { user, .. }) => {
+                self.open_friend_sound_picker(user, cx);
+            }
+            (Act::SetFriendCallSound, Target::Dm(channel)) => {
+                if let Some(user) = self.dm_user(channel) {
+                    self.open_friend_sound_picker(user, cx);
                 }
             }
             (Act::PluginViewRaw, Target::Guild(guild_id)) => {

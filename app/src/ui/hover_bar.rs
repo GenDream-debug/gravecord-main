@@ -772,8 +772,7 @@ impl Root {
             expanded: false,
             quick_mention: super::plugin_hooks::quick_mention(private || can(SEND_MESSAGES)),
             download_all: super::plugin_hooks::download_all(message),
-            translate: super::plugin_hooks::translate_plus(&message.content)
-                || super::plugin_hooks::translate::offers_translate(&message.content),
+            translate: !message.content.trim().is_empty(),
             decrypt_invisible: super::plugin_hooks::invisible_chat::offers_decrypt(
                 &message.content,
             ),

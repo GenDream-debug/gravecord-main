@@ -23,6 +23,56 @@ pub(in crate::ui) fn is_fallback_label(label: &str, sku: Id) -> bool {
         || trimmed.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// Attempts to turn a human-readable URL/asset slug into Title Case,
+/// ignoring pure hex hashes, `a_<hex>`/`v2_<hex>`, numeric IDs, and generic names.
+fn readable_slug_from_hint(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let without_query = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
+    let last_seg = without_query.rsplit('/').next().unwrap_or(without_query);
+    let stem = last_seg.split('.').next().unwrap_or(last_seg).trim();
+    if stem.len() < 3 {
+        return None;
+    }
+    let lower = stem.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "asset" | "static" | "thumbnail" | "preview" | "frame" | "effect" | "image" | "banner"
+    ) {
+        return None;
+    }
+    let core = lower
+        .strip_prefix("a_")
+        .or_else(|| lower.strip_prefix("v2_"))
+        .unwrap_or(&lower);
+    if core.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let words: Vec<String> = stem
+        .split(['_', '-', ' '])
+        .filter(|w| !w.is_empty())
+        .filter(|w| !w.bytes().all(|b| b.is_ascii_digit()))
+        .map(|w| {
+            let mut chars = w.chars();
+            match chars.next() {
+                Some(first) => {
+                    let mut out = first.to_uppercase().to_string();
+                    out.push_str(&chars.as_str().to_ascii_lowercase());
+                    out
+                }
+                None => String::new(),
+            }
+        })
+        .filter(|w| !w.is_empty())
+        .collect();
+    if words.is_empty() {
+        return None;
+    }
+    Some(words.join(" "))
+}
+
 impl Card {
     pub(in crate::ui) fn is_observed_fallback(&self) -> bool {
         is_fallback_label(&self.label, self.sku)
@@ -32,19 +82,27 @@ impl Card {
         if !self.is_observed_fallback() {
             return self.label.clone();
         }
+        if let Some(asset) = self.asset.as_deref()
+            && let Some(slug) = readable_slug_from_hint(asset)
+        {
+            return slug;
+        }
+        if let Some(slug) = readable_slug_from_hint(&self.picture) {
+            return slug;
+        }
         let sku_str = self.sku.to_string();
         let short = if sku_str.len() > 4 {
             &sku_str[sku_str.len() - 4..]
         } else {
             &sku_str
         };
-        let prefix = match self.kind {
-            Kind::Decoration => "Avatar Deco",
+        let hint = match self.kind {
+            Kind::Decoration => "Deco",
             Kind::Nameplate => "Nameplate",
-            Kind::Effect => "Profile Effect",
-            Kind::Frame => "Profile Frame",
+            Kind::Effect => "Effect",
+            Kind::Frame => "Frame",
         };
-        format!("{prefix} #{short}")
+        format!("Observed Item #{short} · {hint}")
     }
 }
 
@@ -548,6 +606,26 @@ mod tests {
             palette: None,
         };
         assert!(obs.is_observed_fallback());
-        assert_eq!(obs.display_label(), "Avatar Deco #9876");
+        assert_eq!(obs.display_label(), "Observed Item #9876 · Deco");
+
+        let with_slug = Card {
+            kind: Kind::Decoration,
+            sku: 1579611111,
+            label: "Observed 1579611111".to_owned(),
+            picture: art(1579611111, false),
+            asset: Some("neon_cat_ears.png".to_owned()),
+            palette: None,
+        };
+        assert_eq!(with_slug.display_label(), "Neon Cat Ears");
+
+        let with_hex = Card {
+            kind: Kind::Nameplate,
+            sku: 1579612222,
+            label: "Observed 1579612222".to_owned(),
+            picture: art(1579612222, false),
+            asset: Some("a_deadbeef12345678".to_owned()),
+            palette: None,
+        };
+        assert_eq!(with_hex.display_label(), "Observed Item #2222 · Nameplate");
     }
 }

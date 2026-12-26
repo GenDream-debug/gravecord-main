@@ -3920,6 +3920,214 @@ impl Root {
                     ),
             );
 
+            // Auto-Outfit rule badges + compact inline editor.
+            let has_focus_rule = preset.auto_rule.on_focus_mode;
+            let game_rule = preset.auto_rule.on_game_name.clone();
+            let rule_editing =
+                self.local.editing_rule_preset_id.as_deref() == Some(preset.id.as_str());
+            let pid_rule_toggle = preset.id.clone();
+            let pid_focus = preset.id.clone();
+            let pid_game_clear = preset.id.clone();
+            let pid_game_pick = preset.id.clone();
+            let rule_for_focus = preset.auto_rule.clone();
+            let rule_for_clear = preset.auto_rule.clone();
+            let rule_for_pick = preset.auto_rule.clone();
+            let active_game_name = self.detect.store.visible_game().map(|g| g.name.clone());
+
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .pt(px(2.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(4.))
+                            .when(has_focus_rule, |r| {
+                                r.child(
+                                    div()
+                                        .px(px(6.))
+                                        .py(px(2.))
+                                        .rounded(px(5.))
+                                        .bg(color("--background-mod-subtle"))
+                                        .border_1()
+                                        .border_color(color("--border-subtle"))
+                                        .text_size(px(10.))
+                                        .font_weight(FontWeight(600.))
+                                        .text_color(color("--text-brand"))
+                                        .child("Focus Mode"),
+                                )
+                            })
+                            .when_some(game_rule.clone(), |r, gname| {
+                                r.child(
+                                    div()
+                                        .px(px(6.))
+                                        .py(px(2.))
+                                        .rounded(px(5.))
+                                        .bg(color("--background-mod-subtle"))
+                                        .border_1()
+                                        .border_color(color("--border-subtle"))
+                                        .text_size(px(10.))
+                                        .font_weight(FontWeight(600.))
+                                        .text_color(color("--text-feedback-positive"))
+                                        .truncate()
+                                        .child(format!("Game: {gname}")),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("outfit-rule-btn-{}", preset.id)))
+                                    .px(px(6.))
+                                    .py(px(2.))
+                                    .rounded(px(5.))
+                                    .bg(color("--background-mod-subtle"))
+                                    .border_1()
+                                    .border_color(color("--border-subtle"))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(color("--interactive-background-hover")))
+                                    .text_size(px(10.))
+                                    .font_weight(FontWeight(500.))
+                                    .text_color(color("--text-subtle"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if this.local.editing_rule_preset_id.as_deref()
+                                            == Some(pid_rule_toggle.as_str())
+                                        {
+                                            this.local.editing_rule_preset_id = None;
+                                        } else {
+                                            this.local.editing_rule_preset_id =
+                                                Some(pid_rule_toggle.clone());
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(if rule_editing {
+                                        "Done Rule"
+                                    } else {
+                                        "Auto-Rule"
+                                    }),
+                            ),
+                    )
+                    .when(rule_editing, |panel| {
+                        panel.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(5.))
+                                .p(px(6.))
+                                .rounded(px(6.))
+                                .bg(color("--background-base-low"))
+                                .border_1()
+                                .border_color(color("--border-subtle"))
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "outfit-rule-focus-{}",
+                                            preset.id
+                                        )))
+                                        .px(px(7.))
+                                        .py(px(3.))
+                                        .rounded(px(5.))
+                                        .cursor_pointer()
+                                        .border_1()
+                                        .border_color(if has_focus_rule {
+                                            color("--background-brand")
+                                        } else {
+                                            color("--border-subtle")
+                                        })
+                                        .bg(if has_focus_rule {
+                                            color("--background-brand")
+                                        } else {
+                                            color("--background-mod-subtle")
+                                        })
+                                        .text_size(px(10.5))
+                                        .text_color(if has_focus_rule {
+                                            gpui::white()
+                                        } else {
+                                            color("--text-default").into()
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let mut next = rule_for_focus.clone();
+                                            next.on_focus_mode = !next.on_focus_mode;
+                                            this.update_preset_auto_rule(&pid_focus, next, cx);
+                                        }))
+                                        .child(if has_focus_rule {
+                                            "✓ Focus Mode"
+                                        } else {
+                                            "During Focus Mode"
+                                        }),
+                                )
+                                .when_some(active_game_name.clone(), |row, gname| {
+                                    let gname_set = gname.clone();
+                                    row.child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "outfit-rule-game-set-{}",
+                                                preset.id
+                                            )))
+                                            .px(px(7.))
+                                            .py(px(3.))
+                                            .rounded(px(5.))
+                                            .cursor_pointer()
+                                            .border_1()
+                                            .border_color(color("--border-subtle"))
+                                            .bg(color("--background-mod-subtle"))
+                                            .hover(|s| {
+                                                s.bg(color("--interactive-background-hover"))
+                                            })
+                                            .text_size(px(10.5))
+                                            .text_color(color("--text-default"))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let mut next = rule_for_pick.clone();
+                                                next.on_game_name = Some(gname_set.clone());
+                                                this.update_preset_auto_rule(
+                                                    &pid_game_pick,
+                                                    next,
+                                                    cx,
+                                                );
+                                            }))
+                                            .child(format!("Use \"{gname}\"")),
+                                    )
+                                })
+                                .when(game_rule.is_some(), |row| {
+                                    row.child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "outfit-rule-game-clr-{}",
+                                                preset.id
+                                            )))
+                                            .px(px(7.))
+                                            .py(px(3.))
+                                            .rounded(px(5.))
+                                            .cursor_pointer()
+                                            .border_1()
+                                            .border_color(color("--border-subtle"))
+                                            .bg(color("--background-mod-subtle"))
+                                            .hover(|s| {
+                                                s.bg(color("--interactive-background-hover"))
+                                            })
+                                            .text_size(px(10.5))
+                                            .text_color(color(
+                                                "--control-critical-secondary-text-default",
+                                            ))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let mut next = rule_for_clear.clone();
+                                                next.on_game_name = None;
+                                                this.update_preset_auto_rule(
+                                                    &pid_game_clear,
+                                                    next,
+                                                    cx,
+                                                );
+                                            }))
+                                            .child("Clear Game"),
+                                    )
+                                }),
+                        )
+                    }),
+            );
+
             card = card.child(body);
             grid = grid.child(card);
         }
@@ -3947,13 +4155,18 @@ impl Root {
             "https://example.com/banner.gif",
             "New outfit name",
             "https://example.com/avatar.gif",
-            "Filter by name, server, or item...",
+            "Filter friends, server, or item",
         ];
         if self.local.fields.len() < FIELD_PROMPTS.len() {
             let start = self.local.fields.len();
             for (i, prompt) in FIELD_PROMPTS.into_iter().enumerate().skip(start) {
                 let e = cx.new(|cx| {
-                    let mut e = Editor::new(crate::ui::editor_style(), cx);
+                    let style = if i == FIELD_FRIENDS_SEARCH {
+                        super::search::field_style()
+                    } else {
+                        crate::ui::editor_style()
+                    };
+                    let mut e = Editor::new(style, cx);
                     e.set_single_line(true);
                     e.set_placeholder(prompt.to_owned());
                     e

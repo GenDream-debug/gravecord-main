@@ -343,6 +343,7 @@ impl Root {
                 Some(
                     super::super::voice_panel::Popout::Connection(_)
                         | super::super::voice_panel::Popout::Noise
+                        | super::super::voice_panel::Popout::VoiceFx
                 )
             ),
             Layer::Soundboard => {

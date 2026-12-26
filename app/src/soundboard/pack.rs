@@ -267,6 +267,7 @@ pub fn parse_pack_token(content: &str) -> Option<SoundPackTokenPayload> {
 }
 
 /// Strips any `gravecord-pack:v1:...` tokens from message text.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn strip_pack_token(content: &str) -> String {
     let mut remaining = content.to_owned();
     while let Some((start, end)) = find_pack_token_span(&remaining) {
@@ -473,8 +474,259 @@ pub fn read_gcpack_clip<R: Read + Seek>(
     Ok((bytes, ext))
 }
 
-/// Imports an entire `.gcpack` file from disk into `lib` and `dir` by streaming each clip.
+/// Metadata for one clip inside a standard ZIP `.gcpack` `manifest.json` (zero `file://` paths).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SoundPackZipClipMeta {
+    pub name: String,
+    pub emoji: Option<String>,
+    pub color: u32,
+    pub category: String,
+    pub duration_ms: u32,
+    pub trim_start_ms: u32,
+    pub trim_end_ms: Option<u32>,
+    pub fade_in_ms: u16,
+    pub fade_out_ms: u16,
+    pub gain: f32,
+    pub normalize: bool,
+    pub norm_gain: f32,
+    pub waveform: Vec<u8>,
+    pub audio_file: String,
+    pub fingerprint: Option<String>,
+}
+
+impl Default for SoundPackZipClipMeta {
+    fn default() -> Self {
+        Self {
+            name: "Untitled Sound".to_owned(),
+            emoji: Some("🔊".to_owned()),
+            color: ACCENT_PALETTE[0],
+            category: "Memes".to_owned(),
+            duration_ms: 0,
+            trim_start_ms: 0,
+            trim_end_ms: None,
+            fade_in_ms: 0,
+            fade_out_ms: 0,
+            gain: 1.0,
+            normalize: true,
+            norm_gain: 1.0,
+            waveform: Vec::new(),
+            audio_file: String::new(),
+            fingerprint: None,
+        }
+    }
+}
+
+/// Manifest stored in `manifest.json` inside standard ZIP `.gcpack` sound packs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SoundPackZipManifest {
+    pub v: u8,
+    pub category: String,
+    pub clips: Vec<SoundPackZipClipMeta>,
+}
+
+impl Default for SoundPackZipManifest {
+    fn default() -> Self {
+        Self {
+            v: 1,
+            category: "Shared Pack".to_owned(),
+            clips: Vec::new(),
+        }
+    }
+}
+
+/// Builds a standard ZIP `.gcpack` archive containing `manifest.json` (deflated)
+/// and relative audio files under `clips/` (stored, zero `file://` references).
+pub fn write_gcpack_zip(
+    category: &str,
+    clips: &[(SoundPackClipMeta, Vec<u8>)],
+) -> Result<(Vec<u8>, SoundPackManifest), String> {
+    if clips.is_empty() {
+        return Err("Category has no sounds to export.".to_owned());
+    }
+    if clips.len() > MAX_PACK_CLIPS {
+        return Err(format!("Pack exceeds maximum of {MAX_PACK_CLIPS} sounds."));
+    }
+    let clean_category: String = category.trim().chars().take(32).collect();
+    let cat_name = if clean_category.is_empty() {
+        "Shared Pack".to_owned()
+    } else {
+        clean_category
+    };
+
+    let mut zip_manifest = SoundPackZipManifest {
+        v: 1,
+        category: cat_name.clone(),
+        clips: Vec::with_capacity(clips.len()),
+    };
+    let mut legacy_manifest = SoundPackManifest {
+        v: 1,
+        category: cat_name.clone(),
+        total_duration_ms: 0,
+        total_bytes: 0,
+        clips: Vec::with_capacity(clips.len()),
+    };
+    let mut rel_names: Vec<String> = Vec::with_capacity(clips.len());
+    let mut offset = 0u64;
+
+    for (idx, (meta, blob)) in clips.iter().enumerate() {
+        if blob.is_empty() || blob.len() > MAX_PACK_CLIP_BYTES {
+            return Err(format!("Clip '{}' has invalid size.", meta.name));
+        }
+        let mut clean = meta.clone();
+        clean.offset = offset;
+        clean.byte_len = blob.len() as u64;
+        sanitize_clip_meta(&mut clean);
+        offset = offset
+            .checked_add(clean.byte_len)
+            .ok_or_else(|| "Pack size overflow.".to_owned())?;
+        let slug = sanitize_pack_slug(&clean.name);
+        let rel = format!("clips/{idx:03}_{slug}.{}", clean.ext);
+        zip_manifest.clips.push(SoundPackZipClipMeta {
+            name: clean.name.clone(),
+            emoji: clean.emoji.clone(),
+            color: clean.accent_color,
+            category: cat_name.clone(),
+            duration_ms: clean.duration_ms,
+            trim_start_ms: clean.trim_start_ms,
+            trim_end_ms: clean.trim_end_ms,
+            fade_in_ms: clean.fade_in_ms,
+            fade_out_ms: clean.fade_out_ms,
+            gain: clean.gain,
+            normalize: clean.auto_normalize,
+            norm_gain: clean.norm_gain,
+            waveform: clean.waveform_peaks.clone(),
+            audio_file: rel.clone(),
+            fingerprint: clean.fingerprint.clone(),
+        });
+        rel_names.push(rel);
+        legacy_manifest.total_duration_ms = legacy_manifest
+            .total_duration_ms
+            .saturating_add(u64::from(clean.duration_ms));
+        legacy_manifest.clips.push(clean);
+    }
+    legacy_manifest.total_bytes = offset;
+    sanitize_manifest(&mut legacy_manifest);
+
+    let manifest_bytes = serde_json::to_vec_pretty(&zip_manifest)
+        .map_err(|e| format!("Failed to serialize pack manifest.json: {e}"))?;
+    if manifest_bytes.len() > MAX_PACK_MANIFEST_BYTES {
+        return Err("Pack manifest.json exceeds maximum size.".to_owned());
+    }
+    let manifest_str = std::str::from_utf8(&manifest_bytes)
+        .map_err(|_| "Pack manifest.json is not valid UTF-8.".to_owned())?;
+    if contains_file_scheme_ci(manifest_str) {
+        return Err("Pack manifest must not contain file:// references.".to_owned());
+    }
+
+    let mut entries: Vec<(&str, &[u8], bool)> = Vec::with_capacity(1 + clips.len());
+    entries.push(("manifest.json", &manifest_bytes, true));
+    for (idx, (_, blob)) in clips.iter().enumerate() {
+        entries.push((rel_names[idx].as_str(), blob.as_slice(), false));
+    }
+    let zip_bytes = crate::zip_codec::write_zip(&entries)?;
+    Ok((zip_bytes, legacy_manifest))
+}
+
+/// Imports a standard ZIP `.gcpack` archive from memory into `lib` and `dir`.
 /// Returns `(category, imported_count, skipped_duplicates)`.
+pub fn import_gcpack_zip_bytes(
+    lib: &mut PrivateSoundLibrary,
+    dir: &Path,
+    bytes: &[u8],
+    shared_by: Option<String>,
+) -> Result<(String, usize, usize), String> {
+    if bytes.len() as u64 > MAX_PACK_TOTAL_BYTES {
+        return Err("Sound pack exceeds 128 MiB limit.".to_owned());
+    }
+    let entries = crate::zip_codec::read_zip(bytes, MAX_PACK_CLIPS + 16, MAX_PACK_TOTAL_BYTES)?;
+    let manifest_bytes = entries
+        .iter()
+        .find(|(p, _)| p == Path::new("manifest.json"))
+        .map(|(_, d)| d.as_slice())
+        .ok_or_else(|| "Sound pack ZIP is missing manifest.json.".to_owned())?;
+    let manifest_str = std::str::from_utf8(manifest_bytes)
+        .map_err(|_| "Invalid UTF-8 in pack manifest.json.".to_owned())?;
+    if contains_file_scheme_ci(manifest_str) {
+        return Err("Rejected unsafe file:// reference in .gcpack bundle.".to_owned());
+    }
+    let manifest: SoundPackZipManifest = serde_json::from_str(manifest_str)
+        .map_err(|e| format!("Failed parsing pack manifest.json: {e}"))?;
+    if manifest.clips.is_empty() {
+        return Err("Sound pack contains no clips.".to_owned());
+    }
+
+    let category =
+        crate::soundboard::store::add_category(lib, &manifest.category).unwrap_or_else(|| {
+            lib.categories
+                .iter()
+                .find(|c| c.eq_ignore_ascii_case(&manifest.category))
+                .cloned()
+                .unwrap_or_else(|| manifest.category.clone())
+        });
+
+    let mut imported = 0usize;
+    let mut skipped = 0usize;
+    for clip in &manifest.clips {
+        let Some(rel_audio) = crate::zip_codec::sanitize_zip_entry_path(&clip.audio_file)? else {
+            return Err(format!("Clip '{}' has invalid audio path.", clip.name));
+        };
+        let Some((_, audio_bytes)) = entries.iter().find(|(p, _)| *p == rel_audio) else {
+            return Err(format!("Clip '{}' audio file missing from pack.", clip.name));
+        };
+        if audio_bytes.is_empty() || audio_bytes.len() > MAX_PACK_CLIP_BYTES {
+            return Err(format!("Clip '{}' has invalid size.", clip.name));
+        }
+        let ext = validate_audio_magic(audio_bytes)
+            .ok_or_else(|| format!("Clip '{}' has unsupported audio data.", clip.name))?;
+        let mut legacy = SoundPackClipMeta {
+            name: clip.name.clone(),
+            emoji: clip.emoji.clone(),
+            accent_color: clip.color,
+            duration_ms: clip.duration_ms,
+            trim_start_ms: clip.trim_start_ms,
+            trim_end_ms: clip.trim_end_ms,
+            fade_in_ms: clip.fade_in_ms,
+            fade_out_ms: clip.fade_out_ms,
+            gain: clip.gain,
+            auto_normalize: clip.normalize,
+            norm_gain: clip.norm_gain,
+            ext: ext.to_owned(),
+            offset: 0,
+            byte_len: audio_bytes.len() as u64,
+            waveform_peaks: clip.waveform.clone(),
+            fingerprint: clip.fingerprint.clone(),
+        };
+        sanitize_clip_meta(&mut legacy);
+        let fp = legacy
+            .fingerprint
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                compute_fingerprint(&legacy.name, legacy.duration_ms, &legacy.waveform_peaks)
+            });
+        if crate::soundboard::store::find_by_fingerprint(lib, &fp).is_some() {
+            skipped += 1;
+            continue;
+        }
+        let target_cat = if clip.category.trim().is_empty() {
+            category.as_str()
+        } else {
+            let trimmed = clip.category.trim();
+            crate::soundboard::store::add_category(lib, trimmed);
+            trimmed
+        };
+        let entry_template = clip_meta_to_entry(&legacy, target_cat, shared_by.clone());
+        crate::soundboard::store::import_audio_bytes(lib, dir, audio_bytes, ext, entry_template)?;
+        imported += 1;
+    }
+
+    Ok((category, imported, skipped))
+}
+
+/// Imports an entire `.gcpack` file (standard ZIP or legacy `GCPK\x01` stream) from disk into
+/// `lib` and `dir`. Returns `(category, imported_count, skipped_duplicates)`.
 pub fn import_gcpack_file(
     lib: &mut PrivateSoundLibrary,
     dir: &Path,
@@ -485,6 +737,20 @@ pub fn import_gcpack_file(
         std::fs::metadata(pack_path).map_err(|e| format!("Could not read pack metadata: {e}"))?;
     if meta.len() > MAX_PACK_TOTAL_BYTES {
         return Err("Sound pack exceeds 128 MiB limit.".to_owned());
+    }
+    let mut head = [0u8; 4];
+    {
+        let mut f =
+            std::fs::File::open(pack_path).map_err(|e| format!("Could not open pack: {e}"))?;
+        let n = f
+            .read(&mut head)
+            .map_err(|e| format!("Could not read pack header: {e}"))?;
+        if n >= 4 && crate::zip_codec::is_zip_magic(&head) {
+            drop(f);
+            let bytes = std::fs::read(pack_path)
+                .map_err(|e| format!("Could not read ZIP sound pack: {e}"))?;
+            return import_gcpack_zip_bytes(lib, dir, &bytes, shared_by);
+        }
     }
     let file = std::fs::File::open(pack_path).map_err(|e| format!("Could not open pack: {e}"))?;
     let mut reader = std::io::BufReader::new(file);
@@ -805,6 +1071,7 @@ pub fn download_shared_pack_isolated(url: &str) -> Result<PathBuf, String> {
         let mut written: u64 = 0;
         let mut head = Vec::with_capacity(GCPACK_MAGIC.len());
 
+        let mut valid_magic = false;
         let result: Result<(), String> = async {
             while let Some(chunk) = response
                 .chunk()
@@ -818,8 +1085,12 @@ pub fn download_shared_pack_isolated(url: &str) -> Result<PathBuf, String> {
                 if head.len() < GCPACK_MAGIC.len() {
                     let take = (GCPACK_MAGIC.len() - head.len()).min(chunk.len());
                     head.extend_from_slice(&chunk[..take]);
-                    if head.len() == GCPACK_MAGIC.len() && head.as_slice() != GCPACK_MAGIC {
-                        return Err("downloaded file is not a valid .gcpack bundle".to_owned());
+                    if head.len() == GCPACK_MAGIC.len() {
+                        valid_magic = head.as_slice() == GCPACK_MAGIC
+                            || crate::zip_codec::is_zip_magic(&head);
+                        if !valid_magic {
+                            return Err("downloaded file is not a valid .gcpack bundle".to_owned());
+                        }
                     }
                 }
                 writer
@@ -829,7 +1100,7 @@ pub fn download_shared_pack_isolated(url: &str) -> Result<PathBuf, String> {
             writer
                 .flush()
                 .map_err(|e| format!("failed flushing temp pack file: {e}"))?;
-            if head.as_slice() != GCPACK_MAGIC {
+            if !valid_magic {
                 return Err("downloaded file is not a valid .gcpack bundle".to_owned());
             }
             Ok(())
@@ -912,5 +1183,56 @@ mod tests {
         let (bytes, ext) = read_gcpack_clip(&mut reader, base, &manifest.clips[1]).expect("clip b");
         assert_eq!(ext, "ogg");
         assert_eq!(bytes, FAKE_OGG);
+    }
+
+    #[test]
+    fn gcpack_zip_round_trip_dedups_and_rejects_traversal() {
+        let clip = SoundPackClipMeta {
+            name: "Zip Horn".to_owned(),
+            duration_ms: 900,
+            ext: "ogg".to_owned(),
+            waveform_peaks: vec![10, 50, 90, 40],
+            ..SoundPackClipMeta::default()
+        };
+        let (zip_bytes, _) = write_gcpack_zip("Memes", &[(clip, FAKE_OGG.to_vec())]).expect("zip");
+        assert!(crate::zip_codec::is_zip_magic(&zip_bytes));
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "gravecord-gcpack-zip-test-{}",
+            Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let mut lib = PrivateSoundLibrary::default();
+        let (cat, imported, skipped) =
+            import_gcpack_zip_bytes(&mut lib, &temp_dir, &zip_bytes, Some("Friend".to_owned()))
+                .expect("first import");
+        assert_eq!(cat, "Memes");
+        assert_eq!(imported, 1);
+        assert_eq!(skipped, 0);
+
+        // Re-importing the exact same pack deduplicates safely.
+        let (_, imported2, skipped2) =
+            import_gcpack_zip_bytes(&mut lib, &temp_dir, &zip_bytes, None).expect("second import");
+        assert_eq!(imported2, 0);
+        assert_eq!(skipped2, 1);
+
+        // Path traversal inside manifest is rejected.
+        let evil_manifest = serde_json::json!({
+            "v": 1,
+            "category": "Evil",
+            "clips": [{
+                "name": "Bad",
+                "audio_file": "../escape.ogg"
+            }]
+        });
+        let evil_zip = crate::zip_codec::write_zip(&[(
+            "manifest.json",
+            &serde_json::to_vec(&evil_manifest).unwrap(),
+            true,
+        )])
+        .unwrap();
+        assert!(import_gcpack_zip_bytes(&mut lib, &temp_dir, &evil_zip, None).is_err());
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

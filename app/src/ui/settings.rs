@@ -3113,8 +3113,9 @@ impl Root {
             if page == Page::Appearance {
                 body.insert(0, self.icon_set_picker(cx));
                 body.insert(1, self.desktop_tabs_switch(cx));
+                body.insert(2, self.inline_translate_setting_row(cx));
                 if !crate::storage::is_capture_run() {
-                    body.insert(2, self.performance_gpu_section(cx));
+                    body.insert(3, self.performance_gpu_section(cx));
                 }
             }
             let drag_spring = content_spring.clone();

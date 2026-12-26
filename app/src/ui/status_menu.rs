@@ -507,6 +507,7 @@ impl Root {
                 self.cancel_pending_notifications();
             }
             self.ring_reconcile(cx);
+            self.reconcile_auto_outfit(cx);
         }
         cx.notify();
         let now = now_ms();

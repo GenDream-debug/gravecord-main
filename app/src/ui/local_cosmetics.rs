@@ -302,6 +302,8 @@ pub(super) struct State {
     pub advanced_share_open: bool,
     pub advanced_manual_open: bool,
     pub editing_preset_id: Option<String>,
+    pub editing_rule_preset_id: Option<String>,
+    pub auto_outfit: crate::plugins::local_cosmetics::AutoOutfitController,
     pub expanded_code_msgs: HashSet<Id>,
     pub undo_stack: Vec<UserCosmetics>,
     pub studio_catalog_scroll: gpui::ScrollHandle,
@@ -2611,6 +2613,52 @@ impl Root {
                 self.local.editing_preset_id = None;
             }
             self.local.qol.save(owner);
+            cx.notify();
+        }
+    }
+
+    pub(in crate::ui) fn reconcile_auto_outfit(&mut self, cx: &mut Context<Self>) {
+        if !crate::plugin_on!("LocalCosmetics") || self.local.owner.is_none() {
+            return;
+        }
+        let focus_mode = self.stores.notification_quiet_mode();
+        let running_games: Vec<String> = self
+            .detect
+            .store
+            .running_games()
+            .iter()
+            .map(|g| g.name.clone())
+            .collect();
+        let next = self.local.auto_outfit.evaluate(
+            &self.local.data,
+            &self.local.qol.presets,
+            focus_mode,
+            &running_games,
+        );
+        if let Some(cosmetics) = next {
+            self.save_local(cosmetics, cx);
+        }
+    }
+
+    pub(super) fn update_preset_auto_rule(
+        &mut self,
+        preset_id: &str,
+        rule: crate::plugins::local_cosmetics::OutfitTriggerRule,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(owner) = self.local.owner else {
+            return;
+        };
+        if let Some(preset) = self
+            .local
+            .qol
+            .presets
+            .iter_mut()
+            .find(|p| p.id == preset_id)
+        {
+            preset.auto_rule = rule;
+            self.local.qol.save(owner);
+            self.reconcile_auto_outfit(cx);
             cx.notify();
         }
     }

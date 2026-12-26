@@ -44,6 +44,7 @@ pub(crate) enum QueryMode {
     VoiceChannel,
     Guild,
     GameProfile,
+    Command,
 }
 
 /// Gravecord settings pages reachable from the quick switcher.
@@ -97,6 +98,20 @@ impl NavTarget {
     }
 }
 
+/// Instant actions executed from the `>` Command Palette mode inside Quick Switcher (`Ctrl+K`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PaletteCommand {
+    ToggleMute,
+    ToggleDeafen,
+    StopAllSounds,
+    SetVoiceFx(dc_voice::VoiceFxPreset),
+    EquipOutfit(usize),
+    ToggleFocusMode,
+    OpenDecorations,
+    OpenSettings,
+    ExportBackup,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Destination {
     User(Id),
@@ -106,6 +121,7 @@ pub(crate) enum Destination {
     Guild(Id),
     GameProfile(Id),
     InAppNavigation(NavTarget),
+    Command(PaletteCommand),
 }
 
 impl Destination {
@@ -114,9 +130,11 @@ impl Destination {
             Self::GroupDm(id) | Self::TextChannel { id, .. } | Self::VoiceChannel { id, .. } => {
                 Some(id)
             }
-            Self::User(_) | Self::Guild(_) | Self::GameProfile(_) | Self::InAppNavigation(_) => {
-                None
-            }
+            Self::User(_)
+            | Self::Guild(_)
+            | Self::GameProfile(_)
+            | Self::InAppNavigation(_)
+            | Self::Command(_) => None,
         }
     }
 }
@@ -196,6 +214,8 @@ fn parse_query_mode(raw: &str) -> (Option<QueryMode>, &str) {
         (Some(QueryMode::Guild), rest.trim())
     } else if let Some(rest) = trimmed_start.strip_prefix('$') {
         (Some(QueryMode::GameProfile), rest.trim())
+    } else if let Some(rest) = trimmed_start.strip_prefix('>') {
+        (Some(QueryMode::Command), rest.trim())
     } else {
         (None, raw.trim())
     }
@@ -467,6 +487,7 @@ fn prefix_header(mode: QueryMode, stores: &Stores, current_guild: Option<Id>) ->
         QueryMode::VoiceChannel => dc_intl::t!("zUoI5C").to_owned(),
         QueryMode::Guild => dc_intl::t!("olADPs").to_owned(),
         QueryMode::GameProfile => dc_intl::t!("gEp2SG").to_owned(),
+        QueryMode::Command => "COMMANDS".to_owned(),
     }
 }
 
@@ -985,6 +1006,7 @@ fn build_prefix_default_rows(ctx: &SwitcherContext<'_>, mode: QueryMode) -> Vec<
                 }
             }
         }
+        QueryMode::Command => {}
         QueryMode::GameProfile => {
             for (game_id, name) in ctx.known_games.iter().take(PREFIX_DEFAULT_LIMIT) {
                 rows.push(SwitcherRow::Result {
@@ -1595,7 +1617,104 @@ impl Root {
         games
     }
 
+    fn command_palette_entries(&self) -> Vec<(PaletteCommand, String)> {
+        let mut out = vec![
+            (PaletteCommand::ToggleMute, "Toggle Mute".to_owned()),
+            (PaletteCommand::ToggleDeafen, "Toggle Deafen".to_owned()),
+            (PaletteCommand::StopAllSounds, "Stop All Sounds".to_owned()),
+            (PaletteCommand::ToggleFocusMode, "Toggle Focus Mode".to_owned()),
+            (PaletteCommand::OpenDecorations, "Open Decorations".to_owned()),
+            (PaletteCommand::OpenSettings, "Open Settings".to_owned()),
+            (PaletteCommand::ExportBackup, "Export Backup".to_owned()),
+        ];
+        for preset in dc_voice::VoiceFxPreset::ALL {
+            out.push((
+                PaletteCommand::SetVoiceFx(preset),
+                format!("Voice FX: {}", preset.label()),
+            ));
+        }
+        for (idx, preset) in self.local.qol.presets.iter().enumerate() {
+            out.push((
+                PaletteCommand::EquipOutfit(idx),
+                format!("Equip Outfit: {}", preset.name),
+            ));
+        }
+        out
+    }
+
+    fn build_command_rows(&self, query: &str) -> Vec<SwitcherRow> {
+        let q = fold_text(query);
+        let mut rows: Vec<SwitcherRow> = Vec::new();
+        for (cmd, label) in self.command_palette_entries() {
+            let score = if q.is_empty() {
+                10.0
+            } else {
+                let hay = fold_text(&label);
+                if hay.starts_with(&q) {
+                    100.0
+                } else if hay.contains(&q) {
+                    60.0
+                } else {
+                    0.0
+                }
+            };
+            if score > 0.0 {
+                rows.push(SwitcherRow::Result {
+                    destination: Destination::Command(cmd),
+                    comparator: Some(label.clone()),
+                    score,
+                    sortable: fold_text(&label),
+                });
+            }
+        }
+        rows.sort_by(|a, b| match (a, b) {
+            (
+                SwitcherRow::Result {
+                    score: sa,
+                    sortable: ka,
+                    ..
+                },
+                SwitcherRow::Result {
+                    score: sb,
+                    sortable: kb,
+                    ..
+                },
+            ) => sb
+                .partial_cmp(sa)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| ka.cmp(kb)),
+            _ => std::cmp::Ordering::Equal,
+        });
+        let mut out = vec![SwitcherRow::Header("COMMANDS".to_owned())];
+        out.extend(rows);
+        out
+    }
+
+    fn palette_command_label(&self, cmd: PaletteCommand) -> String {
+        match cmd {
+            PaletteCommand::ToggleMute => "Toggle Mute".to_owned(),
+            PaletteCommand::ToggleDeafen => "Toggle Deafen".to_owned(),
+            PaletteCommand::StopAllSounds => "Stop All Sounds".to_owned(),
+            PaletteCommand::SetVoiceFx(preset) => format!("Voice FX: {}", preset.label()),
+            PaletteCommand::EquipOutfit(idx) => self
+                .local
+                .qol
+                .presets
+                .get(idx)
+                .map(|p| format!("Equip Outfit: {}", p.name))
+                .unwrap_or_else(|| "Equip Outfit".to_owned()),
+            PaletteCommand::ToggleFocusMode => "Toggle Focus Mode".to_owned(),
+            PaletteCommand::OpenDecorations => "Open Decorations".to_owned(),
+            PaletteCommand::OpenSettings => "Open Settings".to_owned(),
+            PaletteCommand::ExportBackup => "Export Backup".to_owned(),
+        }
+    }
+
     pub(super) fn compute_switcher_rows(&self, raw_query: &str) -> Vec<SwitcherRow> {
+        let (mode, rest) = parse_query_mode(raw_query);
+        if mode == Some(QueryMode::Command) {
+            return self.build_command_rows(rest);
+        }
         if super::plugin_hooks::frequent_quick_switcher_on() {
             let stored = self
                 .fetched
@@ -1628,7 +1747,15 @@ impl Root {
             known_games: &known_games,
             now: chrono::Utc::now(),
         };
-        build_switcher_rows(&ctx, raw_query)
+        let mut rows = build_switcher_rows(&ctx, raw_query);
+        // Append matching command palette actions at low priority for non-`>` queries >= 3 chars.
+        if mode.is_none() && rest.chars().count() >= 3 {
+            let cmd_rows = self.build_command_rows(rest);
+            if cmd_rows.len() > 1 {
+                rows.extend(cmd_rows.into_iter().take(4));
+            }
+        }
+        rows
     }
 
     fn request_switcher_images(&mut self, rows: &[SwitcherRow]) {
@@ -1677,7 +1804,8 @@ impl Root {
                 }
                 Destination::TextChannel { .. }
                 | Destination::GameProfile(_)
-                | Destination::InAppNavigation(_) => {}
+                | Destination::InAppNavigation(_)
+                | Destination::Command(_) => {}
             }
         }
         for (key, url) in requests {
@@ -1875,7 +2003,8 @@ impl Root {
             Destination::TextChannel { .. }
             | Destination::VoiceChannel { .. }
             | Destination::GameProfile(_)
-            | Destination::InAppNavigation(_) => None,
+            | Destination::InAppNavigation(_)
+            | Destination::Command(_) => None,
         }
     }
 
@@ -1950,6 +2079,23 @@ impl Root {
                 }
                 self.request_images();
             }
+            Destination::Command(cmd) => match cmd {
+                PaletteCommand::ToggleMute => self.toggle_self_mute(cx),
+                PaletteCommand::ToggleDeafen => self.toggle_self_deaf(cx),
+                PaletteCommand::StopAllSounds => self.soundboard_stop(),
+                PaletteCommand::SetVoiceFx(preset) => self.select_voice_fx(preset, cx),
+                PaletteCommand::EquipOutfit(idx) => {
+                    if let Some(pid) = self.local.qol.presets.get(idx).map(|p| p.id.clone()) {
+                        self.apply_preset(&pid, cx);
+                    }
+                }
+                PaletteCommand::ToggleFocusMode => self.toggle_focus_mode(cx),
+                PaletteCommand::OpenDecorations => {
+                    self.open_settings_section("Decorations (Local)", cx)
+                }
+                PaletteCommand::OpenSettings => self.open_settings(cx),
+                PaletteCommand::ExportBackup => self.start_export_full_backup(cx),
+            },
         }
         cx.notify();
     }
@@ -2279,6 +2425,27 @@ impl Root {
                     None,
                     None,
                 ),
+                Destination::Command(cmd) => (
+                    div()
+                        .w(px(20.))
+                        .h(px(20.))
+                        .flex_none()
+                        .rounded(px(5.))
+                        .bg(color("--background-mod-subtle"))
+                        .border_1()
+                        .border_color(color("--border-subtle"))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight(700.))
+                        .text_color(color("--text-brand"))
+                        .child(">")
+                        .into_any_element(),
+                    self.palette_command_label(cmd),
+                    None,
+                    None,
+                ),
             };
         let context_target = match destination {
             Destination::User(uid) => Some(super::context_menu::Target::User {
@@ -2301,7 +2468,7 @@ impl Root {
             }
             Destination::Guild(gid) => Some(super::context_menu::Target::Guild(gid)),
             Destination::GameProfile(gid) => Some(super::context_menu::Target::GameProfile(gid)),
-            Destination::InAppNavigation(_) => None,
+            Destination::InAppNavigation(_) | Destination::Command(_) => None,
         };
 
         div()
@@ -2663,6 +2830,7 @@ impl Root {
                             .child(symbol("!"))
                             .child(symbol("*"))
                             .child(symbol("$"))
+                            .child(symbol(">"))
                             .child(div().ml(px(2.)).child(protip_part(1)))
                             .child(
                                 div()

@@ -52,10 +52,12 @@ pub(super) const SOUNDMOJI_VOLUME: &str = "soundmoji_volume_setting";
 const MIC_TEST: &str = "voice_microphone_test_setting";
 const DEVICE_PROFILES: &str = "gravecord_device_profiles_setting";
 const AUTO_DUCKING: &str = "gravecord_auto_ducking_setting";
+const VOICE_FX: &str = "gravecord_voice_fx_setting";
 pub(super) const ADVANCED_ACCORDION: &str = "input_profile_voice_advanced_accordion";
 
 /// Where the choices are kept in storage.json, beside the user panel's devices and volumes (`audio.input_device`...).
 const NOISE_STORED: &str = "audio.noise_suppression";
+const VOICE_FX_STORED: &str = "audio.voice_fx";
 const ISOLATION_STRENGTH_STORED: &str = "audio.isolation_strength";
 const LAST_NOISE: &str = "audio.last_noise_suppression";
 const PRESET_NOISE: &str = "audio.preset_noise_suppression";
@@ -142,6 +144,11 @@ static ISOLATION_STRENGTH_ROW: Node = Node::Custom {
 static DEVICE_PROFILES_ROW: Node = Node::Custom {
     key: DEVICE_PROFILES,
     height: 88.,
+};
+/// Real-time post-DSP Voice FX preset selector inserted right after Mic Test.
+static VOICE_FX_ROW: Node = Node::Custom {
+    key: VOICE_FX,
+    height: 82.,
 };
 /// Lock-free Auto-Ducking controls inserted right after Soundboard Volume.
 static AUTO_DUCKING_ROW: Node = Node::Custom {
@@ -235,6 +242,7 @@ pub(super) struct Stored {
     /// gravecord's Reduce Room Echo.
     pub room_echo: bool,
     pub agc: bool,
+    pub voice_fx: dc_voice::VoiceFxPreset,
 }
 
 impl Default for Stored {
@@ -257,6 +265,7 @@ impl Default for Stored {
             preset_noise: None,
             room_echo: false,
             agc: true,
+            voice_fx: dc_voice::VoiceFxPreset::Off,
         }
     }
 }
@@ -274,6 +283,7 @@ pub(super) struct Effective {
     pub isolation_strength: f32,
     pub room_echo: bool,
     pub agc: bool,
+    pub voice_fx: dc_voice::VoiceFxPreset,
 }
 
 impl Stored {
@@ -292,6 +302,7 @@ impl Stored {
             isolation_strength: self.isolation_strength,
             room_echo: self.room_echo,
             agc: self.agc,
+            voice_fx: self.voice_fx,
         };
         match self.profile {
             Profile::Custom => {}
@@ -401,6 +412,11 @@ impl Stored {
         if let Some(on) = bool_of(AGC_STORED) {
             stored.agc = on;
         }
+        if let Some(raw_fx) = get(VOICE_FX_STORED)
+            && let Ok(preset) = serde_json::from_value::<dc_voice::VoiceFxPreset>(raw_fx)
+        {
+            stored.voice_fx = preset;
+        }
         stored
     }
 
@@ -434,7 +450,7 @@ impl Stored {
     }
 
     /// What `save` writes: every choice under its storage.json key.
-    fn values(&self) -> [(&'static str, serde_json::Value); 15] {
+    fn values(&self) -> [(&'static str, serde_json::Value); 16] {
         [
             (PROFILE_STORED, json!(self.profile.label())),
             (PUSH_TO_TALK_STORED, json!(self.push_to_talk)),
@@ -451,6 +467,7 @@ impl Stored {
             (PRESET_NOISE, json!(self.preset_noise)),
             (ROOM_ECHO_STORED, json!(self.room_echo)),
             (AGC_STORED, json!(self.agc)),
+            (VOICE_FX_STORED, json!(self.voice_fx)),
         ]
     }
 }
@@ -473,6 +490,7 @@ const STORED_KEYS: [&str; 9] = [
 fn push(effective: &Effective) {
     let processing = &dc_voice::prefs().processing;
     processing.set_suppression(effective.suppression);
+    processing.set_voice_fx(effective.voice_fx);
     processing.set_isolation_strength(effective.isolation_strength);
     processing.set_echo_cancellation(effective.echo);
     processing.set_room_echo(effective.room_echo);
@@ -1331,7 +1349,7 @@ impl Root {
     /// Rows drawn after `key` that the generated page lacks.
     pub(super) fn voice_rows_after(&self, key: &str) -> Vec<&'static Node> {
         match key {
-            MIC_TEST => vec![&DEVICE_PROFILES_ROW],
+            MIC_TEST => vec![&VOICE_FX_ROW, &DEVICE_PROFILES_ROW],
             SOUNDBOARD_VOLUME => vec![&AUTO_DUCKING_ROW],
             NOISE => vec![&ISOLATION_STRENGTH_ROW],
             ECHO => vec![&super::render::ROOM_ECHO],
@@ -1494,6 +1512,21 @@ impl Root {
         self.setting_choices
             .insert(NOISE, Choice::Index(mode as usize));
         self.voice.stored.save();
+    }
+
+    pub(in crate::ui) fn voice_fx_preset(&self) -> dc_voice::VoiceFxPreset {
+        self.voice.stored.voice_fx
+    }
+
+    pub(in crate::ui) fn select_voice_fx(
+        &mut self,
+        preset: dc_voice::VoiceFxPreset,
+        cx: &mut Context<Self>,
+    ) {
+        self.voice.stored.voice_fx = preset;
+        dc_voice::prefs().processing.set_voice_fx(preset);
+        self.voice.stored.save();
+        cx.notify();
     }
 
     pub(in crate::ui) fn voice_mic_testing(&self) -> bool {
@@ -2137,6 +2170,7 @@ impl Root {
             INPUT_SELECT => self.device_select(Side::Input, width, cx),
             OUTPUT_SELECT => self.device_select(Side::Output, width, cx),
             MIC_TEST => self.mic_test_row(width, window, cx),
+            VOICE_FX => self.voice_fx_settings_row(cx),
             DEVICE_PROFILES => self.device_profiles_row(cx),
             AUTO_DUCKING => self.auto_ducking_row(cx),
             ISOLATION_STRENGTH => self.slider_row(
@@ -3077,6 +3111,115 @@ impl Root {
     }
 
     /// Per-Device Audio Profiles controls: save current device settings & toggle auto-switching.
+    fn voice_fx_settings_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let active = self.voice.stored.voice_fx;
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .p(px(12.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(color("--border-subtle"))
+            .bg(color("--background-surface-high"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(14.))
+                                    .font_weight(FontWeight(600.))
+                                    .text_color(color("--text-strong"))
+                                    .child("Voice FX Preset"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(color("--text-subtle"))
+                                    .child(active.description()),
+                            ),
+                    )
+                    .when(active != dc_voice::VoiceFxPreset::Off, |d| {
+                        d.child(
+                            div()
+                                .id("voice-fx-settings-reset")
+                                .px(px(8.))
+                                .py(px(3.))
+                                .rounded(px(6.))
+                                .border_1()
+                                .border_color(color("--border-subtle"))
+                                .bg(color("--background-mod-subtle"))
+                                .cursor_pointer()
+                                .text_size(px(11.))
+                                .font_weight(FontWeight(600.))
+                                .text_color(color("--text-default"))
+                                .hover(|s| s.bg(color("--interactive-background-hover")))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.select_voice_fx(dc_voice::VoiceFxPreset::Off, cx);
+                                }))
+                                .child("Reset"),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .children(dc_voice::VoiceFxPreset::ALL.into_iter().map(|preset| {
+                        let is_active = active == preset;
+                        div()
+                            .id(("voice-fx-preset", preset as usize))
+                            .px(px(10.))
+                            .py(px(5.))
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(if is_active {
+                                color("--background-brand")
+                            } else {
+                                color("--border-subtle")
+                            })
+                            .bg(if is_active {
+                                color("--background-brand")
+                            } else {
+                                color("--background-mod-subtle")
+                            })
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .font_weight(if is_active {
+                                FontWeight(600.)
+                            } else {
+                                FontWeight(500.)
+                            })
+                            .text_color(if is_active {
+                                gpui::white()
+                            } else {
+                                color("--text-default").into()
+                            })
+                            .hover(|s| {
+                                if is_active {
+                                    s
+                                } else {
+                                    s.bg(color("--interactive-background-hover"))
+                                }
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.select_voice_fx(preset, cx);
+                            }))
+                            .child(preset.label())
+                    })),
+            )
+            .into_any_element()
+    }
+
     fn device_profiles_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let store = crate::soundboard::device_profiles::load_device_profiles();
         let active_input = dc_voice::prefs().input_device();

@@ -935,7 +935,17 @@ fn best_video_grid(
     };
 
     let mut best = (1usize, n, 1f32, 1f32, 0f32, usize::MAX);
-    for cols in 1..=n {
+    // Keep 1-4 live streams in balanced, predictable Discord grids (1 full, 2 side-by-side, 3-4 2x2).
+    let (min_cols, max_cols) = if n == 1 {
+        (1, 1)
+    } else if n == 2 && safe_w >= safe_h * 0.9 {
+        (2, 2)
+    } else if (3..=4).contains(&n) && safe_w >= safe_h * 0.8 {
+        (2, 2)
+    } else {
+        (1, n)
+    };
+    for cols in min_cols..=max_cols {
         let rows = n.div_ceil(cols);
         let max_w = ((safe_w - TILE_GAP * cols.saturating_sub(1) as f32) / cols as f32)
             .floor()
@@ -3815,8 +3825,13 @@ impl Root {
                                 this.toggle_call_fullscreen(window, cx);
                             }
                         } else if stream_tile {
-                            // Viewing an active share selects/retains focus without toggling back to the grid.
-                            this.focus_stream_tile(user_id, cx);
+                            // Clicking an already-enlarged stream restores the grid + participant strip;
+                            // clicking another stream enlarges it in-place inside standard Discord call UI.
+                            if is_focus && !this.vv.fullscreen {
+                                this.back_to_grid(window, cx);
+                            } else {
+                                this.focus_stream_tile(user_id, cx);
+                            }
                         } else if guild_tile && is_focus && !this.vv.fullscreen {
                             this.back_to_grid(window, cx);
                         } else {

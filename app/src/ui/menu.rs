@@ -52,6 +52,7 @@ fn message_row_label(label: &'static str, run: Action) -> &'static str {
             | Action::PluginCopyStickerLink
             | Action::PluginOpenStickerLink
             | Action::PluginTranslate
+            | Action::InlineTranslate
             | Action::PluginDecryptInvisible
             | Action::PluginQuote
             | Action::PluginMakeGif
@@ -95,6 +96,7 @@ fn message_row_trailing(run: Action) -> bool {
             | Action::VideoStats
             | Action::CopySelection
             | Action::PluginTranslate
+            | Action::InlineTranslate
             | Action::PluginDecryptInvisible
             | Action::PluginQuote
             | Action::PluginMakeGif
@@ -203,6 +205,8 @@ pub(super) enum Action {
     SearchImage,
     /// Not in the pinned client: Translate+'s "Translate" (`plugin_hooks/translate_plus.rs`).
     PluginTranslate,
+    /// Built-in 1-click inline message translator (works with plugins OFF).
+    InlineTranslate,
     /// Not in the pinned client: InvisibleChat's "Decrypt Message" (`plugin_hooks/invisible_chat.rs`).
     PluginDecryptInvisible,
     /// Not in the pinned client: Quoter's "Quote" (`plugin_hooks/quoter.rs`).
@@ -899,6 +903,13 @@ pub(super) fn message_items_saved(own: bool, saved: SavedState) -> Vec<Item> {
             "Translate",
             "plugin_translate",
             Action::PluginTranslate,
+            false,
+        ));
+    } else if !saved.empty {
+        actions.push(Item::Entry(
+            "Translate Message",
+            "plugin_translate",
+            Action::InlineTranslate,
             false,
         ));
     }
@@ -1727,6 +1738,9 @@ impl Root {
                     self.translate_start_message(message, found.content.clone());
                 }
             }
+            Action::InlineTranslate => {
+                self.start_inline_translate(message, found.content.clone(), cx);
+            }
             Action::PluginDecryptInvisible => {
                 self.invisible_chat_decrypt_or_prompt(message, found.content.clone(), cx)
             }
@@ -2469,6 +2483,7 @@ impl Root {
             matches!(
                 run,
                 Action::PluginTranslate
+                    | Action::InlineTranslate
                     | Action::PluginDecryptInvisible
                     | Action::PluginQuote
                     | Action::PluginMakeGif

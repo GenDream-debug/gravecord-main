@@ -198,6 +198,7 @@ impl SendPacer {
         self.tick_with_board(input, sending, now, steps, &mut Default::default())
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn tick_with_board(
         &mut self,
         input: &Receiver<Captured>,

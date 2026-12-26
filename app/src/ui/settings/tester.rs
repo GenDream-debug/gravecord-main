@@ -999,6 +999,106 @@ impl Root {
             vec![server_btn],
         );
 
+        let backup_busy = self.settings_extra.backup_busy;
+        let export_backup_btn: AnyElement = self
+            .settings_stop(
+                div()
+                    .id("gravecord-backup-export-press")
+                    .flex_none()
+                    .rounded(px(8.))
+                    .when(backup_busy, |d| d.opacity(0.5))
+                    .child(button(
+                        "gravecord-backup-export",
+                        "Export Backup (.gcbak)",
+                        ButtonKind::Secondary,
+                    )),
+                "gravecord-backup-export",
+                8.,
+                cx,
+            )
+            .when(!backup_busy, |d| {
+                d.on_click(cx.listener(|this, _, _, cx| {
+                    this.start_export_full_backup(cx);
+                }))
+            })
+            .into_any_element();
+
+        let restore_backup_btn: AnyElement = self
+            .settings_stop(
+                div()
+                    .id("gravecord-backup-restore-press")
+                    .flex_none()
+                    .rounded(px(8.))
+                    .when(backup_busy, |d| d.opacity(0.5))
+                    .child(button(
+                        "gravecord-backup-restore",
+                        "Restore Backup (.gcbak)",
+                        ButtonKind::Secondary,
+                    )),
+                "gravecord-backup-restore",
+                8.,
+                cx,
+            )
+            .when(!backup_busy, |d| {
+                d.on_click(cx.listener(|this, _, _, cx| {
+                    this.start_restore_full_backup(cx);
+                }))
+            })
+            .into_any_element();
+
+        let backup_card = div()
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .p(px(14.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(color("--border-subtle"))
+            .bg(color("--background-surface-high"))
+            .child(row(
+                "Backup & Restore",
+                "Export or restore settings, Outfits, private soundboard, and banners (.gcbak). Accounts and tokens are never included for safety.",
+                vec![export_backup_btn, restore_backup_btn],
+            ))
+            .when_some(self.settings_extra.backup_restore_ready.clone(), |card, msg| {
+                card.child(row(
+                    "Backup restored",
+                    msg,
+                    vec![
+                        self.settings_stop(
+                            div()
+                                .id("gravecord-backup-restart-press")
+                                .flex_none()
+                                .rounded(px(8.))
+                                .child(button(
+                                    "gravecord-backup-restart",
+                                    "Restart Now",
+                                    ButtonKind::Primary,
+                                )),
+                            "gravecord-backup-restart",
+                            8.,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            match crate::relaunch::start_successor() {
+                                Ok(()) => cx.quit(),
+                                Err(err) => {
+                                    this.show_toast(
+                                        format!("Could not restart automatically: {err}"),
+                                        super::super::saved::ToastIcon::Clock,
+                                        cx,
+                                    );
+                                }
+                            }
+                        }))
+                        .into_any_element(),
+                    ],
+                ))
+            })
+            .into_any_element();
+
+        sections.push(divider());
+        sections.push(backup_card);
         sections.push(divider());
         sections.push(
             div()
@@ -1011,6 +1111,156 @@ impl Root {
         );
 
         sections
+    }
+
+    pub(in crate::ui) fn start_export_full_backup(&mut self, cx: &mut Context<Self>) {
+        if self.settings_extra.backup_busy {
+            return;
+        }
+        let Some(data_dir) = crate::storage::data_dir() else {
+            self.show_toast(
+                "Could not locate Gravecord data folder.",
+                super::super::saved::ToastIcon::Clock,
+                cx,
+            );
+            return;
+        };
+        crate::storage::flush();
+        let date = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let suggested = format!("gravecord-backup-{date}.gcbak");
+        let default_dir = crate::storage::home_dir().unwrap_or_else(std::env::temp_dir);
+        let rx = crate::ui::native_dialog::save_path_with(
+            &default_dir,
+            Some(&suggested),
+            vec![("Gravecord Backup".to_owned(), "gcbak".to_owned())],
+            cx,
+        );
+        self.settings_extra.backup_busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let picked = rx.await.ok().and_then(Result::ok).flatten();
+            let Some(dest_path) = picked else {
+                let _ = this.update(cx, |root, cx| {
+                    root.settings_extra.backup_busy = false;
+                    cx.notify();
+                });
+                return;
+            };
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let _permit = crate::hardware::acquire_bg_worker(2);
+                    crate::hardware::lower_current_thread_priority();
+                    crate::backup_archive::export_backup_archive(&data_dir, &dest_path)
+                })
+                .await;
+            let _ = this.update(cx, |root, cx| {
+                root.settings_extra.backup_busy = false;
+                match res {
+                    Ok(report) => {
+                        let mb = report.bytes as f64 / (1024.0 * 1024.0);
+                        root.show_toast(
+                            format!(
+                                "Backup exported ({} files, {:.1} MB, {} sensitive keys stripped).",
+                                report.media_files, mb, report.stripped_keys
+                            ),
+                            super::super::saved::ToastIcon::Bookmark,
+                            cx,
+                        );
+                    }
+                    Err(err) => {
+                        root.show_toast(
+                            format!("Backup export failed: {err}"),
+                            super::super::saved::ToastIcon::Clock,
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(in crate::ui) fn start_restore_full_backup(&mut self, cx: &mut Context<Self>) {
+        if self.settings_extra.backup_busy {
+            return;
+        }
+        let Some(data_dir) = crate::storage::data_dir() else {
+            self.show_toast(
+                "Could not locate Gravecord data folder.",
+                super::super::saved::ToastIcon::Clock,
+                cx,
+            );
+            return;
+        };
+        const BACKUP_FILTERS: &[crate::ui::native_dialog::FileFilter] = &[
+            crate::ui::native_dialog::FileFilter {
+                name: "Gravecord Backup",
+                extensions: &["gcbak"],
+            },
+        ];
+        let rx = crate::ui::native_dialog::open_paths(
+            gpui::PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("Restore Gravecord Backup (.gcbak)".into()),
+            },
+            BACKUP_FILTERS,
+            cx,
+        );
+        self.settings_extra.backup_busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let picked = rx
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten()
+                .and_then(|v| v.into_iter().next());
+            let Some(archive_path) = picked else {
+                let _ = this.update(cx, |root, cx| {
+                    root.settings_extra.backup_busy = false;
+                    cx.notify();
+                });
+                return;
+            };
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let _permit = crate::hardware::acquire_bg_worker(2);
+                    crate::hardware::lower_current_thread_priority();
+                    crate::backup_archive::restore_backup_archive(&archive_path, &data_dir)
+                })
+                .await;
+            let _ = this.update(cx, |root, cx| {
+                root.settings_extra.backup_busy = false;
+                match res {
+                    Ok(report) => {
+                        let summary = format!(
+                            "Restored {} setting(s) and {} file(s). Restart to apply.",
+                            report.restored_keys, report.restored_files
+                        );
+                        root.settings_extra.backup_restore_ready = Some(summary.clone());
+                        root.show_toast(
+                            summary,
+                            super::super::saved::ToastIcon::Bookmark,
+                            cx,
+                        );
+                    }
+                    Err(err) => {
+                        root.show_toast(
+                            format!("Backup restore failed: {err}"),
+                            super::super::saved::ToastIcon::Clock,
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn report_bug_page(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {

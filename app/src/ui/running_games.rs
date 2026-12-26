@@ -228,6 +228,7 @@ impl Root {
             let playing = !self.detect.store.running_games().is_empty();
             self.auto_dnd_games_changed(playing, cx);
             self.on_game_mode_changed(playing, cx);
+            self.reconcile_auto_outfit(cx);
         }
         self.sync_quest_heartbeats(cx);
         self.detect_changed(cx);

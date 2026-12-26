@@ -32,8 +32,6 @@ pub enum TrimHandle {
 const MIN_TRIM_GAP_MS: u32 = 50;
 /// Precision step size in milliseconds for Start/End stepper buttons.
 const TRIM_STEP_MS: u32 = 100;
-/// Default waveform canvas width used before layout updates.
-const DEFAULT_WAVEFORM_WIDTH: f32 = 540.;
 /// Height of the interactive waveform canvas in pixels.
 const WAVEFORM_HEIGHT: f32 = 112.;
 
@@ -53,7 +51,6 @@ pub(in crate::ui) enum TrimmerLocalEvent {
     ToggleLoop,
     ToggleRecordHotkey,
     ClearHotkey,
-    StartDrag(TrimHandle),
     StopDrag,
 }
 
@@ -65,7 +62,6 @@ pub struct TrimmerState {
     pub emoji: Option<String>,
     pub accent_color: u32,
     pub category: String,
-    pub new_category_editor: Option<Entity<Editor>>,
     pub duration_ms: u32,
     pub trim_start_ms: u32,
     pub trim_end_ms: Option<u32>,
@@ -78,7 +74,6 @@ pub struct TrimmerState {
     pub recording_hotkey: bool,
     pub dragging_handle: Option<TrimHandle>,
     pub waveform_peaks: Vec<u8>,
-    pub waveform_width: f32,
 }
 
 impl TrimmerState {
@@ -95,7 +90,6 @@ impl TrimmerState {
             emoji: entry.emoji.clone(),
             accent_color: entry.accent_color & 0x00FF_FFFF,
             category: entry.category.clone(),
-            new_category_editor: None,
             duration_ms: entry.duration_ms,
             trim_start_ms: entry.trim_start_ms,
             trim_end_ms: entry.trim_end_ms,
@@ -108,33 +102,6 @@ impl TrimmerState {
             recording_hotkey: false,
             dragging_handle: None,
             waveform_peaks: entry.waveform_peaks.clone(),
-            waveform_width: DEFAULT_WAVEFORM_WIDTH,
-        }
-    }
-
-    /// Produces the [`PrivateSoundEditDraft`] emitted on **Save**.
-    pub fn to_draft(&self, name: String) -> PrivateSoundEditDraft {
-        let trimmed_name = name.trim();
-        let final_name = if trimmed_name.is_empty() {
-            "Untitled Sound".to_owned()
-        } else {
-            trimmed_name.to_owned()
-        };
-        let end_ms = self.trim_end_ms.filter(|&e| e < self.duration_ms);
-        PrivateSoundEditDraft {
-            id: self.id.clone(),
-            name: final_name,
-            emoji: self.emoji.clone(),
-            accent_color: self.accent_color & 0x00FF_FFFF,
-            category: self.category.clone(),
-            trim_start_ms: self.trim_start_ms.min(self.duration_ms),
-            trim_end_ms: end_ms,
-            fade_in_ms: self.fade_in_ms.min(500),
-            fade_out_ms: self.fade_out_ms.min(500),
-            gain: clean_f32(self.gain, 0.0, 2.0, 1.0),
-            auto_normalize: self.auto_normalize,
-            loop_enabled: self.loop_enabled,
-            hotkey: self.hotkey.clone(),
         }
     }
 }
@@ -158,6 +125,7 @@ pub fn ms_to_ratio(ms: u32, duration_ms: u32) -> f32 {
 }
 
 /// Converts a pixel X offset inside a waveform of `width` px to a clamped millisecond timestamp.
+#[cfg(test)]
 pub fn px_to_ms(x: f32, width: f32, duration_ms: u32) -> u32 {
     if duration_ms == 0 || !x.is_finite() || !width.is_finite() || width <= 0.0 {
         return 0;

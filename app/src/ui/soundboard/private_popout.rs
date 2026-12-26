@@ -21,23 +21,35 @@ use gpui::{
 };
 
 /// Returns `"All"` followed by unique categories from `lib.categories` and any sound entries.
+/// Filters out accidental empty or single-character categories that contain 0 sounds.
 pub fn all_categories(lib: &PrivateSoundLibrary) -> Vec<String> {
     let mut out = vec!["All".to_owned()];
-    let mut push_unique = |raw: &str| {
+    let mut push_unique = |raw: &str, require_sound: bool| {
         let clean = raw.trim();
-        if !clean.is_empty()
-            && !out
+        if clean.is_empty() {
+            return;
+        }
+        if require_sound && clean.chars().count() <= 1 {
+            let has_sound = lib
+                .sounds
                 .iter()
-                .any(|existing| existing.eq_ignore_ascii_case(clean))
+                .any(|s| s.category.trim().eq_ignore_ascii_case(clean));
+            if !has_sound {
+                return;
+            }
+        }
+        if !out
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(clean))
         {
             out.push(clean.to_owned());
         }
     };
     for cat in &lib.categories {
-        push_unique(cat);
+        push_unique(cat, true);
     }
     for sound in &lib.sounds {
-        push_unique(&sound.category);
+        push_unique(&sound.category, false);
     }
     out
 }
@@ -103,6 +115,7 @@ pub struct UnifiedPopoutProps<'a> {
     pub renaming_category: Option<&'a str>,
     pub rename_category_editor: Option<Entity<Editor>>,
     pub call_sounds_expanded: bool,
+    pub friend_sounds_expanded: bool,
     pub call_event_loading: [bool; 2],
     pub call_event_error: [&'a Option<String>; 2],
     pub mic_recording: bool,
@@ -485,7 +498,27 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
             .when(!is_favorites, |this| {
                 let on_clean = on_action.clone();
                 let on_record = on_action.clone();
-                let on_share_pack = on_action.clone();
+                let on_export_pack = on_action.clone();
+    let on_import_pack = on_action.clone();
+    let export_cat = selected_category.to_owned();
+    let on_toggle_friend_strip = on_action.clone();
+    let friend_sounds_expanded = props.friend_sounds_expanded;
+    let friend_overrides_list: Vec<(u64, String, crate::soundboard::contract::FriendCallEventSounds)> =
+        lib.call_event_sounds
+            .friend_overrides
+            .iter()
+            .filter_map(|(uid_str, entry)| {
+                let uid = uid_str.parse::<u64>().ok()?;
+                let name = if entry.display_name.trim().is_empty() {
+                    format!("User {uid}")
+                } else {
+                    entry.display_name.clone()
+                };
+                Some((uid, name, entry.clone()))
+            })
+            .collect();
+    let friend_sounds_count = friend_overrides_list.len();
+    let on_share_pack = on_action.clone();
                 let has_shareable_cat = {
                     let c = selected_category.trim();
                     !c.is_empty() && !c.eq_ignore_ascii_case("All")
@@ -562,6 +595,63 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
                             .child(div().text_size(px(13.)).child("📦")),
                     )
                 })
+                .child(
+                    div()
+                        .id("psb-export-pack")
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .h(px(34.))
+                        .px(px(8.))
+                        .rounded(px(9.))
+                        .flex_shrink_0()
+                        .cursor_pointer()
+                        .bg(color("--background-mod-subtle"))
+                        .border_1()
+                        .border_color(color("--border-subtle"))
+                        .hover(|style| style.bg(color("--interactive-background-hover")))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(color("--text-default"))
+                        .tooltip(|_, cx| {
+                            cx.new(|_| ActionTooltip("Export Pack (.gcpack)")).into()
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            on_export_pack(
+                                this,
+                                SoundboardUiAction::ExportCategoryPack(export_cat.clone()),
+                                window,
+                                cx,
+                            );
+                        }))
+                        .child("Export"),
+                )
+                .child(
+                    div()
+                        .id("psb-import-pack")
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .h(px(34.))
+                        .px(px(8.))
+                        .rounded(px(9.))
+                        .flex_shrink_0()
+                        .cursor_pointer()
+                        .bg(color("--background-mod-subtle"))
+                        .border_1()
+                        .border_color(color("--border-subtle"))
+                        .hover(|style| style.bg(color("--interactive-background-hover")))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(color("--text-default"))
+                        .tooltip(|_, cx| {
+                            cx.new(|_| ActionTooltip("Import Pack (.gcpack)")).into()
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            on_import_pack(this, SoundboardUiAction::ImportPackDialog, window, cx);
+                        }))
+                        .child("Pack+"),
+                )
                 .child(
                     div()
                         .id("psb-add-btn")
@@ -1601,7 +1691,7 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
                         .rounded(px(8.))
                         .bg(color("--background-base-low"))
                         .border_1()
-                        .border_color(rgba(0xFFFF_FF14))
+                        .border_color(color("--border-subtle"))
                         .child(
                             div()
                                 .id("psb-call-sounds-toggle")
@@ -1614,7 +1704,7 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
                                 .h(px(28.))
                                 .px(px(8.))
                                 .cursor_pointer()
-                                .hover(|s| s.bg(rgba(0xFFFF_FF08)))
+                                .hover(|s| s.bg(color("--interactive-background-hover")))
                                 .tooltip(move |_, cx| {
                                     let msg = if call_sounds_expanded {
                                         "Collapse Call Sounds"
@@ -1670,9 +1760,204 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
                                     .px(px(8.))
                                     .py(px(6.))
                                     .border_t_1()
-                                    .border_color(rgba(0xFFFF_FF10))
+                                    .border_color(color("--border-subtle"))
                                     .child(render_slot_row(CallEventSlotKind::Join, cx))
-                                    .child(render_slot_row(CallEventSlotKind::Leave, cx)),
+                                    .child(render_slot_row(CallEventSlotKind::Leave, cx))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(4.))
+                                            .pt(px(4.))
+                                            .border_t_1()
+                                            .border_color(color("--border-subtle"))
+                                            .child(
+                                                div()
+                                                    .id("psb-friend-sounds-toggle")
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(5.))
+                                                    .h(px(22.))
+                                                    .px(px(4.))
+                                                    .rounded(px(4.))
+                                                    .cursor_pointer()
+                                                    .hover(|s| {
+                                                        s.bg(color("--interactive-background-hover"))
+                                                    })
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            on_toggle_friend_strip(
+                                                                this,
+                                                                SoundboardUiAction::ToggleFriendSoundsExpanded,
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(10.))
+                                                            .text_color(color("--text-muted"))
+                                                            .child(if friend_sounds_expanded {
+                                                                "▾"
+                                                            } else {
+                                                                "▸"
+                                                            }),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(10.5))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(color("--text-subtle"))
+                                                            .child(format!(
+                                                                "Friend Sounds ({friend_sounds_count})"
+                                                            )),
+                                                    ),
+                                            )
+                                            .when(friend_sounds_expanded, |fc| {
+                                                if friend_overrides_list.is_empty() {
+                                                    fc.child(
+                                                        div()
+                                                            .px(px(6.))
+                                                            .py(px(4.))
+                                                            .text_size(px(11.))
+                                                            .text_color(color("--text-muted"))
+                                                            .child("Right-click a friend to assign a Join/Leave sound (local only)."),
+                                                    )
+                                                } else {
+                                                    fc.children(
+                                                        friend_overrides_list.into_iter().map(
+                                                            |(uid, name, entry)| {
+                                                                let on_prev_j = on_action.clone();
+                                                                let on_prev_l = on_action.clone();
+                                                                let on_del = on_action.clone();
+                                                                let has_join =
+                                                                    entry.join.is_assigned();
+                                                                let has_leave =
+                                                                    entry.leave.is_assigned();
+                                                                div()
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .justify_between()
+                                                                    .gap(px(6.))
+                                                                    .px(px(6.))
+                                                                    .py(px(3.))
+                                                                    .rounded(px(5.))
+                                                                    .bg(color(
+                                                                        "--background-mod-subtle",
+                                                                    ))
+                                                                    .child(
+                                                                        div()
+                                                                            .flex_1()
+                                                                            .min_w_0()
+                                                                            .truncate()
+                                                                            .text_size(px(11.))
+                                                                            .font_weight(
+                                                                                FontWeight::MEDIUM,
+                                                                            )
+                                                                            .text_color(color(
+                                                                                "--text-default",
+                                                                            ))
+                                                                            .child(name),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .gap(px(4.))
+                                                                            .flex_none()
+                                                                            .when(
+                                                                                has_join,
+                                                                                |r| {
+                                                                                    r.child(
+                                                                                        div()
+                                                                                            .id(SharedString::from(format!("psb-fs-pj-{uid}")))
+                                                                                            .px(px(5.))
+                                                                                            .py(px(1.))
+                                                                                            .rounded(px(4.))
+                                                                                            .cursor_pointer()
+                                                                                            .bg(color("--background-surface-high"))
+                                                                                            .border_1()
+                                                                                            .border_color(color("--border-subtle"))
+                                                                                            .hover(|s| s.bg(color("--interactive-background-hover")))
+                                                                                            .text_size(px(10.))
+                                                                                            .text_color(color("--text-feedback-positive"))
+                                                                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                                                                on_prev_j(
+                                                                                                    this,
+                                                                                                    SoundboardUiAction::PreviewFriendCallEvent {
+                                                                                                        user_id: uid,
+                                                                                                        slot: CallEventSlotKind::Join,
+                                                                                                    },
+                                                                                                    window,
+                                                                                                    cx,
+                                                                                                );
+                                                                                            }))
+                                                                                            .child("▶ J"),
+                                                                                    )
+                                                                                },
+                                                                            )
+                                                                            .when(
+                                                                                has_leave,
+                                                                                |r| {
+                                                                                    r.child(
+                                                                                        div()
+                                                                                            .id(SharedString::from(format!("psb-fs-pl-{uid}")))
+                                                                                            .px(px(5.))
+                                                                                            .py(px(1.))
+                                                                                            .rounded(px(4.))
+                                                                                            .cursor_pointer()
+                                                                                            .bg(color("--background-surface-high"))
+                                                                                            .border_1()
+                                                                                            .border_color(color("--border-subtle"))
+                                                                                            .hover(|s| s.bg(color("--interactive-background-hover")))
+                                                                                            .text_size(px(10.))
+                                                                                            .text_color(color("--text-feedback-warning"))
+                                                                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                                                                on_prev_l(
+                                                                                                    this,
+                                                                                                    SoundboardUiAction::PreviewFriendCallEvent {
+                                                                                                        user_id: uid,
+                                                                                                        slot: CallEventSlotKind::Leave,
+                                                                                                    },
+                                                                                                    window,
+                                                                                                    cx,
+                                                                                                );
+                                                                                            }))
+                                                                                            .child("▶ L"),
+                                                                                    )
+                                                                                },
+                                                                            )
+                                                                            .child(
+                                                                                div()
+                                                                                    .id(SharedString::from(format!("psb-fs-rm-{uid}")))
+                                                                                    .px(px(4.))
+                                                                                    .py(px(1.))
+                                                                                    .rounded(px(4.))
+                                                                                    .cursor_pointer()
+                                                                                    .hover(|s| s.bg(color("--interactive-background-hover")))
+                                                                                    .text_size(px(11.))
+                                                                                    .text_color(color("--control-critical-secondary-text-default"))
+                                                                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                                                                        on_del(
+                                                                                            this,
+                                                                                            SoundboardUiAction::ClearFriendCallEvent {
+                                                                                                user_id: uid,
+                                                                                                slot: None,
+                                                                                            },
+                                                                                            window,
+                                                                                            cx,
+                                                                                        );
+                                                                                    }))
+                                                                                    .child("×"),
+                                                                            ),
+                                                                    )
+                                                            },
+                                                        ),
+                                                    )
+                                                }
+                                            }),
+                                    ),
                             )
                         }),
                 )

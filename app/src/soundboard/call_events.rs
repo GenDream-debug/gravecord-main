@@ -12,6 +12,68 @@ pub const LEAVE_TAIL_MS: u64 = 150;
 pub const LEAVE_MAX_AUDIO_MS: u64 = LEAVE_MAX_TOTAL_MS - LEAVE_TAIL_MS;
 /// Existing `ExitSounds` plugin grace delay.
 pub const EXIT_SOUNDS_DELAY_MS: u64 = 750;
+/// Short per-user cooldown preventing rapid reconnect spam for friend join/leave sounds.
+pub const FRIEND_EVENT_COOLDOWN_MS: u64 = 4_000;
+
+/// Playback plan for a per-friend custom Join/Leave sound (STRICTLY local monitor only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FriendCallEventPlan {
+    pub user_id: u64,
+    pub kind: crate::soundboard::contract::CallEventSlotKind,
+    pub gain: f32,
+    pub local_monitor_only: bool,
+}
+
+/// Per-user, per-event cooldown tracker for custom friend Join/Leave sounds.
+#[derive(Clone, Debug, Default)]
+pub struct FriendEventCooldowns {
+    last_played_ms:
+        std::collections::HashMap<(u64, crate::soundboard::contract::CallEventSlotKind), u64>,
+}
+
+impl FriendEventCooldowns {
+    /// Evaluates whether a friend's custom Join/Leave sound should play locally right now.
+    /// Always sets `local_monitor_only = true` so it NEVER echoes through microphone TX.
+    #[allow(clippy::too_many_arguments)]
+    pub fn try_plan(
+        &mut self,
+        now_ms: u64,
+        user_id: u64,
+        kind: crate::soundboard::contract::CallEventSlotKind,
+        self_deaf: bool,
+        monitor_muted: bool,
+        monitor_volume: f32,
+        slot: Option<&crate::soundboard::contract::CallEventSoundSlot>,
+    ) -> Option<FriendCallEventPlan> {
+        if self_deaf || monitor_muted {
+            return None;
+        }
+        let slot = slot?;
+        if !slot.enabled || !slot.is_assigned() {
+            return None;
+        }
+        if !monitor_volume.is_finite() || !slot.gain.is_finite() {
+            return None;
+        }
+        let gain = (monitor_volume.clamp(0.0, 1.0) * slot.gain.clamp(0.0, 2.0)).clamp(0.0, 2.0);
+        if gain <= 0.0 {
+            return None;
+        }
+        let key = (user_id, kind);
+        if let Some(&prev_ms) = self.last_played_ms.get(&key)
+            && now_ms.saturating_sub(prev_ms) < FRIEND_EVENT_COOLDOWN_MS
+        {
+            return None;
+        }
+        self.last_played_ms.insert(key, now_ms);
+        Some(FriendCallEventPlan {
+            user_id,
+            kind,
+            gain,
+            local_monitor_only: true,
+        })
+    }
+}
 
 /// Computes `(audio_trim_ms, total_delay_ms)` for a Leave Call clip.
 /// Returns `None` when duration is zero (immediate disconnect).
@@ -434,6 +496,86 @@ impl CallEventLifecycle {
         self.active = None;
         self.join_armed = false;
         self.session_gen = self.session_gen.wrapping_add(1);
+    }
+}
+
+#[cfg(test)]
+mod friend_event_tests {
+    use super::*;
+    use crate::soundboard::contract::{
+        CallEventSlotKind, CallEventSoundSlot, CallEventSounds,
+    };
+
+    fn assigned_slot(file: &str, gain: f32) -> CallEventSoundSlot {
+        CallEventSoundSlot {
+            enabled: true,
+            sound_id: Some("local:abc".to_owned()),
+            title: "Friend Theme".to_owned(),
+            source_url: None,
+            cached_file: Some(file.to_owned()),
+            duration_ms: 800,
+            gain,
+        }
+    }
+
+    #[test]
+    fn friend_override_lookup_routes_local_only_and_respects_deaf_and_cooldown() {
+        let mut cfg = CallEventSounds::default();
+        cfg.set_friend_slot(
+            42,
+            "Alice".to_owned(),
+            CallEventSlotKind::Join,
+            assigned_slot("friend_42_join.ogg", 1.2),
+        );
+        let slot = cfg.friend_slot(42, CallEventSlotKind::Join);
+        assert!(slot.is_some());
+        assert!(cfg.references_file("friend_42_join.ogg"));
+
+        let mut cd = FriendEventCooldowns::default();
+        // Deafened blocks local playback.
+        assert!(
+            cd.try_plan(1_000, 42, CallEventSlotKind::Join, true, false, 0.8, slot)
+                .is_none()
+        );
+        // Monitor mute blocks local playback.
+        assert!(
+            cd.try_plan(1_000, 42, CallEventSlotKind::Join, false, true, 0.8, slot)
+                .is_none()
+        );
+        // First eligible join plays strictly local_monitor_only.
+        let plan = cd
+            .try_plan(1_000, 42, CallEventSlotKind::Join, false, false, 0.5, slot)
+            .expect("should play");
+        assert!(plan.local_monitor_only);
+        assert!((plan.gain - 0.6).abs() < 1e-4);
+        // Rapid reconnect inside cooldown window is suppressed.
+        assert!(
+            cd.try_plan(2_500, 42, CallEventSlotKind::Join, false, false, 0.5, slot)
+                .is_none()
+        );
+        // After cooldown elapses it plays again.
+        assert!(
+            cd.try_plan(
+                1_000 + FRIEND_EVENT_COOLDOWN_MS,
+                42,
+                CallEventSlotKind::Join,
+                false,
+                false,
+                0.5,
+                slot
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn legacy_call_events_json_without_friend_overrides_deserializes_cleanly() {
+        let json = serde_json::json!({
+            "join": { "enabled": false, "title": "Hi" },
+            "leave": { "enabled": false, "title": "Bye" }
+        });
+        let parsed: CallEventSounds = serde_json::from_value(json).expect("serde default");
+        assert!(parsed.friend_overrides.is_empty());
     }
 }
 

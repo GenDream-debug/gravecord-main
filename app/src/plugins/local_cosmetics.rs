@@ -540,6 +540,86 @@ impl SyncRegistry {
     }
 }
 
+/// Optional automatic outfit equip rules (Focus Mode and/or playing a specific game).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct OutfitTriggerRule {
+    pub on_focus_mode: bool,
+    pub on_game_name: Option<String>,
+}
+
+impl OutfitTriggerRule {
+    pub fn matches_game(&self, running_games: &[String]) -> bool {
+        let Some(ref target) = self.on_game_name else {
+            return false;
+        };
+        let needle = target.trim().to_ascii_lowercase();
+        if needle.is_empty() {
+            return false;
+        }
+        running_games
+            .iter()
+            .any(|g| g.to_ascii_lowercase().contains(&needle))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        !self.on_focus_mode
+            && self
+                .on_game_name
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
+    }
+}
+
+/// Stateful controller that switches to a rule-matched outfit and cleanly restores the
+/// user's previous outfit when all triggers end.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct AutoOutfitController {
+    previous: Option<UserCosmetics>,
+    active_preset_id: Option<String>,
+}
+
+impl AutoOutfitController {
+    /// Evaluates active triggers against saved presets (Focus Mode has priority over Game match).
+    /// Returns `Some(new_cosmetics)` only when the equipped look should change.
+    pub fn evaluate(
+        &mut self,
+        current: &UserCosmetics,
+        presets: &[CosmeticPreset],
+        focus_mode: bool,
+        running_games: &[String],
+    ) -> Option<UserCosmetics> {
+        let matched = if focus_mode {
+            presets.iter().find(|p| p.auto_rule.on_focus_mode)
+        } else {
+            None
+        }
+        .or_else(|| {
+            presets
+                .iter()
+                .find(|p| p.auto_rule.matches_game(running_games))
+        });
+
+        match matched {
+            Some(preset) => {
+                if self.active_preset_id.as_deref() == Some(preset.id.as_str()) {
+                    return None;
+                }
+                if self.previous.is_none() {
+                    self.previous = Some(current.clone());
+                }
+                self.active_preset_id = Some(preset.id.clone());
+                (current != &preset.cosmetics).then(|| preset.cosmetics.clone())
+            }
+            None => {
+                self.active_preset_id = None;
+                let restore = self.previous.take()?;
+                (current != &restore).then_some(restore)
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct CosmeticPreset {
@@ -547,6 +627,8 @@ pub(crate) struct CosmeticPreset {
     pub name: String,
     pub cosmetics: UserCosmetics,
     pub updated_at: u64,
+    #[serde(default)]
+    pub auto_rule: OutfitTriggerRule,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1427,5 +1509,66 @@ mod tests {
             parsed.entries[0].cosmetics.nameplate_picture.as_deref(),
             Some("909")
         );
+    }
+
+    #[test]
+    fn auto_outfit_controller_switches_prioritizes_focus_and_restores() {
+        let base = UserCosmetics {
+            nameplate_palette: Some("default".into()),
+            ..Default::default()
+        };
+        let game_look = UserCosmetics {
+            nameplate_palette: Some("crimson".into()),
+            ..Default::default()
+        };
+        let focus_look = UserCosmetics {
+            nameplate_palette: Some("cobalt".into()),
+            ..Default::default()
+        };
+        let presets = vec![
+            CosmeticPreset {
+                id: "game".into(),
+                name: "Gaming".into(),
+                cosmetics: game_look.clone(),
+                updated_at: 1,
+                auto_rule: OutfitTriggerRule {
+                    on_focus_mode: false,
+                    on_game_name: Some("elden".into()),
+                },
+            },
+            CosmeticPreset {
+                id: "focus".into(),
+                name: "Deep Work".into(),
+                cosmetics: focus_look.clone(),
+                updated_at: 2,
+                auto_rule: OutfitTriggerRule {
+                    on_focus_mode: true,
+                    on_game_name: None,
+                },
+            },
+        ];
+
+        let mut ctrl = AutoOutfitController::default();
+        let mut current = base.clone();
+
+        // Game starts -> switch to Gaming look.
+        let games = vec!["Elden Ring".to_owned()];
+        let next = ctrl.evaluate(&current, &presets, false, &games).expect("equip game");
+        assert_eq!(next, game_look);
+        current = next;
+
+        // Focus Mode activates while gaming -> Focus overrides Game rule.
+        let next = ctrl.evaluate(&current, &presets, true, &games).expect("equip focus");
+        assert_eq!(next, focus_look);
+        current = next;
+
+        // Focus Mode ends while still gaming -> falls back to Gaming rule.
+        let next = ctrl.evaluate(&current, &presets, false, &games).expect("back to game");
+        assert_eq!(next, game_look);
+        current = next;
+
+        // Game closes -> restores original base outfit.
+        let next = ctrl.evaluate(&current, &presets, false, &[]).expect("restore base");
+        assert_eq!(next, base);
     }
 }
