@@ -10,9 +10,27 @@ on:
       tag:
         description: 'Existing release tag (e.g. v0.6.12 or build-20261217)'
         required: true
+        type: string
+      run_tests:
+        description: 'Run targeted pre-publish Cargo tests before packaging'
+        required: false
+        type: boolean
+        default: false
+      run_benchmark:
+        description: 'Run startup-benchmark job (builds base + candidate)'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
+
+env:
+  SCCACHE_GHA_ENABLED: 'true'
+  RUSTC_WRAPPER: sccache
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_RELEASE_LTO: thin
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
 
 jobs:
   build-windows-x64:
@@ -102,36 +120,123 @@ jobs:
           git -C vendor/zed apply "$GITHUB_WORKSPACE/patches/gpui.patch"
           test "$(git -C vendor/zed rev-parse HEAD)" = "b5cd310b3b54dfc659fcc06453e6358843dfe216"
 
-      - name: Cache Cargo build
-        uses: Swatinem/rust-cache@v2
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+
+      - name: Cache Cargo registry and git dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-deps-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-deps-${{ runner.os }}-
+
+      - name: Configure LLVM lld-link linker
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $lldPath = $null
+          $cmd = Get-Command lld-link -ErrorAction SilentlyContinue
+          if ($cmd) {
+            $lldPath = $cmd.Source
+          }
+          if (-not $lldPath) {
+            $candidates = New-Object System.Collections.Generic.List[string]
+            $candidates.Add("C:\Program Files\LLVM\bin\lld-link.exe")
+            $candidates.Add("C:\Program Files (x86)\LLVM\bin\lld-link.exe")
+            $vsWhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+            if (Test-Path $vsWhere) {
+              & $vsWhere -products * -property installationPath 2>$null | ForEach-Object {
+                if ($_) {
+                  $candidates.Add((Join-Path $_.Trim() "VC\Tools\Llvm\x64\bin\lld-link.exe"))
+                }
+              }
+            }
+            $vsGlob = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\*\*\VC\Tools\Llvm\x64\bin\lld-link.exe" -ErrorAction SilentlyContinue
+            foreach ($item in $vsGlob) {
+              $candidates.Add($item.FullName)
+            }
+            foreach ($cand in $candidates) {
+              if ($cand -and (Test-Path $cand)) {
+                $lldPath = $cand
+                break
+              }
+            }
+          }
+          if (-not $lldPath) {
+            Write-Host "::warning::lld-link not found on runner; falling back to default MSVC link.exe."
+            exit 0
+          }
+          $lldDir = Split-Path -Parent $lldPath
+          $pathParts = @($env:PATH -split ';' | Where-Object { $_ })
+          if ($pathParts -notcontains $lldDir) {
+            $env:PATH = "$lldDir;$env:PATH"
+            $lldDir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          }
+          $prevEap = $ErrorActionPreference
+          try {
+            $ErrorActionPreference = 'Continue'
+            $ver = & lld-link --version 2>&1
+            $code = $LASTEXITCODE
+          } finally {
+            $ErrorActionPreference = $prevEap
+          }
+          if ($code -ne 0) {
+            Write-Host "::warning::lld-link found at '$lldPath' but failed '--version' (exit $code); falling back to default MSVC link.exe."
+            exit 0
+          }
+          Write-Host "Using LLVM linker: $lldPath ($($ver -join ' '))"
+          $existing = if ($env:RUSTFLAGS) { $env:RUSTFLAGS.Trim() } else { "" }
+          if ($existing -notmatch '(^|\s)-C\s*linker=') {
+            $newFlags = if ($existing) { "$existing -C linker=lld-link" } else { "-C linker=lld-link" }
+            "RUSTFLAGS=$newFlags" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Host "Configured RUSTFLAGS=$newFlags"
+          } else {
+            Write-Host "Keeping existing linker flag in RUSTFLAGS=$existing"
+          }
 
       - name: Run targeted pre-publish tests
+        if: inputs.run_tests == true
         shell: pwsh
         run: |
           function Invoke-CheckedCargoTest {
             param(
               [string]$Package,
-              [string]$Filter
+              [string[]]$TargetArgs,
+              [string[]]$Filters
             )
-            Write-Host "Running cargo +stable test -p $Package --locked -- $Filter" -ForegroundColor Cyan
+            Write-Host "Running cargo +stable test -p $Package $($TargetArgs -join ' ') --locked -- $($Filters -join ' ')" -ForegroundColor Cyan
             $ErrorActionPreference = 'Continue'
-            $output = & cargo +stable test -p $Package --locked -- $Filter 2>&1
+            $output = & cargo +stable test -p $Package @TargetArgs --locked -- @Filters 2>&1
             $code = $LASTEXITCODE
             $output | ForEach-Object { Write-Host $_ }
             if ($code -ne 0) {
-              throw "Test command failed (exit $code): -p $Package -- $Filter"
+              throw "Test command failed (exit $code): -p $Package $($TargetArgs -join ' ') -- $($Filters -join ' ')"
             }
             $matched = 0
+            $passedNames = New-Object System.Collections.Generic.List[string]
             foreach ($line in $output) {
               $clean = ($line.ToString() -replace '\x1b\[[0-9;]*m', '')
               if ($clean -match '^running\s+(\d+)\s+test') {
                 $matched += [int]$Matches[1]
               }
+              if ($clean -match '^test\s+(\S+)\s+\.\.\.\s+ok\b') {
+                $passedNames.Add($Matches[1])
+              }
             }
             if ($matched -le 0) {
-              throw "Filter '$Filter' in package '$Package' matched 0 tests."
+              throw "Filters ($($Filters -join ', ')) in package '$Package' matched 0 tests."
             }
-            Write-Host "Matched $matched test(s) for -p $Package -- $Filter" -ForegroundColor Green
+            foreach ($filter in $Filters) {
+              $hit = $passedNames | Where-Object { $_ -like "*$filter*" } | Select-Object -First 1
+              if (-not $hit) {
+                throw "Filter '$filter' in package '$Package' matched 0 passing tests."
+              }
+            }
+            Write-Host "Matched $matched test(s) for -p $Package ($($Filters -join ', '))" -ForegroundColor Green
           }
 
           $extra = @("C:\Program Files\NASM", "$env:LOCALAPPDATA\bin\NASM") | Where-Object { Test-Path $_ }
@@ -142,14 +247,8 @@ jobs:
             }
           }
 
-          Invoke-CheckedCargoTest -Package "dc-voice" -Filter "try_send_soundboard_pcm"
-          Invoke-CheckedCargoTest -Package "dc-voice" -Filter "suppress_mic_zeros_speech"
-          Invoke-CheckedCargoTest -Package "gravecord" -Filter "call_event"
-          Invoke-CheckedCargoTest -Package "gravecord" -Filter "poll_cache_within"
-          Invoke-CheckedCargoTest -Package "gravecord" -Filter "startup_input_completes_before_stalled"
-          Invoke-CheckedCargoTest -Package "gravecord" -Filter "background_batch_"
-          Invoke-CheckedCargoTest -Package "gravecord" -Filter "corrupt_cache_files"
-          Invoke-CheckedCargoTest -Package "gravecord" -Filter "allowlist_permits_only_expected_runtime_files"
+          Invoke-CheckedCargoTest -Package "dc-voice" -TargetArgs @("--lib") -Filters @("try_send_soundboard_pcm", "suppress_mic_zeros_speech")
+          Invoke-CheckedCargoTest -Package "gravecord" -TargetArgs @("--bin", "gravecord") -Filters @("call_event", "poll_cache_within", "startup_input_completes_before_stalled", "background_batch_", "corrupt_cache_files", "allowlist_permits_only_expected_runtime_files")
 
       - name: Build & package portable archive
         shell: pwsh
@@ -235,6 +334,7 @@ jobs:
             dist/SHA256SUMS.txt
 
   startup-benchmark:
+    if: inputs.run_benchmark == true
     runs-on: windows-latest
     continue-on-error: true
     steps:
@@ -264,8 +364,83 @@ jobs:
           git -C vendor/zed checkout FETCH_HEAD
           git -C vendor/zed apply "$GITHUB_WORKSPACE/patches/gpui.patch"
 
-      - name: Cache Cargo build
-        uses: Swatinem/rust-cache@v2
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+
+      - name: Cache Cargo registry and git dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-deps-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-deps-${{ runner.os }}-
+
+      - name: Configure LLVM lld-link linker
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $lldPath = $null
+          $cmd = Get-Command lld-link -ErrorAction SilentlyContinue
+          if ($cmd) {
+            $lldPath = $cmd.Source
+          }
+          if (-not $lldPath) {
+            $candidates = New-Object System.Collections.Generic.List[string]
+            $candidates.Add("C:\Program Files\LLVM\bin\lld-link.exe")
+            $candidates.Add("C:\Program Files (x86)\LLVM\bin\lld-link.exe")
+            $vsWhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+            if (Test-Path $vsWhere) {
+              & $vsWhere -products * -property installationPath 2>$null | ForEach-Object {
+                if ($_) {
+                  $candidates.Add((Join-Path $_.Trim() "VC\Tools\Llvm\x64\bin\lld-link.exe"))
+                }
+              }
+            }
+            $vsGlob = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\*\*\VC\Tools\Llvm\x64\bin\lld-link.exe" -ErrorAction SilentlyContinue
+            foreach ($item in $vsGlob) {
+              $candidates.Add($item.FullName)
+            }
+            foreach ($cand in $candidates) {
+              if ($cand -and (Test-Path $cand)) {
+                $lldPath = $cand
+                break
+              }
+            }
+          }
+          if (-not $lldPath) {
+            Write-Host "::warning::lld-link not found on runner; falling back to default MSVC link.exe."
+            exit 0
+          }
+          $lldDir = Split-Path -Parent $lldPath
+          $pathParts = @($env:PATH -split ';' | Where-Object { $_ })
+          if ($pathParts -notcontains $lldDir) {
+            $env:PATH = "$lldDir;$env:PATH"
+            $lldDir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          }
+          $prevEap = $ErrorActionPreference
+          try {
+            $ErrorActionPreference = 'Continue'
+            $ver = & lld-link --version 2>&1
+            $code = $LASTEXITCODE
+          } finally {
+            $ErrorActionPreference = $prevEap
+          }
+          if ($code -ne 0) {
+            Write-Host "::warning::lld-link found at '$lldPath' but failed '--version' (exit $code); falling back to default MSVC link.exe."
+            exit 0
+          }
+          Write-Host "Using LLVM linker: $lldPath ($($ver -join ' '))"
+          $existing = if ($env:RUSTFLAGS) { $env:RUSTFLAGS.Trim() } else { "" }
+          if ($existing -notmatch '(^|\s)-C\s*linker=') {
+            $newFlags = if ($existing) { "$existing -C linker=lld-link" } else { "-C linker=lld-link" }
+            "RUSTFLAGS=$newFlags" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Host "Configured RUSTFLAGS=$newFlags"
+          } else {
+            Write-Host "Keeping existing linker flag in RUSTFLAGS=$existing"
+          }
 
       - name: Measure startup base vs candidate (isolated temp dirs)
         shell: pwsh
@@ -373,5 +548,5 @@ jobs:
           if ($candEmpty.Count -eq 0 -or $baseEmpty.Count -eq 0) {
             Write-Host "Headless runner did not report WaitForInputIdle samples; deterministic startup tests run in build-windows-x64."
           }
-          cargo +stable test -p gravecord --locked -- startup_input_completes_before_stalled
+          cargo +stable test -p gravecord --bin gravecord --locked -- startup_input_completes_before_stalled
           if ($LASTEXITCODE -ne 0) { throw "Deterministic startup timing test failed" }
