@@ -673,7 +673,7 @@ pub fn import_gcsound_bundle(
 mod tests {
     use super::*;
     use chrono::Utc;
-    use dc_state::{Attachment, Id, Message, MessageState, User, message_kinds::MessageExtra};
+    use dc_state::{Attachment, Message, MessageState, User, message_kinds::MessageExtra};
 
     fn sample_entry() -> PrivateSoundEntry {
         PrivateSoundEntry {

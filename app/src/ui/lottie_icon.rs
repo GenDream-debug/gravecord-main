@@ -1135,7 +1135,7 @@ pub(crate) fn release_overlay_wave(cx: &mut gpui::App) {
 pub(crate) fn overlay_wave(frame: u32, size: f32) -> AnyElement {
     gpui::canvas(
         |_, _, _| {},
-        move |bounds, (), window, cx| {
+        move |bounds, (), window, _cx| {
             let side = ((size * window.scale_factor()).round() as u32).max(1);
             let (image, retired) = with(|store| {
                 (
@@ -1220,7 +1220,7 @@ pub(crate) fn icon_with_panel_mask(
     let tint = tint_bytes(tint);
     gpui::canvas(
         |_, _, _| {},
-        move |bounds, (), window, cx| {
+        move |bounds, (), window, _cx| {
             let side = ((size * window.scale_factor()).round() as u32).max(1);
             let (image, retired) = with(|store| {
                 (

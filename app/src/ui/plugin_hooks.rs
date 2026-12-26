@@ -377,7 +377,7 @@ pub(crate) fn ingest_public_dataset(key: &str, url: &str, bytes: &[u8]) -> bool 
     }
     false
 }
-pub(in crate::ui) use usrbg::{usrbg_banner, usrbg_voice_background};
+pub(in crate::ui) use usrbg::{usrbg_banner};
 mod unlocked_avatar_zoom;
 pub(in crate::ui) use unlocked_avatar_zoom::crop_max_zoom;
 mod valid_reply;

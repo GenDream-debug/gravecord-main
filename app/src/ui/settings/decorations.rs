@@ -2085,7 +2085,7 @@ impl Root {
                         },
                         cx,
                     )
-                    .flex_grow()
+                    .flex_grow(1.0)
                     .min_w(px(78.)),
                 );
             }

@@ -269,7 +269,9 @@ impl Catalog {
                             .is_some_and(|items| items.iter().any(|i| sku(i) == Some(id)))
                 })
             });
-            let non_empty = |s: Option<&str>| s.map(str::trim).filter(|t| !t.is_empty());
+            fn non_empty(s: Option<&str>) -> Option<&str> {
+                s.map(str::trim).filter(|t| !t.is_empty())
+            }
             let name = bundled
                 .and_then(|b| non_empty(b["name"].as_str()))
                 .or_else(|| {
