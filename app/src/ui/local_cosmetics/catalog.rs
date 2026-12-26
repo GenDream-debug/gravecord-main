@@ -14,6 +14,40 @@ pub(in crate::ui) struct Card {
     pub palette: Option<String>,
 }
 
+/// Returns true when `label` is missing or a raw/observed numeric fallback.
+pub(in crate::ui) fn is_fallback_label(label: &str, sku: Id) -> bool {
+    let trimmed = label.trim();
+    trimmed.is_empty()
+        || trimmed.starts_with("Observed ")
+        || trimmed == sku.to_string()
+        || trimmed.bytes().all(|b| b.is_ascii_digit())
+}
+
+impl Card {
+    pub(in crate::ui) fn is_observed_fallback(&self) -> bool {
+        is_fallback_label(&self.label, self.sku)
+    }
+
+    pub(in crate::ui) fn display_label(&self) -> String {
+        if !self.is_observed_fallback() {
+            return self.label.clone();
+        }
+        let sku_str = self.sku.to_string();
+        let short = if sku_str.len() > 4 {
+            &sku_str[sku_str.len() - 4..]
+        } else {
+            &sku_str
+        };
+        let prefix = match self.kind {
+            Kind::Decoration => "Avatar Deco",
+            Kind::Nameplate => "Nameplate",
+            Kind::Effect => "Profile Effect",
+            Kind::Frame => "Profile Frame",
+        };
+        format!("{prefix} #{short}")
+    }
+}
+
 pub(in crate::ui) fn is_allowed_cdn_url(url: &str) -> bool {
     url.starts_with("https://cdn.discordapp.com/")
         || url.starts_with("https://media.discordapp.net/")
@@ -52,6 +86,7 @@ pub(in crate::ui) struct Catalog {
     counts: HashMap<i64, usize>,
     search: Option<(Kind, String, Vec<usize>)>,
     by_sku: HashMap<(i64, Id), usize>,
+    by_asset: HashMap<(i64, String), usize>,
     pictures: HashMap<(i64, String), usize>,
     pub frames: HashMap<Id, Frame>,
     pub effects: HashMap<Id, ProfileEffect>,
@@ -96,13 +131,13 @@ impl Catalog {
             .unwrap_or_default()
     }
 
-    pub fn matching(&mut self, kind: Kind, query: &str) -> impl Iterator<Item = &Card> {
+    pub fn prepare_matching(&mut self, kind: Kind, query: &str) {
         if self
             .search
             .as_ref()
             .is_none_or(|(k, q, _)| *k != kind || q != query)
         {
-            let hits = self
+            let mut hits: Vec<usize> = self
                 .cards
                 .iter()
                 .enumerate()
@@ -110,12 +145,17 @@ impl Catalog {
                     (card.kind == kind
                         && (query.is_empty()
                             || card.label.to_lowercase().contains(query)
+                            || card.display_label().to_lowercase().contains(query)
                             || card.sku.to_string().contains(query)))
                     .then_some(i)
                 })
                 .collect();
+            hits.sort_by_key(|&i| self.cards[i].is_observed_fallback());
             self.search = Some((kind, query.to_owned(), hits));
         }
+    }
+
+    pub fn cached_matching(&self) -> impl Iterator<Item = &Card> {
         let cards = &self.cards;
         self.search
             .iter()
@@ -123,31 +163,47 @@ impl Catalog {
             .filter_map(|&i| cards.get(i))
     }
 
-    pub fn add(&mut self, card: Card) {
-        self.search = None;
-        let key = (card.kind.item_kind(), card.sku);
-        let picture = card
+    pub fn matching(&mut self, kind: Kind, query: &str) -> impl Iterator<Item = &Card> {
+        self.prepare_matching(kind, query);
+        self.cached_matching()
+    }
+
+    pub fn add(&mut self, mut card: Card) {
+        card.asset = card
             .asset
-            .as_ref()
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&card.picture);
-        let art_key = (key.0, picture.clone());
+            .take()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        card.picture = card.picture.trim().to_owned();
+        if card.picture.is_empty() && card.asset.is_none() {
+            return;
+        }
+        self.search = None;
+        let kind_id = card.kind.item_kind();
+        let sku_key = (kind_id, card.sku);
+        let asset_key = card.asset.as_ref().map(|a| (kind_id, a.clone()));
+        let pic_key = (!card.picture.is_empty()).then(|| (kind_id, card.picture.clone()));
         let index = self
             .by_sku
-            .get(&key)
-            .or_else(|| self.pictures.get(&art_key))
+            .get(&sku_key)
+            .or_else(|| asset_key.as_ref().and_then(|ak| self.by_asset.get(ak)))
+            .or_else(|| pic_key.as_ref().and_then(|pk| self.pictures.get(pk)))
             .copied();
         let i = index.unwrap_or(self.cards.len());
-        if !picture.is_empty() {
-            self.pictures.insert(art_key, i);
+        self.by_sku.insert(sku_key, i);
+        if let Some(ak) = asset_key {
+            self.by_asset.insert(ak, i);
         }
-        if let Some(i) = index {
-            self.by_sku.insert(key, i);
-            let prev = &mut self.cards[i];
-            if prev.label.starts_with("Observed ") || prev.label == prev.sku.to_string() {
+        if let Some(pk) = pic_key {
+            self.pictures.insert(pk, i);
+        }
+        if let Some(existing_i) = index {
+            let prev = &mut self.cards[existing_i];
+            if is_fallback_label(&prev.label, prev.sku) && !is_fallback_label(&card.label, card.sku)
+            {
                 prev.label = card.label;
             }
-            if prev.picture.is_empty() {
+            if prev.picture.is_empty() && !card.picture.is_empty() {
                 prev.picture = card.picture;
             }
             if prev.palette.is_none() {
@@ -158,8 +214,7 @@ impl Catalog {
             }
             return;
         }
-        self.by_sku.insert(key, self.cards.len());
-        *self.counts.entry(key.0).or_default() += 1;
+        *self.counts.entry(kind_id).or_default() += 1;
         self.cards.push(card);
     }
     pub fn get(&self, kind: Kind, id: Id) -> Option<&Card> {
@@ -214,18 +269,23 @@ impl Catalog {
                             .is_some_and(|items| items.iter().any(|i| sku(i) == Some(id)))
                 })
             });
+            let non_empty = |s: Option<&str>| s.map(str::trim).filter(|t| !t.is_empty());
             let name = bundled
-                .and_then(|b| b["name"].as_str())
+                .and_then(|b| non_empty(b["name"].as_str()))
                 .or_else(|| {
                     (product["bundled_products"]
                         .as_array()
                         .is_none_or(Vec::is_empty))
-                    .then(|| product["name"].as_str())
+                    .then(|| {
+                        non_empty(product["name"].as_str())
+                            .or_else(|| non_empty(product["title"].as_str()))
+                    })
                     .flatten()
                 })
-                .or_else(|| v["title"].as_str())
-                .or_else(|| v["name"].as_str())
-                .or_else(|| v["label"].as_str());
+                .or_else(|| non_empty(v["title"].as_str()))
+                .or_else(|| non_empty(v["name"].as_str()))
+                .or_else(|| non_empty(v["label"].as_str()))
+                .or_else(|| non_empty(v["product_name"].as_str()));
             let mut card = Card {
                 kind,
                 sku: id,
@@ -277,7 +337,15 @@ impl Catalog {
                 }
                 _ => card.picture = art(id, false),
             }
-            if !card.picture.is_empty() || v.get("sku_id").is_some() {
+            let has_media = match kind {
+                Kind::Frame => !card.picture.is_empty() && self.frames.contains_key(&id),
+                Kind::Effect => !card.picture.is_empty() || self.effects.contains_key(&id),
+                _ => {
+                    !card.picture.is_empty()
+                        || card.asset.as_deref().is_some_and(|a| !a.trim().is_empty())
+                }
+            };
+            if has_media {
                 self.add(card);
             }
         }
@@ -404,5 +472,80 @@ mod tests {
                 "https://cdn.discordapp.com/media/v1/collectibles-shop/layer0",
             ]
         );
+    }
+
+    #[test]
+    fn deduplicates_observed_by_asset_hash_and_upgrades_official_name() {
+        let mut cat = Catalog::default();
+        cat.add(Card {
+            kind: Kind::Decoration,
+            sku: 157961001,
+            label: "Observed 157961001".to_owned(),
+            picture: art(157961001, false),
+            asset: Some("a_shared_hash".to_owned()),
+            palette: None,
+        });
+        cat.add(Card {
+            kind: Kind::Decoration,
+            sku: 157961002,
+            label: "Sakura Halo".to_owned(),
+            picture: art(157961002, false),
+            asset: Some("a_shared_hash".to_owned()),
+            palette: None,
+        });
+        assert_eq!(cat.cards.len(), 1);
+        assert_eq!(cat.count(Kind::Decoration), 1);
+        assert_eq!(cat.cards[0].label, "Sakura Halo");
+    }
+
+    #[test]
+    fn matching_sorts_named_catalog_items_ahead_of_observed_fallbacks() {
+        let mut cat = Catalog::default();
+        cat.add(Card {
+            kind: Kind::Decoration,
+            sku: 1579611234,
+            label: "Observed 1579611234".to_owned(),
+            picture: art(1579611234, false),
+            asset: Some("a_obs".to_owned()),
+            palette: None,
+        });
+        cat.add(Card {
+            kind: Kind::Decoration,
+            sku: 99,
+            label: "Moonflowers".to_owned(),
+            picture: art(99, false),
+            asset: Some("a_moon".to_owned()),
+            palette: None,
+        });
+        let labels: Vec<&str> = cat
+            .matching(Kind::Decoration, "")
+            .map(|c| c.label.as_str())
+            .collect();
+        assert_eq!(labels, vec!["Moonflowers", "Observed 1579611234"]);
+    }
+
+    #[test]
+    fn skips_empty_preview_cards_and_formats_readable_fallback_labels() {
+        let mut cat = Catalog::default();
+        cat.add(Card {
+            kind: Kind::Decoration,
+            sku: 5555,
+            label: "Observed 5555".to_owned(),
+            picture: "   ".to_owned(),
+            asset: Some("".to_owned()),
+            palette: None,
+        });
+        assert!(cat.cards.is_empty());
+
+        let obs = Card {
+            kind: Kind::Decoration,
+            sku: 1579619876,
+            label: "Observed 1579619876".to_owned(),
+            picture: art(1579619876, false),
+            asset: None,
+            palette: None,
+        };
+        assert!(obs.is_observed_fallback());
+        assert_eq!(obs.display_label(), "Avatar Deco #9876");
     }
 }

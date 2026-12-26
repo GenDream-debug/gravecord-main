@@ -16,8 +16,8 @@ use gpui::{
 };
 use std::collections::HashSet;
 
-/// Card height matching the Stream-Deck 3-column grid rhythm.
-const TILE_HEIGHT: f32 = 128.;
+/// Card height matching the compact Stream-Deck 3-column grid rhythm.
+const TILE_HEIGHT: f32 = 104.;
 
 /// Props passed to [`render_online_tab`].
 pub struct OnlineTabProps<'a> {
@@ -35,8 +35,6 @@ pub struct OnlineTabProps<'a> {
     pub in_call: bool,
     pub scroll: ScrollHandle,
     pub call_events: &'a CallEventSounds,
-    pub call_event_loading: [bool; 2],
-    pub call_event_error: [&'a Option<String>; 2],
 }
 
 /// Formats play counts compactly (e.g. `12400 -> "12.4K"`, `420 -> "420"`).
@@ -82,12 +80,12 @@ fn render_skeleton_tile(idx: usize) -> AnyElement {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(8.))
+                .gap(px(6.))
                 .flex_1()
                 .min_h_0()
                 .px(px(10.))
-                .pt(px(10.))
-                .pb(px(8.))
+                .pt(px(8.))
+                .pb(px(6.))
                 .child(
                     div()
                         .flex()
@@ -97,8 +95,8 @@ fn render_skeleton_tile(idx: usize) -> AnyElement {
                         .child(div().w(px(7.)).h(px(7.)).rounded_full().bg(shimmer))
                         .child(div().w(px(36.)).h(px(12.)).rounded(px(4.)).bg(shimmer)),
                 )
-                .child(div().w_full().h(px(12.)).rounded(px(4.)).bg(shimmer))
-                .child(div().w(px(72.)).h(px(12.)).rounded(px(4.)).bg(shimmer)),
+                .child(div().w_full().h(px(11.)).rounded(px(4.)).bg(shimmer))
+                .child(div().w(px(72.)).h(px(11.)).rounded(px(4.)).bg(shimmer)),
         )
         .child(
             div()
@@ -107,14 +105,14 @@ fn render_skeleton_tile(idx: usize) -> AnyElement {
                 .items_center()
                 .justify_between()
                 .flex_none()
-                .h(px(34.))
+                .h(px(30.))
                 .px(px(6.))
                 .rounded_b(px(10.))
                 .bg(rgba(0x0000_0028))
                 .border_t_1()
                 .border_color(rgba(0xFFFF_FF10))
-                .child(div().w(px(28.)).h(px(22.)).rounded(px(6.)).bg(shimmer))
-                .child(div().w(px(58.)).h(px(24.)).rounded(px(6.)).bg(shimmer)),
+                .child(div().w(px(24.)).h(px(20.)).rounded(px(6.)).bg(shimmer))
+                .child(div().w(px(54.)).h(px(22.)).rounded(px(6.)).bg(shimmer)),
         )
         .into_any_element()
 }
@@ -136,7 +134,6 @@ fn render_online_tile<V: 'static>(
     let progress = snapshot.progress_of(&item.id);
     let is_loading = snapshot.is_loading(&item.id);
     let is_playing = progress.is_some() || is_loading;
-    let group_name = SharedString::from(format!("psb-onl-grp-{}", item.id));
 
     let card_bg = if is_playing {
         accent_rgba(accent, 0x22)
@@ -216,21 +213,20 @@ fn render_online_tile<V: 'static>(
     let duration_chip = item.duration_ms.filter(|&d| d > 0).map(format_duration_ms);
     let meta_chip = duration_chip.or_else(|| item.plays.filter(|&p| p > 0).map(format_plays));
 
-    // Upper unobstructed 1-click play surface with hover play affordance.
+    // Upper unobstructed 1-click play surface.
     let play_surface = div()
         .id(SharedString::from(format!("psb-onl-play-{}", item.id)))
-        .group(group_name.clone())
         .relative()
         .flex()
         .flex_col()
         .justify_start()
-        .gap(px(6.))
+        .gap(px(4.))
         .flex_1()
         .min_h_0()
         .w_full()
         .px(px(10.))
-        .pt(px(9.))
-        .pb(px(10.))
+        .pt(px(7.))
+        .pb(px(6.))
         .rounded_t(px(10.))
         .border_t_2()
         .border_color(accent_rgba(accent, 0xCC))
@@ -251,7 +247,7 @@ fn render_online_tile<V: 'static>(
         }))
         .when_some(tint_sweep, |this, sweep| this.child(sweep))
         .child(
-            // Top micro-row: 7px colored dot + optional duration/plays chip + hover play or active pills.
+            // Top micro-row: fixed height so cards with/without duration align identically.
             div()
                 .relative()
                 .flex()
@@ -260,6 +256,7 @@ fn render_online_tile<V: 'static>(
                 .justify_between()
                 .gap(px(4.))
                 .w_full()
+                .h(px(22.))
                 .min_w_0()
                 .child(
                     div()
@@ -350,7 +347,7 @@ fn render_online_tile<V: 'static>(
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(3.))
+                            .gap(px(4.))
                             .flex_shrink_0()
                             .child(
                                 div()
@@ -375,7 +372,7 @@ fn render_online_tile<V: 'static>(
                                     })
                                     .hover(|s| s.bg(rgba(0x3BA5_5D66)))
                                     .tooltip(|_, cx| {
-                                        cx.new(|_| ActionTooltip("Set as Join Call sound")).into()
+                                        cx.new(|_| ActionTooltip("Set as Join Sound")).into()
                                     })
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation();
@@ -428,7 +425,7 @@ fn render_online_tile<V: 'static>(
                                     })
                                     .hover(|s| s.bg(rgba(0xED42_4566)))
                                     .tooltip(|_, cx| {
-                                        cx.new(|_| ActionTooltip("Set as Leave Call sound")).into()
+                                        cx.new(|_| ActionTooltip("Set as Leave Sound")).into()
                                     })
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation();
@@ -457,21 +454,6 @@ fn render_online_tile<V: 'static>(
                                             "--text-default"
                                         },
                                     )),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .w(px(18.))
-                                    .h(px(18.))
-                                    .rounded_full()
-                                    .bg(accent_rgba(accent, 0x38))
-                                    .border_1()
-                                    .border_color(accent_rgba(accent, 0x88))
-                                    .opacity(0.)
-                                    .group_hover(group_name, |s| s.opacity(1.))
-                                    .child(icon("sb_play", 10., "--text-strong")),
                             ),
                     )
                 }),
@@ -501,10 +483,10 @@ fn render_online_tile<V: 'static>(
                 .relative()
                 .w_full()
                 .min_w_0()
-                .h(px(32.))
+                .h(px(30.))
                 .overflow_hidden()
-                .line_height(px(15.5))
-                .text_size(px(12.5))
+                .line_height(px(14.5))
+                .text_size(px(12.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(if in_call || is_playing {
                     color("--text-strong")
@@ -534,7 +516,7 @@ fn render_online_tile<V: 'static>(
         .gap(px(4.))
         .flex_none()
         .w_full()
-        .h(px(34.))
+        .h(px(30.))
         .px(px(6.))
         .rounded_b(px(10.))
         .bg(rgba(0x0000_0028))
@@ -546,9 +528,9 @@ fn render_online_tile<V: 'static>(
                 .flex()
                 .items_center()
                 .justify_center()
-                .w(px(28.))
-                .h(px(28.))
-                .rounded(px(7.))
+                .w(px(24.))
+                .h(px(24.))
+                .rounded(px(6.))
                 .flex_shrink_0()
                 .cursor_pointer()
                 .hover(move |style| style.bg(accent_rgba(accent, 0x38)))
@@ -563,7 +545,7 @@ fn render_online_tile<V: 'static>(
                         cx,
                     );
                 }))
-                .child(icon("headphones", 14., "--text-default")),
+                .child(icon("headphones", 13., "--text-default")),
         )
         .child(
             div()
@@ -571,9 +553,9 @@ fn render_online_tile<V: 'static>(
                 .flex()
                 .items_center()
                 .justify_center()
-                .h(px(26.))
-                .px(px(11.))
-                .rounded(px(7.))
+                .h(px(22.))
+                .px(px(9.))
+                .rounded(px(6.))
                 .flex_shrink_0()
                 .whitespace_nowrap()
                 .text_size(px(10.5))
@@ -643,8 +625,6 @@ pub(in crate::ui) fn render_online_tab<V: 'static>(
         in_call,
         scroll,
         call_events,
-        call_event_loading,
-        call_event_error,
     } = props;
 
     // Sleek full-width search bar with icon, optional inline Searching pill, and clear button.
@@ -724,6 +704,7 @@ pub(in crate::ui) fn render_online_tab<V: 'static>(
                                     .bg(color("--interactive-background-hover"))
                                     .text_color(color("--text-strong"))
                             })
+                            .tooltip(|_, cx| cx.new(|_| ActionTooltip("Clear search")).into())
                             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                 cx.stop_propagation();
                             })
@@ -809,10 +790,23 @@ pub(in crate::ui) fn render_online_tab<V: 'static>(
         .child(
             div()
                 .id("online-refresh")
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(24.))
+                .h(px(24.))
+                .rounded(px(12.))
                 .cursor_pointer()
-                .px(px(6.))
+                .border_1()
+                .border_color(rgba(0xFFFF_FF12))
+                .bg(color("--background-mod-subtle"))
+                .text_size(px(12.))
                 .text_color(color("--text-muted"))
-                .hover(|s| s.text_color(color("--text-default")))
+                .hover(|s| {
+                    s.bg(color("--interactive-background-hover"))
+                        .text_color(color("--text-strong"))
+                })
+                .tooltip(|_, cx| cx.new(|_| ActionTooltip("Refresh online sounds")).into())
                 .on_click(cx.listener(move |this, _, window, cx| {
                     refresh(this, SoundboardUiAction::OnlineRetry, window, cx)
                 }))
@@ -1063,229 +1057,6 @@ pub(in crate::ui) fn render_online_tab<V: 'static>(
         )
         .child(crate::ui::settings::auto_scrollbar(scroll));
 
-    // Compact Call Sounds strip pinned directly above the scrollable results grid.
-    let render_slot_row = |slot_kind: CallEventSlotKind,
-                           cx: &mut Context<V>|
-     -> AnyElement {
-        let idx = slot_kind.index();
-        let cfg = call_events.slot(slot_kind);
-        let assigned = cfg.is_assigned();
-        let enabled = cfg.enabled && assigned;
-        let loading_slot = call_event_loading[idx];
-        let error_slot = call_event_error[idx].clone();
-        let title_text = if loading_slot {
-            "Loading…".to_owned()
-        } else if assigned {
-            if cfg.title.trim().is_empty() {
-                "Assigned sound".to_owned()
-            } else {
-                cfg.title.clone()
-            }
-        } else {
-            "None".to_owned()
-        };
-        let title_tip: SharedString = if let Some(err) = &error_slot {
-            err.clone().into()
-        } else if assigned {
-            title_text.clone().into()
-        } else {
-            "Use the card icons or right-click a sound to assign".into()
-        };
-        let on_toggle = on_action.clone();
-        let on_prev = on_action.clone();
-        let on_clear = on_action.clone();
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(6.))
-            .w_full()
-            .min_w_0()
-            .h(px(24.))
-            .child(
-                div()
-                    .w(px(68.))
-                    .flex_shrink_0()
-                    .text_size(px(11.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(color("--text-default"))
-                    .child(slot_kind.label()),
-            )
-            .child(
-                div()
-                    .id(SharedString::from(format!("psb-ce-toggle-{}", slot_kind.key())))
-                    .px(px(7.))
-                    .py(px(2.))
-                    .rounded(px(8.))
-                    .flex_shrink_0()
-                    .text_size(px(10.))
-                    .font_weight(FontWeight::BOLD)
-                    .bg(if enabled {
-                        rgba(0x3BA5_5D44)
-                    } else {
-                        color("--background-mod-subtle")
-                    })
-                    .border_1()
-                    .border_color(if enabled {
-                        rgba(0x57F2_87AA)
-                    } else {
-                        rgba(0xFFFF_FF18)
-                    })
-                    .text_color(if enabled {
-                        rgba(0x57F2_87FF)
-                    } else if assigned {
-                        color("--text-default")
-                    } else {
-                        color("--text-muted")
-                    })
-                    .when(assigned, |this| {
-                        this.cursor_pointer()
-                            .hover(|s| s.bg(color("--interactive-background-hover")))
-                    })
-                    .when(!assigned, |this| {
-                        this.opacity(0.5).tooltip(|_, cx| {
-                            cx.new(|_| ActionTooltip("Assign a sound first")).into()
-                        })
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if assigned {
-                            on_toggle(
-                                this,
-                                SoundboardUiAction::ToggleCallEvent { slot: slot_kind },
-                                window,
-                                cx,
-                            );
-                        }
-                    }))
-                    .child(if enabled { "On" } else { "Off" }),
-            )
-            .child(
-                div()
-                    .id(SharedString::from(format!("psb-ce-title-{}", slot_kind.key())))
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(11.))
-                    .text_color(if error_slot.is_some() {
-                        rgba(0xFF9E_9FFF).into()
-                    } else if assigned {
-                        color("--text-default")
-                    } else {
-                        color("--text-muted")
-                    })
-                    .tooltip(move |_, cx| cx.new(|_| DynamicTooltip(title_tip.clone())).into())
-                    .child(title_text),
-            )
-            .child(
-                div()
-                    .id(SharedString::from(format!("psb-ce-prev-{}", slot_kind.key())))
-                    .px(px(6.))
-                    .py(px(2.))
-                    .rounded(px(6.))
-                    .flex_shrink_0()
-                    .bg(color("--background-mod-subtle"))
-                    .border_1()
-                    .border_color(rgba(0xFFFF_FF14))
-                    .text_size(px(10.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(if assigned && !loading_slot {
-                        color("--text-default")
-                    } else {
-                        color("--text-muted")
-                    })
-                    .when(assigned && !loading_slot, |this| {
-                        this.cursor_pointer()
-                            .hover(|s| s.bg(color("--interactive-background-hover")))
-                    })
-                    .when(!assigned || loading_slot, |this| this.opacity(0.45))
-                    .tooltip(|_, cx| {
-                        cx.new(|_| ActionTooltip("Preview locally (monitor only)")).into()
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if assigned && !loading_slot {
-                            on_prev(
-                                this,
-                                SoundboardUiAction::PreviewCallEvent { slot: slot_kind },
-                                window,
-                                cx,
-                            );
-                        }
-                    }))
-                    .child("Preview"),
-            )
-            .child(
-                div()
-                    .id(SharedString::from(format!("psb-ce-clear-{}", slot_kind.key())))
-                    .px(px(6.))
-                    .py(px(2.))
-                    .rounded(px(6.))
-                    .flex_shrink_0()
-                    .bg(color("--background-mod-subtle"))
-                    .border_1()
-                    .border_color(rgba(0xFFFF_FF14))
-                    .text_size(px(10.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(if assigned {
-                        color("--text-default")
-                    } else {
-                        color("--text-muted")
-                    })
-                    .when(assigned, |this| {
-                        this.cursor_pointer()
-                            .hover(|s| s.bg(rgba(0xED42_4538)))
-                    })
-                    .when(!assigned, |this| this.opacity(0.45))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if assigned {
-                            on_clear(
-                                this,
-                                SoundboardUiAction::ClearCallEvent { slot: slot_kind },
-                                window,
-                                cx,
-                            );
-                        }
-                    }))
-                    .child("Clear"),
-            )
-            .into_any_element()
-    };
-
-    let call_sounds_strip = div()
-        .flex()
-        .flex_col()
-        .flex_none()
-        .gap(px(4.))
-        .w_full()
-        .min_w_0()
-        .overflow_hidden()
-        .px(px(12.))
-        .pb(px(8.))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(3.))
-                .w_full()
-                .min_w_0()
-                .px(px(8.))
-                .py(px(6.))
-                .rounded(px(8.))
-                .bg(color("--background-base-low"))
-                .border_1()
-                .border_color(rgba(0xFFFF_FF14))
-                .child(
-                    div()
-                        .text_size(px(9.5))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(color("--text-muted"))
-                        .child("CALL SOUNDS"),
-                )
-                .child(render_slot_row(CallEventSlotKind::Join, cx))
-                .child(render_slot_row(CallEventSlotKind::Leave, cx)),
-        );
-
     div()
         .flex()
         .flex_col()
@@ -1297,7 +1068,6 @@ pub(in crate::ui) fn render_online_tab<V: 'static>(
         .overflow_hidden()
         .child(search_row)
         .child(cat_row)
-        .child(call_sounds_strip)
         .child(scroll_body)
         .into_any_element()
 }

@@ -6,7 +6,7 @@ use super::contract::{
     ACCENT_PALETTE, CALL_EVENTS_DIR_NAME, CallEventSlotKind, CallEventSoundSlot,
     DEFAULT_CATEGORIES, MAX_CALL_EVENT_PCM_SAMPLES, OnlineSoundItem, PRIVATE_SOUNDBOARD_DIR_NAME,
     PRIVATE_SOUNDBOARD_STORAGE_KEY, PrivateSoundEditDraft, PrivateSoundEntry, PrivateSoundLibrary,
-    SUPPORTED_AUDIO_EXTENSIONS, isolate_library_json, local_sound_identity,
+    SUPPORTED_AUDIO_EXTENSIONS, is_builtin_category, isolate_library_json, local_sound_identity,
 };
 use std::collections::HashSet;
 use std::io::{Read as _, Write as _};
@@ -685,6 +685,75 @@ pub fn add_category(lib: &mut PrivateSoundLibrary, name: &str) -> Option<String>
     }
     lib.categories.push(clean.clone());
     Some(clean)
+}
+
+/// Removes a user-created custom category from `lib.categories` and reassigns any sounds in it
+/// to [`DEFAULT_CATEGORIES`]`[0]` (`"Memes"`) without deleting the sounds.
+/// Built-in categories are protected and always return `false`.
+pub fn delete_category(lib: &mut PrivateSoundLibrary, name: &str) -> bool {
+    let clean = name.trim();
+    if clean.is_empty() || is_builtin_category(clean) {
+        return false;
+    }
+    let before = lib.categories.len();
+    lib.categories
+        .retain(|existing| !existing.eq_ignore_ascii_case(clean));
+    let removed_cat = lib.categories.len() != before;
+    let fallback = DEFAULT_CATEGORIES[0].to_owned();
+    let mut reassigned_any = false;
+    for sound in &mut lib.sounds {
+        if sound.category.trim().eq_ignore_ascii_case(clean) {
+            sound.category = fallback.clone();
+            reassigned_any = true;
+        }
+    }
+    removed_cat || reassigned_any
+}
+
+/// Renames a user-created custom category, merging cleanly into an existing target category
+/// if the new name matches one case-insensitively. Built-in categories are protected.
+pub fn rename_category(
+    lib: &mut PrivateSoundLibrary,
+    old_name: &str,
+    new_name: &str,
+) -> Option<String> {
+    let old_clean = old_name.trim();
+    let new_clean: String = new_name.trim().chars().take(32).collect();
+    if old_clean.is_empty()
+        || is_builtin_category(old_clean)
+        || new_clean.is_empty()
+        || new_clean.eq_ignore_ascii_case("All")
+        || new_clean.eq_ignore_ascii_case("Search")
+        || new_clean.eq_ignore_ascii_case("Trending")
+    {
+        return None;
+    }
+    let existing_target = lib
+        .categories
+        .iter()
+        .find(|c| c.eq_ignore_ascii_case(&new_clean) && !c.eq_ignore_ascii_case(old_clean))
+        .cloned();
+    let target = if let Some(existing) = existing_target {
+        lib.categories
+            .retain(|c| !c.eq_ignore_ascii_case(old_clean));
+        existing
+    } else if let Some(pos) = lib
+        .categories
+        .iter()
+        .position(|c| c.eq_ignore_ascii_case(old_clean))
+    {
+        lib.categories[pos] = new_clean.clone();
+        new_clean
+    } else {
+        lib.categories.push(new_clean.clone());
+        new_clean
+    };
+    for sound in &mut lib.sounds {
+        if sound.category.trim().eq_ignore_ascii_case(old_clean) {
+            sound.category = target.clone();
+        }
+    }
+    Some(target)
 }
 
 /// Finds an existing sound entry matching `source_fingerprint`.
@@ -1390,5 +1459,53 @@ mod tests {
         assert!(!reloaded.is_empty());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn delete_category_protects_builtins_and_reassigns_sounds_to_memes() {
+        let mut lib = PrivateSoundLibrary::default();
+        lib.categories.push("d".to_owned());
+        lib.sounds.push(PrivateSoundEntry {
+            id: "s1".to_owned(),
+            name: "Stray".to_owned(),
+            category: "d".to_owned(),
+            ..PrivateSoundEntry::default()
+        });
+        assert!(!delete_category(&mut lib, "All"));
+        assert!(!delete_category(&mut lib, "Memes"));
+        assert!(!delete_category(&mut lib, "reactions"));
+        assert!(delete_category(&mut lib, "D"));
+        assert!(!lib.categories.iter().any(|c| c.eq_ignore_ascii_case("d")));
+        assert_eq!(lib.sounds.len(), 1);
+        assert_eq!(lib.sounds[0].category, "Memes");
+    }
+
+    #[test]
+    fn rename_category_protects_builtins_and_updates_sounds() {
+        let mut lib = PrivateSoundLibrary::default();
+        lib.categories.push("d".to_owned());
+        lib.sounds.push(PrivateSoundEntry {
+            id: "s1".to_owned(),
+            name: "Clip".to_owned(),
+            category: "d".to_owned(),
+            ..PrivateSoundEntry::default()
+        });
+        assert_eq!(rename_category(&mut lib, "Memes", "Jokes"), None);
+        assert_eq!(rename_category(&mut lib, "d", "All"), None);
+        assert_eq!(
+            rename_category(&mut lib, "d", "Gaming"),
+            Some("Gaming".to_owned())
+        );
+        assert!(lib.categories.iter().any(|c| c == "Gaming"));
+        assert!(!lib.categories.iter().any(|c| c == "d"));
+        assert_eq!(lib.sounds[0].category, "Gaming");
+
+        // Merging into an existing category case-insensitively deduplicates the pill list.
+        assert_eq!(
+            rename_category(&mut lib, "Gaming", "clips"),
+            Some("Clips".to_owned())
+        );
+        assert!(!lib.categories.iter().any(|c| c == "Gaming"));
+        assert_eq!(lib.sounds[0].category, "Clips");
     }
 }

@@ -961,6 +961,10 @@ pub(super) struct PrivateState {
     pub(super) selected_category: String,
     pub(super) adding_category: bool,
     pub(super) new_category_editor: Option<Entity<Editor>>,
+    pub(super) new_category_sub: Option<Subscription>,
+    pub(super) renaming_category: Option<String>,
+    pub(super) rename_category_editor: Option<(Entity<Editor>, Subscription)>,
+    pub(super) call_sounds_expanded: bool,
     pub(super) trimmer: Option<trimmer_modal::TrimmerState>,
     pub(super) share_picker_sound_id: Option<String>,
     pub(super) share_picker_search: Option<(Entity<Editor>, Subscription)>,
@@ -1006,6 +1010,10 @@ impl Default for PrivateState {
             selected_category: "All".to_owned(),
             adding_category: false,
             new_category_editor: None,
+            new_category_sub: None,
+            renaming_category: None,
+            rename_category_editor: None,
+            call_sounds_expanded: false,
             trimmer: None,
             share_picker_sound_id: None,
             share_picker_search: None,
@@ -3454,11 +3462,6 @@ impl Root {
                             in_call: self.call.is_some(),
                             scroll: self.soundboard.private.online.scroll.clone(),
                             call_events: &self.soundboard.private.library.call_event_sounds,
-                            call_event_loading: self.soundboard.private.call_event_loading,
-                            call_event_error: [
-                                &self.soundboard.private.call_event_error[0],
-                                &self.soundboard.private.call_event_error[1],
-                            ],
                         };
                         online_tab::render_online_tab(
                             online_props,
@@ -3481,6 +3484,20 @@ impl Root {
                     search_editor,
                     adding_category: self.soundboard.private.adding_category,
                     new_category_editor: self.soundboard.private.new_category_editor.clone(),
+                    renaming_category: self.soundboard.private.renaming_category.as_deref(),
+                    rename_category_editor: self
+                        .soundboard
+                        .private
+                        .rename_category_editor
+                        .as_ref()
+                        .map(|(ed, _)| ed.clone()),
+                    call_sounds_expanded: self.soundboard.private.call_sounds_expanded,
+                    call_event_loading: self.soundboard.private.call_event_loading,
+                    call_event_error: [
+                        &self.soundboard.private.call_event_error[0],
+                        &self.soundboard.private.call_event_error[1],
+                    ],
+                    mic_recording: self.soundboard.private.mic_recorder.is_some(),
                     scroll: self.soundboard.private.private_scroll.clone(),
                     in_call: self.call.is_some(),
                     mic_muted: self.engine_mute(),

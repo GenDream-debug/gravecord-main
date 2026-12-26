@@ -7,11 +7,11 @@
 
 use super::mixer_bar::render_mixer_bar;
 use super::slider::SliderBoundsMap;
-use super::tile::{ActionTooltip, render_sound_tile};
+use super::tile::{ActionTooltip, DynamicTooltip, render_sound_tile};
 use crate::editor::Editor;
 use crate::soundboard::contract::{
-    HotkeyCombo, PrivateSoundEntry, PrivateSoundLibrary, SoundboardPlaybackSnapshot,
-    SoundboardPopoutTab, SoundboardUiAction,
+    CallEventSlotKind, HotkeyCombo, PrivateSoundEntry, PrivateSoundLibrary,
+    SoundboardPlaybackSnapshot, SoundboardPopoutTab, SoundboardUiAction, is_builtin_category,
 };
 use crate::soundboard::hotkeys::format_hotkey;
 use crate::ui::{color, icon};
@@ -100,6 +100,12 @@ pub struct UnifiedPopoutProps<'a> {
     pub search_editor: Entity<Editor>,
     pub adding_category: bool,
     pub new_category_editor: Option<Entity<Editor>>,
+    pub renaming_category: Option<&'a str>,
+    pub rename_category_editor: Option<Entity<Editor>>,
+    pub call_sounds_expanded: bool,
+    pub call_event_loading: [bool; 2],
+    pub call_event_error: [&'a Option<String>; 2],
+    pub mic_recording: bool,
     pub scroll: ScrollHandle,
     pub bounds_map: SliderBoundsMap,
     pub in_call: bool,
@@ -206,6 +212,12 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
         search_editor,
         adding_category,
         new_category_editor,
+        renaming_category,
+        rename_category_editor,
+        call_sounds_expanded,
+        call_event_loading,
+        call_event_error,
+        mic_recording,
         scroll,
         bounds_map,
         in_call,
@@ -398,7 +410,7 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
             .flex_row()
             .flex_none()
             .items_center()
-            .gap(px(8.))
+            .gap(px(6.))
             .w_full()
             .min_w_0()
             .max_w_full()
@@ -453,6 +465,7 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
                                         .bg(color("--interactive-background-hover"))
                                         .text_color(color("--text-strong"))
                                 })
+                                .tooltip(|_, cx| cx.new(|_| ActionTooltip("Clear search")).into())
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                     cx.stop_propagation();
                                 })
@@ -489,15 +502,35 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
                         .rounded(px(9.))
                         .flex_shrink_0()
                         .cursor_pointer()
-                        .bg(color("--background-mod-subtle"))
+                        .bg(if mic_recording {
+                            rgba(0xED42_4538)
+                        } else {
+                            color("--background-mod-subtle")
+                        })
                         .border_1()
-                        .border_color(rgba(0xED42_4555))
-                        .hover(|style| style.bg(rgba(0xED42_4526)))
-                        .tooltip(|_, cx| cx.new(|_| ActionTooltip("Record Mic -> Trimmer")).into())
+                        .border_color(if mic_recording {
+                            rgba(0xED42_45EE)
+                        } else {
+                            rgba(0xED42_4555)
+                        })
+                        .hover(|style| style.bg(rgba(0xED42_4540)))
+                        .tooltip(move |_, cx| {
+                            let msg = if mic_recording {
+                                "Stop mic recording"
+                            } else {
+                                "Record microphone clip"
+                            };
+                            cx.new(|_| ActionTooltip(msg)).into()
+                        })
                         .on_click(cx.listener(move |this, _, window, cx| {
                             on_record(this, SoundboardUiAction::ToggleMicRecord, window, cx);
                         }))
-                        .child(div().size(px(10.)).rounded_full().bg(rgba(0xED42_45FF))),
+                        .child(
+                            div()
+                                .size(px(10.))
+                                .rounded(px(if mic_recording { 2. } else { 5. }))
+                                .bg(rgba(0xED42_45FF)),
+                        ),
                 )
                 .when(has_shareable_cat, |this| {
                     this.child(
@@ -547,6 +580,7 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
                         .text_size(px(12.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(gpui::white())
+                        .tooltip(|_, cx| cx.new(|_| ActionTooltip("Import audio files")).into())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             on_add(this, SoundboardUiAction::OpenImportDialog, window, cx);
                         }))
@@ -590,53 +624,257 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
                 .pb(px(8.))
                 .children(visible_categories.into_iter().map(|cat| {
                     let is_selected = selected_category.eq_ignore_ascii_case(&cat);
+                    let is_custom = !is_favorites && !is_builtin_category(&cat);
+                    let is_renaming =
+                        is_custom && renaming_category.is_some_and(|r| r.eq_ignore_ascii_case(&cat));
+                    if is_renaming && let Some(editor) = rename_category_editor.clone() {
+                        let on_save = on_action.clone();
+                        let on_cancel = on_action.clone();
+                        let old_name = cat.clone();
+                        let save_editor = editor.clone();
+                        return div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.))
+                            .h(px(24.))
+                            .px(px(6.))
+                            .rounded(px(12.))
+                            .bg(color("--background-base-lowest"))
+                            .border_1()
+                            .border_color(rgba(0x5865_F2AA))
+                            .child(div().w(px(92.)).child(editor))
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("psb-cat-ren-ok-{cat}")))
+                                    .px(px(5.))
+                                    .py(px(1.))
+                                    .rounded(px(8.))
+                                    .cursor_pointer()
+                                    .bg(rgba(0x5865_F2FF))
+                                    .text_size(px(10.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(gpui::white())
+                                    .tooltip(|_, cx| {
+                                        cx.new(|_| ActionTooltip("Save category name")).into()
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        let new_name = save_editor.read(cx).text().trim().to_owned();
+                                        on_save(
+                                            this,
+                                            SoundboardUiAction::RenameCategory {
+                                                old_name: old_name.clone(),
+                                                new_name,
+                                            },
+                                            window,
+                                            cx,
+                                        );
+                                    }))
+                                    .child("✓"),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("psb-cat-ren-cancel-{cat}")))
+                                    .px(px(4.))
+                                    .py(px(1.))
+                                    .rounded(px(8.))
+                                    .cursor_pointer()
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(color("--text-muted"))
+                                    .hover(|s| s.text_color(color("--text-strong")))
+                                    .tooltip(|_, cx| {
+                                        cx.new(|_| ActionTooltip("Cancel rename")).into()
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        on_cancel(
+                                            this,
+                                            SoundboardUiAction::CancelRenameCategory,
+                                            window,
+                                            cx,
+                                        );
+                                    }))
+                                    .child("×"),
+                            )
+                            .into_any_element();
+                    }
+
                     let on_cat_click = on_action.clone();
                     let cat_value = cat.clone();
-                    div()
-                        .id(SharedString::from(format!("psb-cat-{cat}")))
-                        .px(px(10.))
-                        .py(px(4.))
-                        .rounded(px(12.))
-                        .cursor_pointer()
-                        .whitespace_nowrap()
-                        .border_1()
-                        .border_color(if is_selected {
-                            rgba(0x5865_F2FF)
-                        } else {
-                            rgba(0xFFFF_FF12)
-                        })
-                        .bg(if is_selected {
-                            rgba(0x5865_F2FF)
-                        } else {
-                            color("--background-mod-subtle")
-                        })
-                        .hover(move |style| {
-                            style.bg(if is_selected {
-                                rgba(0x4752_C4FF)
+                    if is_custom {
+                        let grp = SharedString::from(format!("psb-cat-grp-{cat}"));
+                        let on_rename = on_action.clone();
+                        let cat_for_rename = cat.clone();
+                        let on_del = on_action.clone();
+                        let cat_for_del = cat.clone();
+                        div()
+                            .id(SharedString::from(format!("psb-cat-{cat}")))
+                            .group(grp.clone())
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.))
+                            .pl(px(10.))
+                            .pr(px(5.))
+                            .py(px(4.))
+                            .rounded(px(12.))
+                            .cursor_pointer()
+                            .whitespace_nowrap()
+                            .border_1()
+                            .border_color(if is_selected {
+                                rgba(0x5865_F2FF)
                             } else {
-                                color("--interactive-background-hover")
+                                rgba(0xFFFF_FF12)
                             })
-                        })
-                        .text_size(px(11.))
-                        .font_weight(if is_selected {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
-                        .text_color(if is_selected {
-                            gpui::white()
-                        } else {
-                            color("--text-default").into()
-                        })
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            on_cat_click(
-                                this,
-                                SoundboardUiAction::SelectCategory(cat_value.clone()),
-                                window,
-                                cx,
-                            );
-                        }))
-                        .child(cat)
+                            .bg(if is_selected {
+                                rgba(0x5865_F2FF)
+                            } else {
+                                color("--background-mod-subtle")
+                            })
+                            .hover(move |style| {
+                                style.bg(if is_selected {
+                                    rgba(0x4752_C4FF)
+                                } else {
+                                    color("--interactive-background-hover")
+                                })
+                            })
+                            .text_size(px(11.))
+                            .font_weight(if is_selected {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(if is_selected {
+                                gpui::white()
+                            } else {
+                                color("--text-default").into()
+                            })
+                            .tooltip(|_, cx| {
+                                cx.new(|_| ActionTooltip("Right-click to rename category"))
+                                    .into()
+                            })
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    on_rename(
+                                        this,
+                                        SoundboardUiAction::StartRenameCategory(
+                                            cat_for_rename.clone(),
+                                        ),
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            )
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                on_cat_click(
+                                    this,
+                                    SoundboardUiAction::SelectCategory(cat_value.clone()),
+                                    window,
+                                    cx,
+                                );
+                            }))
+                            .child(cat.clone())
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("psb-cat-del-{cat}")))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .w(px(16.))
+                                    .h(px(16.))
+                                    .rounded_full()
+                                    .flex_shrink_0()
+                                    .cursor_pointer()
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(if is_selected {
+                                        rgba(0xFFFF_FFCC)
+                                    } else {
+                                        rgba(0xB5BA_C1CC)
+                                    })
+                                    .opacity(if is_selected { 0.55 } else { 0.0 })
+                                    .group_hover(grp, |s| s.opacity(1.0))
+                                    .hover(|s| {
+                                        s.bg(rgba(0xED42_4588)).text_color(gpui::white())
+                                    })
+                                    .tooltip(|_, cx| {
+                                        cx.new(|_| {
+                                            ActionTooltip(
+                                                "Remove category (keeps sounds in Memes)",
+                                            )
+                                        })
+                                        .into()
+                                    })
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        on_del(
+                                            this,
+                                            SoundboardUiAction::DeleteCategory(
+                                                cat_for_del.clone(),
+                                            ),
+                                            window,
+                                            cx,
+                                        );
+                                    }))
+                                    .child("×"),
+                            )
+                            .into_any_element()
+                    } else {
+                        div()
+                            .id(SharedString::from(format!("psb-cat-{cat}")))
+                            .px(px(10.))
+                            .py(px(4.))
+                            .rounded(px(12.))
+                            .cursor_pointer()
+                            .whitespace_nowrap()
+                            .border_1()
+                            .border_color(if is_selected {
+                                rgba(0x5865_F2FF)
+                            } else {
+                                rgba(0xFFFF_FF12)
+                            })
+                            .bg(if is_selected {
+                                rgba(0x5865_F2FF)
+                            } else {
+                                color("--background-mod-subtle")
+                            })
+                            .hover(move |style| {
+                                style.bg(if is_selected {
+                                    rgba(0x4752_C4FF)
+                                } else {
+                                    color("--interactive-background-hover")
+                                })
+                            })
+                            .text_size(px(11.))
+                            .font_weight(if is_selected {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(if is_selected {
+                                gpui::white()
+                            } else {
+                                color("--text-default").into()
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                on_cat_click(
+                                    this,
+                                    SoundboardUiAction::SelectCategory(cat_value.clone()),
+                                    window,
+                                    cx,
+                                );
+                            }))
+                            .child(cat)
+                            .into_any_element()
+                    }
                 }))
                 .when(!is_favorites && !adding_category, |this| {
                     let on_start_add = on_action.clone();
@@ -655,6 +893,7 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
                             .text_size(px(11.))
                             .font_weight(FontWeight::BOLD)
                             .text_color(color("--text-muted"))
+                            .tooltip(|_, cx| cx.new(|_| ActionTooltip("New category")).into())
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 on_start_add(
                                     this,
@@ -669,6 +908,7 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
                 .when(!is_favorites && adding_category, |this| {
                     if let Some(editor) = new_category_editor.clone() {
                         let on_cat_add = on_action.clone();
+                        let on_cat_cancel = on_action.clone();
                         this.child(
                             div()
                                 .flex()
@@ -694,6 +934,9 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
                                         .text_size(px(10.))
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(gpui::white())
+                                        .tooltip(|_, cx| {
+                                            cx.new(|_| ActionTooltip("Add category")).into()
+                                        })
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             let name = editor.read(cx).text().trim().to_owned();
                                             if !name.is_empty() {
@@ -706,6 +949,30 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
                                             }
                                         }))
                                         .child("Add"),
+                                )
+                                .child(
+                                    div()
+                                        .id("psb-cat-cancel")
+                                        .px(px(4.))
+                                        .py(px(1.))
+                                        .rounded(px(8.))
+                                        .cursor_pointer()
+                                        .text_size(px(11.))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(color("--text-muted"))
+                                        .hover(|s| s.text_color(color("--text-strong")))
+                                        .tooltip(|_, cx| {
+                                            cx.new(|_| ActionTooltip("Cancel")).into()
+                                        })
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            on_cat_cancel(
+                                                this,
+                                                SoundboardUiAction::CancelAddCategory,
+                                                window,
+                                                cx,
+                                            );
+                                        }))
+                                        .child("×"),
                                 ),
                         )
                     } else {
@@ -734,7 +1001,7 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
                 } else if !query.trim().is_empty() {
                     "No matching sounds"
                 } else {
-                    "Drop MP3, WAV, OGG, FLAC here or click + Add"
+                    "Drop MP3, WAV, OGG, FLAC here or click + Import"
                 };
                 let empty_sub = if is_favorites {
                     "Star any sound in My Sounds to pin it here."
@@ -938,6 +1205,479 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
             )
             .child(crate::ui::settings::auto_scrollbar(scroll));
 
+        // Sleek collapsible CALL SOUNDS strip inside My Sounds only.
+        let call_sounds_strip = (!is_favorites).then(|| {
+            let call_events = &lib.call_event_sounds;
+            let render_summary_chip = |slot_kind: CallEventSlotKind, cx: &mut Context<V>| -> AnyElement {
+                let idx = slot_kind.index();
+                let cfg = call_events.slot(slot_kind);
+                let assigned = cfg.is_assigned();
+                let enabled = cfg.enabled && assigned;
+                let loading_slot = call_event_loading[idx];
+                let error_slot = call_event_error[idx].clone();
+                let name = if loading_slot {
+                    "Loading…".to_owned()
+                } else if assigned {
+                    if cfg.title.trim().is_empty() {
+                        "Assigned".to_owned()
+                    } else {
+                        cfg.title.clone()
+                    }
+                } else {
+                    "None".to_owned()
+                };
+                let tip: SharedString = if let Some(err) = error_slot {
+                    err.into()
+                } else if assigned {
+                    format!("{}: {name}", slot_kind.label()).into()
+                } else {
+                    format!("No {} sound assigned", slot_kind.label()).into()
+                };
+                let dot_color = if !enabled {
+                    color("--text-muted")
+                } else if slot_kind == CallEventSlotKind::Join {
+                    rgba(0x57F2_87FF).into()
+                } else {
+                    rgba(0xED42_45FF).into()
+                };
+                let on_prev = on_action.clone();
+                let on_clear = on_action.clone();
+                let short_tag = if slot_kind == CallEventSlotKind::Join {
+                    "Join:"
+                } else {
+                    "Leave:"
+                };
+                let prev_tip = if slot_kind == CallEventSlotKind::Join {
+                    "Preview Join Sound"
+                } else {
+                    "Preview Leave Sound"
+                };
+                let clear_tip = if slot_kind == CallEventSlotKind::Join {
+                    "Clear Join Sound"
+                } else {
+                    "Clear Leave Sound"
+                };
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.))
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(20.))
+                    .px(px(5.))
+                    .rounded(px(5.))
+                    .bg(rgba(0xFFFF_FF08))
+                    .child(
+                        div()
+                            .w(px(6.))
+                            .h(px(6.))
+                            .rounded_full()
+                            .flex_shrink_0()
+                            .bg(dot_color),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(9.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(color("--text-muted"))
+                            .child(short_tag),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "psb-ce-sum-{}",
+                                slot_kind.key()
+                            )))
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(10.))
+                            .text_color(if assigned {
+                                color("--text-default")
+                            } else {
+                                color("--text-muted")
+                            })
+                            .tooltip(move |_, cx| cx.new(|_| DynamicTooltip(tip.clone())).into())
+                            .child(name),
+                    )
+                    .when(assigned && !loading_slot, |this| {
+                        this.child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "psb-ce-sum-prev-{}",
+                                    slot_kind.key()
+                                )))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .w(px(18.))
+                                .h(px(18.))
+                                .rounded(px(4.))
+                                .flex_shrink_0()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(color("--interactive-background-hover")))
+                                .tooltip(move |_, cx| {
+                                    cx.new(|_| ActionTooltip(prev_tip)).into()
+                                })
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    on_prev(
+                                        this,
+                                        SoundboardUiAction::PreviewCallEvent { slot: slot_kind },
+                                        window,
+                                        cx,
+                                    );
+                                }))
+                                .child(icon("headphones", 10.5, "--text-default")),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "psb-ce-sum-clear-{}",
+                                    slot_kind.key()
+                                )))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .w(px(16.))
+                                .h(px(16.))
+                                .rounded(px(4.))
+                                .flex_shrink_0()
+                                .cursor_pointer()
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(color("--text-muted"))
+                                .hover(|s| s.bg(rgba(0xED42_4544)).text_color(gpui::white()))
+                                .tooltip(move |_, cx| {
+                                    cx.new(|_| ActionTooltip(clear_tip)).into()
+                                })
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    on_clear(
+                                        this,
+                                        SoundboardUiAction::ClearCallEvent { slot: slot_kind },
+                                        window,
+                                        cx,
+                                    );
+                                }))
+                                .child("×"),
+                        )
+                    })
+                    .into_any_element()
+            };
+
+            let render_slot_row = |slot_kind: CallEventSlotKind, cx: &mut Context<V>| -> AnyElement {
+                let idx = slot_kind.index();
+                let cfg = call_events.slot(slot_kind);
+                let assigned = cfg.is_assigned();
+                let enabled = cfg.enabled && assigned;
+                let loading_slot = call_event_loading[idx];
+                let error_slot = call_event_error[idx].clone();
+                let title_text = if loading_slot {
+                    "Loading…".to_owned()
+                } else if assigned {
+                    if cfg.title.trim().is_empty() {
+                        "Assigned sound".to_owned()
+                    } else {
+                        cfg.title.clone()
+                    }
+                } else {
+                    "None".to_owned()
+                };
+                let title_tip: SharedString = if let Some(err) = &error_slot {
+                    err.clone().into()
+                } else if assigned {
+                    title_text.clone().into()
+                } else {
+                    "Right-click a sound or use Online card icons to assign".into()
+                };
+                let on_toggle = on_action.clone();
+                let on_prev = on_action.clone();
+                let on_clear = on_action.clone();
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .w_full()
+                    .min_w_0()
+                    .h(px(24.))
+                    .child(
+                        div()
+                            .w(px(64.))
+                            .flex_shrink_0()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(color("--text-default"))
+                            .child(slot_kind.label()),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "psb-ce-toggle-{}",
+                                slot_kind.key()
+                            )))
+                            .px(px(7.))
+                            .py(px(2.))
+                            .rounded(px(8.))
+                            .flex_shrink_0()
+                            .text_size(px(10.))
+                            .font_weight(FontWeight::BOLD)
+                            .bg(if enabled {
+                                rgba(0x3BA5_5D44)
+                            } else {
+                                color("--background-mod-subtle")
+                            })
+                            .border_1()
+                            .border_color(if enabled {
+                                rgba(0x57F2_87AA)
+                            } else {
+                                rgba(0xFFFF_FF18)
+                            })
+                            .text_color(if enabled {
+                                rgba(0x57F2_87FF)
+                            } else if assigned {
+                                color("--text-default")
+                            } else {
+                                color("--text-muted")
+                            })
+                            .when(assigned, |this| {
+                                this.cursor_pointer()
+                                    .hover(|s| s.bg(color("--interactive-background-hover")))
+                                    .tooltip(|_, cx| {
+                                        cx.new(|_| ActionTooltip("Toggle call event sound"))
+                                            .into()
+                                    })
+                            })
+                            .when(!assigned, |this| {
+                                this.opacity(0.5).tooltip(|_, cx| {
+                                    cx.new(|_| ActionTooltip("Assign a sound first")).into()
+                                })
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if assigned {
+                                    on_toggle(
+                                        this,
+                                        SoundboardUiAction::ToggleCallEvent { slot: slot_kind },
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            }))
+                            .child(if enabled { "On" } else { "Off" }),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "psb-ce-title-{}",
+                                slot_kind.key()
+                            )))
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(11.))
+                            .text_color(if error_slot.is_some() {
+                                rgba(0xFF9E_9FFF).into()
+                            } else if assigned {
+                                color("--text-default")
+                            } else {
+                                color("--text-muted")
+                            })
+                            .tooltip(move |_, cx| {
+                                cx.new(|_| DynamicTooltip(title_tip.clone())).into()
+                            })
+                            .child(title_text),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "psb-ce-prev-{}",
+                                slot_kind.key()
+                            )))
+                            .px(px(6.))
+                            .py(px(2.))
+                            .rounded(px(6.))
+                            .flex_shrink_0()
+                            .bg(color("--background-mod-subtle"))
+                            .border_1()
+                            .border_color(rgba(0xFFFF_FF14))
+                            .text_size(px(10.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if assigned && !loading_slot {
+                                color("--text-default")
+                            } else {
+                                color("--text-muted")
+                            })
+                            .when(assigned && !loading_slot, |this| {
+                                this.cursor_pointer()
+                                    .hover(|s| s.bg(color("--interactive-background-hover")))
+                            })
+                            .when(!assigned || loading_slot, |this| this.opacity(0.45))
+                            .tooltip(|_, cx| {
+                                cx.new(|_| ActionTooltip("Preview locally (monitor only)")).into()
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if assigned && !loading_slot {
+                                    on_prev(
+                                        this,
+                                        SoundboardUiAction::PreviewCallEvent { slot: slot_kind },
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            }))
+                            .child("Preview"),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "psb-ce-clear-{}",
+                                slot_kind.key()
+                            )))
+                            .px(px(6.))
+                            .py(px(2.))
+                            .rounded(px(6.))
+                            .flex_shrink_0()
+                            .bg(color("--background-mod-subtle"))
+                            .border_1()
+                            .border_color(rgba(0xFFFF_FF14))
+                            .text_size(px(10.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if assigned {
+                                color("--text-default")
+                            } else {
+                                color("--text-muted")
+                            })
+                            .when(assigned, |this| {
+                                this.cursor_pointer().hover(|s| s.bg(rgba(0xED42_4538)))
+                            })
+                            .when(!assigned, |this| this.opacity(0.45))
+                            .tooltip(|_, cx| {
+                                cx.new(|_| ActionTooltip("Clear assigned call sound")).into()
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if assigned {
+                                    on_clear(
+                                        this,
+                                        SoundboardUiAction::ClearCallEvent { slot: slot_kind },
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            }))
+                            .child("Clear"),
+                    )
+                    .into_any_element()
+            };
+
+            let on_toggle_strip = on_action.clone();
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .w_full()
+                .min_w_0()
+                .px(px(12.))
+                .pb(px(6.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .w_full()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .rounded(px(8.))
+                        .bg(color("--background-base-low"))
+                        .border_1()
+                        .border_color(rgba(0xFFFF_FF14))
+                        .child(
+                            div()
+                                .id("psb-call-sounds-toggle")
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.))
+                                .w_full()
+                                .min_w_0()
+                                .h(px(28.))
+                                .px(px(8.))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgba(0xFFFF_FF08)))
+                                .tooltip(move |_, cx| {
+                                    let msg = if call_sounds_expanded {
+                                        "Collapse Call Sounds"
+                                    } else {
+                                        "Expand Call Sounds"
+                                    };
+                                    cx.new(|_| ActionTooltip(msg)).into()
+                                })
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    on_toggle_strip(
+                                        this,
+                                        SoundboardUiAction::ToggleCallSoundsExpanded,
+                                        window,
+                                        cx,
+                                    );
+                                }))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(4.))
+                                        .flex_shrink_0()
+                                        .child(
+                                            div()
+                                                .text_size(px(10.))
+                                                .text_color(color("--text-muted"))
+                                                .child(if call_sounds_expanded {
+                                                    "▾"
+                                                } else {
+                                                    "▸"
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(9.5))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(color("--text-muted"))
+                                                .child("CALL SOUNDS"),
+                                        ),
+                                )
+                                .child(render_summary_chip(CallEventSlotKind::Join, cx))
+                                .child(render_summary_chip(CallEventSlotKind::Leave, cx)),
+                        )
+                        .when(call_sounds_expanded, |this| {
+                            this.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(4.))
+                                    .w_full()
+                                    .min_w_0()
+                                    .px(px(8.))
+                                    .py(px(6.))
+                                    .border_t_1()
+                                    .border_color(rgba(0xFFFF_FF10))
+                                    .child(render_slot_row(CallEventSlotKind::Join, cx))
+                                    .child(render_slot_row(CallEventSlotKind::Leave, cx)),
+                            )
+                        }),
+                )
+        });
+
         div()
             .flex()
             .flex_col()
@@ -949,6 +1689,7 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
             .overflow_hidden()
             .child(toolbar)
             .when_some(cat_row, |this, row| this.child(row))
+            .when_some(call_sounds_strip, |this, strip| this.child(strip))
             .child(scroll_body)
             .into_any_element()
     };

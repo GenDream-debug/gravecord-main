@@ -603,16 +603,28 @@ impl Root {
                             sku: d.sku_id,
                             label: format!("Observed {}", d.sku_id),
                             picture: d.static_url(),
-                            asset: d.asset.clone(),
+                            asset: d
+                                .asset
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|a| !a.is_empty())
+                                .map(str::to_owned),
                             palette: None,
                         });
                     }
                 }
-                if let Some(p) = &member.user.nameplate {
+                if let Some(p) = &member.user.nameplate
+                    && p.sku_id > 0
+                {
+                    let label = if p.label.trim().is_empty() {
+                        format!("Observed {}", p.sku_id)
+                    } else {
+                        p.label.clone()
+                    };
                     catalog.add(Card {
                         kind: Kind::Nameplate,
                         sku: p.sku_id,
-                        label: p.label.clone(),
+                        label,
                         picture: p.static_url(),
                         palette: Some(p.palette.clone()),
                         asset: None,

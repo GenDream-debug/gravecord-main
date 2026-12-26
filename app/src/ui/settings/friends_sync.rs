@@ -10,15 +10,15 @@ use crate::plugins::local_cosmetics::{
     SharedEntry, allow_others_to_edit, auto_import_from_chat, set_setting, sharing_enabled,
 };
 use crate::ui::{
-    Root, color, elapsed,
+    Root, color, elapsed, icon,
     local_cosmetics::{MediaHydration, catalog},
     member_avatars,
     profile_theme::ProfileTheme,
 };
 use dc_state::{Id, collectibles::AvatarDecoration};
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, SharedString, Window, div, img, linear_color_stop,
-    linear_gradient, prelude::*, px, rgba,
+    AnyElement, Context, Entity, FontWeight, MouseButton, SharedString, Window, div, img,
+    linear_color_stop, linear_gradient, prelude::*, px, rgba,
 };
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -1246,7 +1246,7 @@ impl Root {
             total_friends.to_string()
         };
 
-        let mut friends_card = card_box().w_full().child(
+        let mut friends_card = card_box().w_full().pb(px(16.)).child(
             div()
                 .w_full()
                 .flex()
@@ -1283,33 +1283,56 @@ impl Root {
                             .flex()
                             .items_center()
                             .gap(px(6.))
-                            .w(px(270.))
+                            .w(px(310.))
                             .max_w_full()
+                            .h(px(32.))
+                            .px(px(10.))
+                            .rounded_full()
+                            .bg(color("--background-surface-higher"))
+                            .border_1()
+                            .border_color(color("--border-subtle"))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .flex_none()
+                                    .child(icon("picker_search", 13., "--text-muted")),
+                            )
                             .child(
                                 div()
                                     .flex_1()
-                                    .min_w(px(140.))
-                                    .h(px(30.))
-                                    .px(px(11.))
-                                    .flex()
-                                    .items_center()
-                                    .rounded_full()
-                                    .bg(color("--background-surface-higher"))
-                                    .border_1()
-                                    .border_color(color("--border-subtle"))
-                                    .child(div().w_full().overflow_hidden().child(editor)),
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .child(editor),
                             )
                             .when(has_query, |r| {
-                                r.child(button(
-                                    "friends-search-clear",
-                                    "Clear",
-                                    false,
-                                    move |_, cx| {
-                                        clear_editor.update(cx, |e, _| e.set_text(""));
-                                        cx.notify();
-                                    },
-                                    cx,
-                                ))
+                                r.child(
+                                    div()
+                                        .id("friends-search-clear")
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .flex_none()
+                                        .w(px(20.))
+                                        .h(px(20.))
+                                        .rounded_full()
+                                        .cursor_pointer()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(color("--text-muted"))
+                                        .hover(|s| {
+                                            s.bg(color("--interactive-background-hover"))
+                                                .text_color(color("--text-strong"))
+                                        })
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            clear_editor.update(cx, |e, _| e.set_text(""));
+                                            cx.notify();
+                                        }))
+                                        .child("×"),
+                                )
                             })
                     }))
                 }),
@@ -1451,7 +1474,7 @@ impl Root {
                 }),
         );
 
-        col.into_any_element()
+        col.pb(px(20.)).into_any_element()
     }
 }
 

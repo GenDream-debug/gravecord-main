@@ -19,9 +19,29 @@ use dc_state::{
     collectibles::{AvatarDecoration, Nameplate},
 };
 use gpui::{
-    AnyElement, ClipboardItem, Context, Entity, FontWeight, SharedString, Window, div, img,
-    linear_color_stop, linear_gradient, prelude::*, px, rgba,
+    AnyElement, ClipboardItem, Context, Entity, FontWeight, IntoElement, Render, SharedString,
+    Window, div, img, linear_color_stop, linear_gradient, prelude::*, px, rgba,
 };
+
+struct StudioTooltip(SharedString);
+
+impl Render for StudioTooltip {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .max_w(px(280.))
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .bg(rgba(0x1112_14F2))
+            .border_1()
+            .border_color(rgba(0xFFFF_FF1A))
+            .text_size(px(11.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(gpui::white())
+            .shadow_sm()
+            .child(self.0.clone())
+    }
+}
 
 fn preview_missing(ready: bool, pending: bool) -> bool {
     !ready && !pending
@@ -355,16 +375,20 @@ fn hero_pill(
         .id(id.into())
         .flex_none()
         .cursor_pointer()
-        .px(px(9.))
-        .py(px(4.))
+        .px(px(7.))
+        .py(px(3.))
         .rounded_full()
-        .bg(rgba(0x0b0d14b8))
+        .bg(rgba(0x0b0d1488))
         .border_1()
-        .border_color(rgba(0xffffff2e))
-        .hover(|s| s.bg(rgba(0x5865f2e6)).border_color(rgba(0xffffff55)))
-        .text_size(px(11.))
+        .border_color(rgba(0xffffff20))
+        .hover(|s| {
+            s.bg(rgba(0x5865f2ee))
+                .border_color(rgba(0xffffff66))
+                .text_color(rgba(0xffffffff))
+        })
+        .text_size(px(10.))
         .font_weight(FontWeight(650.))
-        .text_color(rgba(0xffffffff))
+        .text_color(rgba(0xffffffd8))
         .child(label.into())
         .on_click(cx.listener(move |this, _, _, cx| {
             cx.stop_propagation();
@@ -373,7 +397,120 @@ fn hero_pill(
         .into_any_element()
 }
 
+fn uniform_action_button(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    primary: bool,
+    disabled: bool,
+    action: impl Fn(&mut Root, &mut Context<Root>) + 'static,
+    cx: &mut Context<Root>,
+) -> gpui::Stateful<gpui::Div> {
+    let mut el = div()
+        .id(id.into())
+        .h(px(32.))
+        .px(px(6.))
+        .rounded(px(7.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .whitespace_nowrap()
+        .overflow_hidden()
+        .bg(if primary && !disabled {
+            rgba(0x5865f2ff).into()
+        } else if disabled {
+            rgba(0xffffff0a).into()
+        } else {
+            color("--background-mod-normal")
+        })
+        .text_color(if primary && !disabled {
+            rgba(0xffffffff).into()
+        } else if disabled {
+            color("--text-subtle")
+        } else {
+            color("--text-strong")
+        })
+        .text_size(px(11.5))
+        .font_weight(FontWeight(600.))
+        .child(div().truncate().child(label.into()));
+    if !disabled {
+        el = el
+            .cursor_pointer()
+            .hover(|s| {
+                s.bg(if primary {
+                    rgba(0x4752c4ff)
+                } else {
+                    rgba(0x5865f2aa)
+                })
+            })
+            .on_click(cx.listener(move |this, _, _, cx| action(this, cx)));
+    }
+    el
+}
+
 impl Root {
+    fn is_broken_observed_card(&self, card: &catalog::Card, animate: bool) -> bool {
+        if !card.is_observed_fallback() {
+            return false;
+        }
+        match card.kind {
+            Kind::Frame => {
+                !self.local.catalog.frames.contains_key(&card.sku) && card.picture.is_empty()
+            }
+            Kind::Effect => {
+                let candidates = catalog::effect_preview_urls(
+                    card,
+                    self.local.catalog.effects.get(&card.sku),
+                );
+                candidates.is_empty()
+                    || candidates.iter().all(|url| {
+                        let key = format!("local-preview:{url}");
+                        !self.images.contains_key(&key) && self.image_has_failed(&key)
+                    })
+            }
+            Kind::Decoration => {
+                let motion = animate.then(|| catalog::art(card.sku, true));
+                let preset = card
+                    .asset
+                    .as_deref()
+                    .filter(|a| {
+                        !a.is_empty()
+                            && a.bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                    })
+                    .map(|a| {
+                        format!(
+                            "https://cdn.discordapp.com/avatar-decoration-presets/{a}.png?size=160&passthrough={animate}"
+                        )
+                    });
+                let candidates: Vec<String> = [motion, preset, Some(card.picture.clone())]
+                    .into_iter()
+                    .flatten()
+                    .filter(|url| catalog::is_allowed_cdn_url(url))
+                    .collect();
+                candidates.is_empty()
+                    || candidates.iter().all(|url| {
+                        let key = format!("local-preview:{url}");
+                        !self.images.contains_key(&key) && self.image_has_failed(&key)
+                    })
+            }
+            Kind::Nameplate => {
+                let candidates: Vec<String> = [
+                    animate.then(|| catalog::art(card.sku, true)),
+                    Some(card.picture.clone()),
+                ]
+                .into_iter()
+                .flatten()
+                .filter(|url| catalog::is_allowed_cdn_url(url))
+                .collect();
+                candidates.is_empty()
+                    || candidates.iter().all(|url| {
+                        let key = format!("local-preview:{url}");
+                        !self.images.contains_key(&key) && self.image_has_failed(&key)
+                    })
+            }
+        }
+    }
+
     pub(in crate::ui) fn open_decorations(&mut self, kind: Option<Kind>, cx: &mut Context<Self>) {
         if !crate::plugin_on!("LocalCosmetics") {
             return;
@@ -1102,6 +1239,8 @@ impl Root {
             );
 
         let mut card = div()
+            .id("studio-hero-card")
+            .group("studio-hero-card")
             .relative()
             .flex_none()
             .w(px(card_w))
@@ -1137,15 +1276,33 @@ impl Root {
             .children(fx);
 
         if target_editable {
+            let popover_active =
+                self.local.banner_popover_open || self.local.avatar_popover_open;
+            let mut left_pills = div()
+                .absolute()
+                .top(px(8.))
+                .left(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(4.));
+            let mut right_pills = div()
+                .absolute()
+                .top(px(8.))
+                .right(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(4.));
+            if !popover_active {
+                left_pills = left_pills
+                    .opacity(0.42)
+                    .group_hover("studio-hero-card", |s| s.opacity(1.0));
+                right_pills = right_pills
+                    .opacity(0.42)
+                    .group_hover("studio-hero-card", |s| s.opacity(1.0));
+            }
             card = card
                 .child(
-                    div()
-                        .absolute()
-                        .top(px(10.))
-                        .left(px(10.))
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
+                    left_pills
                         .child(hero_pill(
                             "hero-pill-banner",
                             if self.local.banner_popover_open {
@@ -1204,13 +1361,7 @@ impl Root {
                         )),
                 )
                 .child(
-                    div()
-                        .absolute()
-                        .top(px(10.))
-                        .right(px(10.))
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
+                    right_pills
                         .child(hero_pill(
                             "hero-pill-effect",
                             "Effect",
@@ -1915,47 +2066,71 @@ impl Root {
         }
 
         if target_editable {
-            let mut actions = div().w_full().flex().flex_wrap().items_center().gap(px(6.));
+            let mut actions = div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(5.));
             if is_self {
-                actions = actions.child(button(
-                    "studio-save-outfit",
-                    "Save Outfit",
-                    false,
-                    |this, cx| {
-                        this.local.section = StudioSection::Outfits;
-                        cx.notify();
-                    },
-                    cx,
-                ));
+                actions = actions.child(
+                    uniform_action_button(
+                        "studio-save-outfit",
+                        "Save Outfit",
+                        false,
+                        false,
+                        |this, cx| {
+                            this.local.section = StudioSection::Outfits;
+                            cx.notify();
+                        },
+                        cx,
+                    )
+                    .flex_grow()
+                    .min_w(px(78.)),
+                );
             }
             actions = actions
-                .child(button(
-                    "studio-shuffle",
-                    "Shuffle",
-                    false,
-                    move |this, cx| this.shuffle_local_tab(kind, cx),
-                    cx,
-                ))
-                .when(is_self, |r| {
-                    r.child(pill_button(
-                        "studio-undo",
-                        "Undo",
+                .child(
+                    uniform_action_button(
+                        "studio-shuffle",
+                        "Shuffle",
                         false,
-                        !can_undo,
-                        |this, cx| this.undo_local_cosmetics(cx),
+                        false,
+                        move |this, cx| this.shuffle_local_tab(kind, cx),
                         cx,
-                    ))
+                    )
+                    .flex_1()
+                    .min_w_0(),
+                )
+                .when(is_self, |r| {
+                    r.child(
+                        uniform_action_button(
+                            "studio-undo",
+                            "Undo",
+                            false,
+                            !can_undo,
+                            |this, cx| this.undo_local_cosmetics(cx),
+                            cx,
+                        )
+                        .flex_1()
+                        .min_w_0(),
+                    )
                 })
-                .child(button(
-                    "studio-reset-menu",
-                    if reset_open { "Reset ▲" } else { "Reset ▾" },
-                    reset_open,
-                    |this, cx| {
-                        this.local.reset_menu_open = !this.local.reset_menu_open;
-                        cx.notify();
-                    },
-                    cx,
-                ));
+                .child(
+                    uniform_action_button(
+                        "studio-reset-menu",
+                        if reset_open { "Reset ▲" } else { "Reset ▾" },
+                        reset_open,
+                        false,
+                        |this, cx| {
+                            this.local.reset_menu_open = !this.local.reset_menu_open;
+                            cx.notify();
+                        },
+                        cx,
+                    )
+                    .flex_1()
+                    .min_w_0(),
+                );
             col = col.child(actions);
         }
 
@@ -2243,12 +2418,12 @@ impl Root {
                         this.local.catalog_filter = CatalogFilter::All;
                         this.local.filter_favorites = false;
                         this.local.fields[FIELD_SEARCH].update(cx, |e, _| e.set_text(""));
+                        this.local.catalog.prepare_matching(kind, "");
                         if let Some(pos) = this
                             .local
                             .catalog
-                            .cards
-                            .iter()
-                            .filter(|card| card.kind == kind)
+                            .cached_matching()
+                            .filter(|card| card.sku == eq_sku || !this.is_broken_observed_card(card, true))
                             .position(|card| card.sku == eq_sku)
                         {
                             this.local.page = pos / PAGE;
@@ -2260,11 +2435,20 @@ impl Root {
             });
         col = col.child(filter_row);
 
+        let animate = !crate::ui::motion::reduced()
+            && crate::ui::memory_release::window_effectively_visible(window);
         // Keep only indices for the last query. Clone card payloads only for the visible page.
-        let catalog = &mut self.local.catalog;
-        let qol = &self.local.qol;
+        match active_filter {
+            CatalogFilter::Equipped => self.local.catalog.prepare_matching(kind, ""),
+            CatalogFilter::All | CatalogFilter::Favorites => {
+                self.local.catalog.prepare_matching(kind, &query);
+            }
+            CatalogFilter::Recent => {}
+        }
         let filtered: Vec<&catalog::Card> = match active_filter {
-            CatalogFilter::Recent => qol
+            CatalogFilter::Recent => self
+                .local
+                .qol
                 .recents
                 .iter()
                 .filter_map(|k| {
@@ -2272,23 +2456,32 @@ impl Root {
                     if ty.parse::<i64>().ok()? != kind.item_kind() {
                         return None;
                     }
-                    catalog.get(kind, sku.parse().ok()?)
+                    self.local.catalog.get(kind, sku.parse().ok()?)
                 })
                 .filter(|card| {
-                    query.is_empty()
+                    (query.is_empty()
                         || card.label.to_lowercase().contains(&query)
-                        || card.sku.to_string().contains(&query)
+                        || card.display_label().to_lowercase().contains(&query)
+                        || card.sku.to_string().contains(&query))
+                        && (selected == Some(card.sku)
+                            || !self.is_broken_observed_card(card, animate))
                 })
                 .collect(),
-            CatalogFilter::Equipped => catalog
-                .matching(kind, "")
+            CatalogFilter::Equipped => self
+                .local
+                .catalog
+                .cached_matching()
                 .filter(|card| selected == Some(card.sku))
                 .collect(),
-            CatalogFilter::All | CatalogFilter::Favorites => catalog
-                .matching(kind, &query)
+            CatalogFilter::All | CatalogFilter::Favorites => self
+                .local
+                .catalog
+                .cached_matching()
                 .filter(|card| {
-                    active_filter == CatalogFilter::All
-                        || qol.is_favorite(kind.item_kind(), card.sku)
+                    (active_filter == CatalogFilter::All
+                        || self.local.qol.is_favorite(kind.item_kind(), card.sku))
+                        && (selected == Some(card.sku)
+                            || !self.is_broken_observed_card(card, animate))
                 })
                 .collect(),
         };
@@ -2339,9 +2532,6 @@ impl Root {
         let layout = catalog_grid_layout(kind, catalog_w);
         let scale = window.scale_factor().max(1.);
         let mut grid = row().gap(px(8.));
-
-        let animate = !crate::ui::motion::reduced()
-            && crate::ui::memory_release::window_effectively_visible(window);
         let target_user = self.preview_user_for(target_id);
         let display_name_str = target_user.display_name().to_owned();
         let status = if Some(target_id) == self.local.owner {
@@ -2799,7 +2989,14 @@ impl Root {
                 }
             };
 
-            // Clean footer row below preview: title + Equipped pill + ★ Favorite button (zero overlap!).
+            // Clean footer row below preview: readable title + tooltip + Equipped pill + ★ Favorite button.
+            let is_observed = card.is_observed_fallback();
+            let display_title = card.display_label();
+            let title_tip: SharedString = if is_observed {
+                format!("Observed (seen on a server member • ID {id})").into()
+            } else {
+                card.label.clone().into()
+            };
             let footer = div()
                 .w_full()
                 .flex()
@@ -2808,17 +3005,25 @@ impl Root {
                 .gap(px(6.))
                 .child(
                     div()
+                        .id(SharedString::from(format!("local-card-label-{id}")))
                         .min_w_0()
                         .flex_1()
                         .truncate()
                         .text_size(px(12.))
-                        .font_weight(FontWeight(600.))
+                        .font_weight(FontWeight(if is_observed && !is_equipped {
+                            500.
+                        } else {
+                            600.
+                        }))
                         .text_color(if is_equipped {
                             rgba(0xffffffff).into()
+                        } else if is_observed {
+                            color("--text-muted")
                         } else {
                             color("--text-default")
                         })
-                        .child(card.label),
+                        .tooltip(move |_, cx| cx.new(|_| StudioTooltip(title_tip.clone())).into())
+                        .child(display_title),
                 )
                 .child(
                     div()
@@ -3530,6 +3735,7 @@ impl Root {
             let rename_save_editor = fields[FIELD_PRESET_RENAME].clone();
 
             let mut card = div()
+                .relative()
                 .w(px(card_w))
                 .rounded(px(10.))
                 .overflow_hidden()
@@ -3543,16 +3749,33 @@ impl Root {
                 .flex()
                 .flex_col();
 
-            card = card.child(self.outfit_portrait(&preset, (card_w - 16.).max(40.), window, cx));
+            card = card
+                .child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .child(self.outfit_portrait(&preset, (card_w - 16.).max(40.), window, cx))
+                        .when(is_active, |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .top(px(8.))
+                                    .right(px(8.))
+                                    .child(
+                                        chip("Equipped ✓", 0x23a559ee, 0xffffffff)
+                                            .border_1()
+                                            .border_color(rgba(0x0b0d14aa))
+                                            .shadow_sm(),
+                                    ),
+                            )
+                        }),
+                );
             let mut body = div()
                 .mt_auto()
                 .p(px(10.))
                 .flex()
                 .flex_col()
-                .gap(px(8.))
-                .when(is_active, |d| {
-                    d.child(row().child(chip("Equipped ✓", 0x23a559ee, 0xffffffff)))
-                });
+                .gap(px(8.));
             if is_renaming {
                 body = body.child(
                     row()
@@ -3590,47 +3813,111 @@ impl Root {
             }
 
             body = body.child(
-                row()
-                    .child(button(
-                        SharedString::from(format!("outfit-equip-{}", preset.id)),
-                        if is_active { "Equipped" } else { "Equip" },
-                        !is_active,
-                        move |this, cx| this.apply_preset(&pid_equip, cx),
-                        cx,
-                    ))
-                    .child(button(
-                        SharedString::from(format!("outfit-share-{}", preset.id)),
-                        "Equip & Share",
-                        false,
-                        move |this, cx| this.apply_and_share_preset(&pid_share, cx),
-                        cx,
-                    ))
-                    .child(button(
-                        SharedString::from(format!("outfit-update-{}", preset.id)),
-                        "Update",
-                        false,
-                        move |this, cx| this.update_preset(&pid_update, cx),
-                        cx,
-                    ))
-                    .child(button(
-                        SharedString::from(format!("outfit-rename-{}", preset.id)),
-                        "Rename",
-                        false,
-                        move |this, cx| {
-                            if let Some(f) = this.local.fields.get(FIELD_PRESET_RENAME).cloned() {
-                                f.update(cx, |e, _| e.set_text(&cur_name));
-                            }
-                            this.local.editing_preset_id = Some(pid_rename.clone());
-                            cx.notify();
-                        },
-                        cx,
-                    ))
-                    .child(danger_button(
-                        SharedString::from(format!("outfit-del-{}", preset.id)),
-                        "Delete",
-                        move |this, cx| this.delete_preset(&pid_del, cx),
-                        cx,
-                    )),
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                uniform_action_button(
+                                    SharedString::from(format!("outfit-equip-{}", preset.id)),
+                                    if is_active { "Equipped" } else { "Equip" },
+                                    !is_active,
+                                    false,
+                                    move |this, cx| this.apply_preset(&pid_equip, cx),
+                                    cx,
+                                )
+                                .flex_1()
+                                .min_w_0()
+                                .h(px(30.)),
+                            )
+                            .child(
+                                uniform_action_button(
+                                    SharedString::from(format!("outfit-share-{}", preset.id)),
+                                    "Equip & Share",
+                                    false,
+                                    false,
+                                    move |this, cx| this.apply_and_share_preset(&pid_share, cx),
+                                    cx,
+                                )
+                                .flex_1()
+                                .min_w_0()
+                                .h(px(30.)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                uniform_action_button(
+                                    SharedString::from(format!("outfit-update-{}", preset.id)),
+                                    "Update",
+                                    false,
+                                    false,
+                                    move |this, cx| this.update_preset(&pid_update, cx),
+                                    cx,
+                                )
+                                .flex_1()
+                                .min_w_0()
+                                .h(px(28.)),
+                            )
+                            .child(
+                                uniform_action_button(
+                                    SharedString::from(format!("outfit-rename-{}", preset.id)),
+                                    "Rename",
+                                    false,
+                                    false,
+                                    move |this, cx| {
+                                        if let Some(f) =
+                                            this.local.fields.get(FIELD_PRESET_RENAME).cloned()
+                                        {
+                                            f.update(cx, |e, _| e.set_text(&cur_name));
+                                        }
+                                        this.local.editing_preset_id = Some(pid_rename.clone());
+                                        cx.notify();
+                                    },
+                                    cx,
+                                )
+                                .flex_1()
+                                .min_w_0()
+                                .h(px(28.)),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("outfit-del-{}", preset.id)))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h(px(28.))
+                                    .px(px(6.))
+                                    .rounded(px(7.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .cursor_pointer()
+                                    .bg(rgba(0xda373c26))
+                                    .hover(|s| s.bg(rgba(0xda373c55)))
+                                    .text_color(rgba(0xff8c90ff))
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight(600.))
+                                    .child(div().truncate().child("Delete"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.delete_preset(&pid_del, cx)
+                                    })),
+                            ),
+                    ),
             );
 
             card = card.child(body);
@@ -3660,7 +3947,7 @@ impl Root {
             "https://example.com/banner.gif",
             "New outfit name",
             "https://example.com/avatar.gif",
-            "Filter friends by name, server, or item…",
+            "Filter by name, server, or item...",
         ];
         if self.local.fields.len() < FIELD_PROMPTS.len() {
             let start = self.local.fields.len();
@@ -3807,10 +4094,10 @@ impl Root {
                                     .w_full()
                                     .flex()
                                     .justify_center()
-                                    .pb(px(36.))
+                                    .pb(px(56.))
                                     .child(div().w_full().max_w(px(960.)).child(content)),
                             )
-                            .child(div().w_full().h(px(1.))),
+                            .child(div().flex_none().w_full().h(px(20.))),
                     )
                     .child(scrollbar::vertical(scroll, scrollbar::THIN, false, None))
                     .into_any_element()

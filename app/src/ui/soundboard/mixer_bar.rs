@@ -185,6 +185,7 @@ pub(in crate::ui) fn render_mixer_bar<V: 'static>(
                         } else {
                             rgba(0xFFFF_FFCC).into()
                         })
+                        .tooltip(|_, cx| cx.new(|_| ActionTooltip("Stop all playing sounds")).into())
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
@@ -236,6 +237,9 @@ pub(in crate::ui) fn render_mixer_bar<V: 'static>(
                             rgba(0x57F2_87FF)
                         } else {
                             color("--text-default")
+                        })
+                        .tooltip(|_, cx| {
+                            cx.new(|_| ActionTooltip("Toggle Single / Overlap playback")).into()
                         })
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -292,6 +296,9 @@ pub(in crate::ui) fn render_mixer_bar<V: 'static>(
                             color("--text-strong")
                         } else {
                             color("--text-muted")
+                        })
+                        .tooltip(|_, cx| {
+                            cx.new(|_| ActionTooltip("Toggle global soundboard hotkeys")).into()
                         })
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, window, cx| {

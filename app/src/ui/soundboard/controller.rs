@@ -2594,14 +2594,40 @@ impl Root {
                 cx.notify();
             }
             SoundboardUiAction::StartAddCategory => {
+                self.soundboard.private.renaming_category = None;
+                self.soundboard.private.rename_category_editor = None;
                 let ed = cx.new(|cx| {
                     let mut ed = Editor::search(crate::ui::editor_style(), cx);
                     ed.set_keeps_text(true);
                     ed.set_placeholder("Category".to_owned());
                     ed
                 });
+                let sub = cx.subscribe(&ed, |this, ed, event: &EditorEvent, cx| match event {
+                    EditorEvent::Submit(_) => {
+                        let name = ed.read(cx).text().trim().to_owned();
+                        if !name.is_empty()
+                            && let Some(added) =
+                                store::add_category(&mut this.soundboard.private.library, &name)
+                        {
+                            this.soundboard.private.selected_category = added;
+                            this.save_private_library();
+                        }
+                        this.soundboard.private.adding_category = false;
+                        this.soundboard.private.new_category_editor = None;
+                        this.soundboard.private.new_category_sub = None;
+                        cx.notify();
+                    }
+                    EditorEvent::Cancel => {
+                        this.soundboard.private.adding_category = false;
+                        this.soundboard.private.new_category_editor = None;
+                        this.soundboard.private.new_category_sub = None;
+                        cx.notify();
+                    }
+                    EditorEvent::Edited => {}
+                });
                 window.focus(&gpui::Focusable::focus_handle(ed.read(cx), cx), cx);
                 self.soundboard.private.new_category_editor = Some(ed);
+                self.soundboard.private.new_category_sub = Some(sub);
                 self.soundboard.private.adding_category = true;
                 cx.notify();
             }
@@ -2614,6 +2640,124 @@ impl Root {
                 }
                 self.soundboard.private.adding_category = false;
                 self.soundboard.private.new_category_editor = None;
+                self.soundboard.private.new_category_sub = None;
+                cx.notify();
+            }
+            SoundboardUiAction::CancelAddCategory => {
+                self.soundboard.private.adding_category = false;
+                self.soundboard.private.new_category_editor = None;
+                self.soundboard.private.new_category_sub = None;
+                cx.notify();
+            }
+            SoundboardUiAction::DeleteCategory(name) => {
+                if store::delete_category(&mut self.soundboard.private.library, &name) {
+                    if self
+                        .soundboard
+                        .private
+                        .selected_category
+                        .eq_ignore_ascii_case(&name)
+                    {
+                        self.soundboard.private.selected_category = "All".to_owned();
+                    }
+                    if self
+                        .soundboard
+                        .private
+                        .renaming_category
+                        .as_deref()
+                        .is_some_and(|r| r.eq_ignore_ascii_case(&name))
+                    {
+                        self.soundboard.private.renaming_category = None;
+                        self.soundboard.private.rename_category_editor = None;
+                    }
+                    self.save_private_library();
+                    self.show_toast(
+                        "Category removed (sounds kept in Memes)".to_owned(),
+                        ToastIcon::Bookmark,
+                        cx,
+                    );
+                    cx.notify();
+                }
+            }
+            SoundboardUiAction::StartRenameCategory(old_name) => {
+                if crate::soundboard::contract::is_builtin_category(&old_name) {
+                    return;
+                }
+                self.soundboard.private.adding_category = false;
+                self.soundboard.private.new_category_editor = None;
+                self.soundboard.private.new_category_sub = None;
+                let initial = old_name.clone();
+                let ed = cx.new(|cx| {
+                    let mut ed = Editor::search(crate::ui::editor_style(), cx);
+                    ed.set_keeps_text(true);
+                    ed.set_placeholder("Rename category".to_owned());
+                    ed.set_text(&initial);
+                    ed
+                });
+                let old_for_sub = old_name.clone();
+                let sub = cx.subscribe(&ed, move |this, ed, event: &EditorEvent, cx| {
+                    match event {
+                        EditorEvent::Submit(_) => {
+                            let new_name = ed.read(cx).text().trim().to_owned();
+                            if let Some(renamed) = store::rename_category(
+                                &mut this.soundboard.private.library,
+                                &old_for_sub,
+                                &new_name,
+                            ) {
+                                if this
+                                    .soundboard
+                                    .private
+                                    .selected_category
+                                    .eq_ignore_ascii_case(&old_for_sub)
+                                {
+                                    this.soundboard.private.selected_category = renamed;
+                                }
+                                this.save_private_library();
+                            }
+                            this.soundboard.private.renaming_category = None;
+                            this.soundboard.private.rename_category_editor = None;
+                            cx.notify();
+                        }
+                        EditorEvent::Cancel => {
+                            this.soundboard.private.renaming_category = None;
+                            this.soundboard.private.rename_category_editor = None;
+                            cx.notify();
+                        }
+                        EditorEvent::Edited => {}
+                    }
+                });
+                window.focus(&gpui::Focusable::focus_handle(ed.read(cx), cx), cx);
+                self.soundboard.private.renaming_category = Some(old_name);
+                self.soundboard.private.rename_category_editor = Some((ed, sub));
+                cx.notify();
+            }
+            SoundboardUiAction::RenameCategory { old_name, new_name } => {
+                if let Some(renamed) = store::rename_category(
+                    &mut self.soundboard.private.library,
+                    &old_name,
+                    &new_name,
+                ) {
+                    if self
+                        .soundboard
+                        .private
+                        .selected_category
+                        .eq_ignore_ascii_case(&old_name)
+                    {
+                        self.soundboard.private.selected_category = renamed;
+                    }
+                    self.save_private_library();
+                }
+                self.soundboard.private.renaming_category = None;
+                self.soundboard.private.rename_category_editor = None;
+                cx.notify();
+            }
+            SoundboardUiAction::CancelRenameCategory => {
+                self.soundboard.private.renaming_category = None;
+                self.soundboard.private.rename_category_editor = None;
+                cx.notify();
+            }
+            SoundboardUiAction::ToggleCallSoundsExpanded => {
+                self.soundboard.private.call_sounds_expanded =
+                    !self.soundboard.private.call_sounds_expanded;
                 cx.notify();
             }
             SoundboardUiAction::ExportFile(id) => self.export_private_sound(&id, cx),

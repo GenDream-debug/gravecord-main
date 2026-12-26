@@ -365,6 +365,15 @@ pub const ONLINE_CATEGORIES: &[&str] = &[
 /// Default built-in categories shown in the Private Soundboard popout.
 pub const DEFAULT_CATEGORIES: &[&str] = &["Memes", "Reactions", "Clips"];
 
+/// Returns true for built-in protected categories (`"All"` and [`DEFAULT_CATEGORIES`]).
+pub fn is_builtin_category(name: &str) -> bool {
+    let clean = name.trim();
+    clean.eq_ignore_ascii_case("All")
+        || DEFAULT_CATEGORIES
+            .iter()
+            .any(|c| c.eq_ignore_ascii_case(clean))
+}
+
 /// Supported audio and video-clip file extensions for import, drag-and-drop, and sharing.
 pub const SUPPORTED_AUDIO_EXTENSIONS: &[&str] = &[
     "mp3", "wav", "ogg", "opus", "flac", "m4a", "aac", "webm", "mp4", "m4v", "mov", "mkv",
@@ -983,6 +992,15 @@ pub enum SoundboardUiAction {
     SelectCategory(String),
     StartAddCategory,
     AddCategory(String),
+    CancelAddCategory,
+    DeleteCategory(String),
+    StartRenameCategory(String),
+    RenameCategory {
+        old_name: String,
+        new_name: String,
+    },
+    CancelRenameCategory,
+    ToggleCallSoundsExpanded,
     ExportFile(PrivateSoundId),
     SaveEdit(PrivateSoundEditDraft),
     SetMixMode(SoundboardMixMode),
