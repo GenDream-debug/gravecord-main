@@ -1022,6 +1022,7 @@ fn only_a_setup_signed_with_the_release_key_for_the_offered_version_passes() {
     assert!(check(&forged, &public).is_err());
     // The release key built into the app is a valid Ed25519 key.
     assert!(ed25519_dalek::VerifyingKey::from_bytes(&crate::release_key::PUBLIC_KEY).is_ok());
+    assert!(ed25519_dalek::VerifyingKey::from_bytes(&crate::fork_release_key::FORK_PUBLIC_KEY).is_ok());
 }
 
 /// A setup signed with Authenticode after packaging (`dc_release::authenticode`): the certificate table after the

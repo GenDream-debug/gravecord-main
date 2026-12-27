@@ -256,6 +256,113 @@ pub fn load(path: &Path) -> Result<Loaded> {
     }
 }
 
+/// Returns true if a relative path under `app/assets/` is allowed in release payloads.
+pub fn is_allowed_asset_rel(rel: &str) -> bool {
+    let lower = rel.replace('\\', "/").to_ascii_lowercase();
+    let parts: Vec<&str> = lower.split('/').collect();
+    let Some(&name) = parts.last() else {
+        return false;
+    };
+    if name.is_empty()
+        || name == "storage.json"
+        || name == "storage.json.bak"
+        || name.starts_with(".env")
+        || name.ends_with(".exe")
+        || name.ends_with(".pdb")
+        || name.ends_with(".log")
+        || name.ends_with(".db")
+        || name.ends_with(".db-wal")
+        || name.ends_with(".db-shm")
+        || name.ends_with(".sqlite")
+        || name.ends_with(".sqlite3")
+        || name.ends_with(".bak")
+    {
+        return false;
+    }
+    const FORBIDDEN_DIRS: &[&str] = &[
+        "local_cosmetics_cache",
+        "private_soundboard",
+        "sessions",
+        "session",
+        "tokens",
+        "auth",
+        "cache",
+        "banners",
+        "logs",
+    ];
+    !parts.iter().any(|p| FORBIDDEN_DIRS.contains(p))
+}
+
+/// Returns true if a root-level DLL filename is an allowed VC++ 14.x x64 runtime DLL.
+pub fn is_allowed_runtime_dll(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".dll")
+        && (lower.starts_with("vcruntime140")
+            || lower.starts_with("msvcp140")
+            || lower == "concrt140.dll"
+            || lower == "vccorlib140.dll")
+}
+
+/// Collects the validated release payload: `gravecord.exe`, optional `LICENSE`, optional allowed VC++ runtime DLLs
+/// from `runtime_dir`, and filtered `app/assets/**`.
+pub fn collect_validated(
+    exe: &Path,
+    assets: &Path,
+    license: Option<&Path>,
+    runtime_dir: Option<&Path>,
+) -> Result<Vec<Entry>> {
+    let mut entries = vec![Entry {
+        path: "gravecord.exe".into(),
+        data: std::fs::read(exe)?,
+    }];
+    if let Some(license_path) = license
+        && license_path.is_file()
+    {
+        entries.push(Entry {
+            path: "LICENSE".into(),
+            data: std::fs::read(license_path)?,
+        });
+    }
+    if let Some(dir) = runtime_dir
+        && dir.is_dir()
+    {
+        let mut dlls = Vec::new();
+        for item in std::fs::read_dir(dir)? {
+            let path = item?.path();
+            if path.is_file()
+                && let Some(name) = path.file_name().and_then(|n| n.to_str())
+                && is_allowed_runtime_dll(name)
+            {
+                dlls.push((name.to_owned(), path));
+            }
+        }
+        dlls.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
+        for (name, path) in dlls {
+            entries.push(Entry {
+                path: name,
+                data: std::fs::read(&path)?,
+            });
+        }
+    }
+    let mut files = Vec::new();
+    walk(assets, &mut files)?;
+    files.sort();
+    for file in files {
+        let relative = file
+            .strip_prefix(assets)?
+            .to_string_lossy()
+            .replace('\\', "/");
+        if !is_allowed_asset_rel(&relative) {
+            continue;
+        }
+        entries.push(Entry {
+            path: format!("app/assets/{relative}"),
+            data: std::fs::read(&file)?,
+        });
+    }
+    Ok(entries)
+}
+
 /// Collects `gravecord.exe` and every file under `app/assets` for the payload.
 pub fn collect(exe: &Path, assets: &Path) -> Result<Vec<Entry>> {
     let mut entries = vec![Entry {
@@ -480,5 +587,38 @@ mod tests {
         assert_eq!(loaded.stub, stub);
         assert_eq!(dc_release::authenticode::table(&loaded.stub), None);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn collect_validated_filters_forbidden_assets_and_allows_runtime_dlls() {
+        let dir = std::env::temp_dir().join(format!("gc-payload-validated-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let assets = dir.join("assets");
+        let rt = dir.join("rt");
+        std::fs::create_dir_all(assets.join("icons")).unwrap();
+        std::fs::create_dir_all(assets.join("private_soundboard")).unwrap();
+        std::fs::create_dir_all(&rt).unwrap();
+        let exe = dir.join("gravecord.exe");
+        let license = dir.join("LICENSE");
+        std::fs::write(&exe, b"MZ-app").unwrap();
+        std::fs::write(&license, b"GPL-3.0").unwrap();
+        std::fs::write(assets.join("icons/ok.svg"), b"<svg/>").unwrap();
+        std::fs::write(assets.join("gravecord.exe"), b"nested").unwrap();
+        std::fs::write(assets.join("storage.json"), b"{}").unwrap();
+        std::fs::write(assets.join("private_soundboard/a.ogg"), b"x").unwrap();
+        std::fs::write(rt.join("vcruntime140.dll"), b"dll").unwrap();
+        std::fs::write(rt.join("evil.dll"), b"no").unwrap();
+
+        let entries = collect_validated(&exe, &assets, Some(&license), Some(&rt)).unwrap();
+        let paths: Vec<&str> = entries.iter().map(|e| e.path.as_str()).collect();
+        assert!(paths.contains(&"gravecord.exe"));
+        assert!(paths.contains(&"LICENSE"));
+        assert!(paths.contains(&"vcruntime140.dll"));
+        assert!(paths.contains(&"app/assets/icons/ok.svg"));
+        assert!(!paths.contains(&"evil.dll"));
+        assert!(!paths.contains(&"app/assets/gravecord.exe"));
+        assert!(!paths.contains(&"app/assets/storage.json"));
+        assert!(!paths.contains(&"app/assets/private_soundboard/a.ogg"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

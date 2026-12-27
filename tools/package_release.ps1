@@ -1,6 +1,8 @@
 param(
     [string]$Version = "",
-    [string]$OutDir = "dist"
+    [string]$OutDir = "dist",
+    [string]$PrebuiltApp = "",
+    [switch]$SkipSums
 )
 
 $ErrorActionPreference = "Stop"
@@ -51,13 +53,37 @@ if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
     throw "NASM was not found on PATH; cannot build release with assembly enabled"
 }
 
-$vcvars = "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
-if (Test-Path $vcvars) {
-    cmd /c "`"$vcvars`" >nul && cargo +stable build -p gravecord --release --locked"
+$appSourceExe = ""
+if ($PrebuiltApp) {
+    $resolvedApp = (Resolve-Path $PrebuiltApp).Path
+    if (-not (Test-Path $resolvedApp -PathType Leaf)) {
+        throw "PrebuiltApp not found: $PrebuiltApp"
+    }
+    $appBytes = [System.IO.File]::ReadAllBytes($resolvedApp)
+    if ($appBytes.Length -lt 64 -or $appBytes[0] -ne 0x4D -or $appBytes[1] -ne 0x5A) {
+        throw "PrebuiltApp is not a valid PE (missing MZ header): $resolvedApp"
+    }
+    $peOffset = [BitConverter]::ToInt32($appBytes, 0x3C)
+    if ($peOffset -lt 0 -or ($peOffset + 6) -gt $appBytes.Length) {
+        throw "PrebuiltApp has invalid PE header offset: $resolvedApp"
+    }
+    $peSig = [BitConverter]::ToUInt32($appBytes, $peOffset)
+    $machine = [BitConverter]::ToUInt16($appBytes, $peOffset + 4)
+    if ($peSig -ne 0x00004550 -or $machine -ne 0x8664) {
+        throw "PrebuiltApp is not a valid x64 AMD64 PE (sig=0x$($peSig.ToString('X')), machine=0x$($machine.ToString('X')))"
+    }
+    $appSourceExe = $resolvedApp
+    Write-Host "Using verified prebuilt x64 binary: $appSourceExe" -ForegroundColor Cyan
 } else {
-    cargo +stable build -p gravecord --release --locked
+    $vcvars = "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
+    if (Test-Path $vcvars) {
+        cmd /c "`"$vcvars`" >nul && cargo +stable build -p gravecord --release --locked"
+    } else {
+        cargo +stable build -p gravecord --release --locked
+    }
+    if ($LASTEXITCODE -ne 0) { throw "Release build failed with exit code $LASTEXITCODE" }
+    $appSourceExe = Join-Path $repoRoot "target\release\gravecord.exe"
 }
-if ($LASTEXITCODE -ne 0) { throw "Release build failed with exit code $LASTEXITCODE" }
 
 $distRoot = Join-Path $repoRoot $OutDir
 $stageDir = Join-Path $distRoot "Gravecord-windows-x64-portable"
@@ -68,7 +94,7 @@ if (Test-Path $stageDir) { Remove-Item $stageDir -Recurse -Force }
 if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
 New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
 
-Copy-Item (Join-Path $repoRoot "target\release\gravecord.exe") (Join-Path $stageDir "gravecord.exe") -Force
+Copy-Item $appSourceExe (Join-Path $stageDir "gravecord.exe") -Force
 Copy-Item (Join-Path $repoRoot "LICENSE") (Join-Path $stageDir "LICENSE") -Force
 
 $assetsDst = Join-Path $stageDir "app\assets"
@@ -232,15 +258,19 @@ try {
 
 $zipHash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
 $exeHash = (Get-FileHash (Join-Path $stageDir "gravecord.exe") -Algorithm SHA256).Hash.ToLowerInvariant()
-@(
-    "$zipHash  Gravecord-windows-x64-portable.zip"
-    "$exeHash  gravecord.exe"
-) | Set-Content -Path $sumsPath -Encoding ASCII
+if (-not $SkipSums) {
+    @(
+        "$zipHash  Gravecord-windows-x64-portable.zip"
+        "$exeHash  gravecord.exe"
+    ) | Set-Content -Path $sumsPath -Encoding ASCII
+}
 
 Write-Host ""
 Write-Host "Release artifacts ready in ${distRoot}:" -ForegroundColor Green
 Write-Host "  - Gravecord-windows-x64-portable.zip ($zipHash)"
-Write-Host "  - SHA256SUMS.txt"
+if (-not $SkipSums) {
+    Write-Host "  - SHA256SUMS.txt"
+}
 Write-Host ""
 Write-Host "Publish to GitHub with:" -ForegroundColor Yellow
 Write-Host "  gh release create $Version `"$zipPath`" `"$sumsPath`" --repo GenDream-debug/gravecord-main --title `"Gravecord $Version`" --generate-notes"

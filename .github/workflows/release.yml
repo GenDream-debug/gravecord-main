@@ -1,4 +1,4 @@
-name: Release Windows Portable
+name: Release Windows
 
 on:
   push:
@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing release tag (e.g. v0.6.12 or build-20261217)'
+        description: 'Existing release tag (e.g. v0.6.24 or build-20261227)'
         required: true
         type: string
       run_tests:
@@ -23,7 +23,7 @@ on:
         default: false
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   SCCACHE_GHA_ENABLED: 'true'
@@ -39,6 +39,19 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Check fork signing secret readiness
+        shell: pwsh
+        env:
+          FORK_KEY: ${{ secrets.GRAVECORD_FORK_RELEASE_SIGNING_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:FORK_KEY)) {
+            throw "Missing required CI secret: GRAVECORD_FORK_RELEASE_SIGNING_KEY"
+          }
+          if ($env:FORK_KEY.Trim().Length -ne 64) {
+            throw "GRAVECORD_FORK_RELEASE_SIGNING_KEY must be exactly 64 hex characters."
+          }
+          Write-Host "Fork signing secret is present and well-formed."
 
       - name: Resolve and validate release tag
         shell: pwsh
@@ -65,15 +78,24 @@ jobs:
             git checkout --detach "$commit"
             if ($LASTEXITCODE -ne 0) { throw "Failed to checkout tag commit '$commit'" }
           }
+          $pkgVersion = ""
+          $cargoToml = Get-Content "app/Cargo.toml" -Raw
+          if ($cargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
+            $pkgVersion = $Matches[1]
+          }
+          if (-not $pkgVersion) { throw "No version found in app/Cargo.toml" }
           if ($tag -match '^v(\d+\.\d+\.\d+)$') {
             $expected = $Matches[1]
-            $cargoToml = Get-Content "app/Cargo.toml" -Raw
-            if ($cargoToml -notmatch '(?m)^version\s*=\s*"([^"]+)"' -or $Matches[1] -ne $expected) {
-              throw "app/Cargo.toml version does not match stable tag '$tag'."
+            if ($pkgVersion -ne $expected) {
+              throw "app/Cargo.toml version '$pkgVersion' does not match stable tag '$tag'."
             }
           }
+          $commit = (git rev-parse HEAD).Trim()
           "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Host "Validated release tag: $tag (HEAD=$(git rev-parse HEAD))"
+          "RELEASE_VERSION=$pkgVersion" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "GRAVECORD_BUILD_COMMIT=$commit" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "GRAVECORD_BUILD_DIRTY=0" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Validated release tag: $tag (version=$pkgVersion, HEAD=$commit)"
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -253,28 +275,67 @@ jobs:
             Write-Host "Matched $matched test(s) for -p $Package ($($Filters -join ', '))" -ForegroundColor Green
           }
 
-          $extra = @("C:\Program Files\NASM", "$env:LOCALAPPDATA\bin\NASM") | Where-Object { Test-Path $_ }
-          if ($extra.Count -gt 0) {
-            $env:PATH = ($extra -join ";") + ";" + $env:PATH
-            foreach ($dir in $extra) {
-              $dir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-            }
-          }
+          Invoke-CheckedCargoTest -Package "dc-overlay" -TargetArgs @("--lib") -Filters @("overlay")
+          Invoke-CheckedCargoTest -Package "dc-voice" -TargetArgs @("--lib") -Filters @("voice_fx")
+          Invoke-CheckedCargoTest -Package "dc-setup" -TargetArgs @("--lib") -Filters @("collect_validated")
+          Invoke-CheckedCargoTest -Package "gravecord" -TargetArgs @("--bin", "gravecord") -Filters @("voice_fx", "updater", "overlay")
 
-          Invoke-CheckedCargoTest -Package "dc-voice" -TargetArgs @("--lib") -Filters @("try_send_soundboard_pcm", "suppress_mic_zeros_speech")
-          Invoke-CheckedCargoTest -Package "gravecord" -TargetArgs @("--bin", "gravecord") -Filters @("call_event", "poll_cache_within", "startup_input_completes_before_stalled", "background_batch_", "corrupt_cache_files", "allowlist_permits_only_expected_runtime_files")
-
-      - name: Build & package portable archive
+      - name: Build single release application binary
         shell: pwsh
         run: |
           $env:GRAVECORD_BUILD_TAG = $env:RELEASE_TAG
-          .\tools\package_release.ps1 -Version $env:RELEASE_TAG -OutDir dist
+          $env:GRAVECORD_BUILD_VERSION = $env:RELEASE_VERSION
+          cargo +stable build -p gravecord --release --locked
+          if ($LASTEXITCODE -ne 0) { throw "Release build of gravecord failed ($LASTEXITCODE)" }
+          $appExe = "target\release\gravecord.exe"
+          if (-not (Test-Path $appExe)) { throw "Missing $appExe" }
+          $appHash = (Get-FileHash $appExe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "APP_EXE_SHA256=$appHash" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Single release gravecord.exe built (SHA-256=$appHash)"
 
-      - name: Audit portable archive and SHA256SUMS.txt
+      - name: Build static-CRT setup stub
         shell: pwsh
         run: |
+          $env:RUSTFLAGS = "-C target-feature=+crt-static"
+          cargo +stable build -p dc-setup --release --locked --target-dir target/setup-stub
+          if ($LASTEXITCODE -ne 0) { throw "Setup stub build failed ($LASTEXITCODE)" }
+          if (-not (Test-Path "target\setup-stub\release\gravecord-setup.exe")) {
+            throw "Missing target\setup-stub\release\gravecord-setup.exe"
+          }
+
+      - name: Package portable archive from single build
+        shell: pwsh
+        run: |
+          $env:GRAVECORD_BUILD_TAG = $env:RELEASE_TAG
+          .\tools\package_release.ps1 -Version $env:RELEASE_TAG -OutDir dist -PrebuiltApp target\release\gravecord.exe -SkipSums
+
+      - name: Package and sign Windows Setup from single build
+        shell: pwsh
+        env:
+          GRAVECORD_FORK_RELEASE_SIGNING_KEY: ${{ secrets.GRAVECORD_FORK_RELEASE_SIGNING_KEY }}
+        run: |
+          cargo +stable run -p xtask --locked -- package --fork-ci `
+            --prebuilt-app target\release\gravecord.exe `
+            --stub target\setup-stub\release\gravecord-setup.exe `
+            --runtime-dir dist\Gravecord-windows-x64-portable `
+            --out dist\gravecord-setup.exe `
+            --version $env:RELEASE_VERSION `
+            --channel stable
+          if ($LASTEXITCODE -ne 0) { throw "Fork CI setup packaging failed ($LASTEXITCODE)" }
+
+      - name: Verify both packages and write unified SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          cargo +stable run -p xtask --locked -- package --verify-setup `
+            dist\gravecord-setup.exe `
+            --version $env:RELEASE_VERSION `
+            --channel stable `
+            --expected-exe-sha256 $env:APP_EXE_SHA256
+          if ($LASTEXITCODE -ne 0) { throw "Setup verification failed ($LASTEXITCODE)" }
+
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $zipPath = "dist/Gravecord-windows-x64-portable.zip"
+          $setupPath = "dist/gravecord-setup.exe"
           $sumsPath = "dist/SHA256SUMS.txt"
           $dllAllowPattern = '^(vcruntime140.*\.dll|msvcp140.*\.dll|concrt140\.dll|vccorlib140\.dll)$'
 
@@ -317,7 +378,6 @@ jobs:
             if (-not $hasExe -or -not $hasLicense -or -not $hasVcRuntime -or -not $hasAssets) {
               throw "Missing required files in release zip (exe=$hasExe, license=$hasLicense, vcruntime=$hasVcRuntime, assets=$hasAssets)."
             }
-
             if (Test-Path $extractDir) { Remove-Item $extractDir -Recurse -Force }
             New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
             $exeEntry = $zip.Entries | Where-Object { $_.FullName -eq 'gravecord.exe' } | Select-Object -First 1
@@ -327,240 +387,108 @@ jobs:
             $zip.Dispose()
           }
 
-          $actualZipHash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-          $actualExeHash = (Get-FileHash $extractedExe -Algorithm SHA256).Hash.ToLowerInvariant()
-          $sums = Get-Content $sumsPath
-          if (-not ($sums -contains "$actualZipHash  Gravecord-windows-x64-portable.zip")) {
-            throw "SHA256SUMS.txt does not match zip hash ($actualZipHash)."
+          $extractedExeHash = (Get-FileHash $extractedExe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($extractedExeHash -ne $env:APP_EXE_SHA256) {
+            throw "Portable zip gravecord.exe hash ($extractedExeHash) does not match single build ($($env:APP_EXE_SHA256))."
           }
-          if (-not ($sums -contains "$actualExeHash  gravecord.exe")) {
-            throw "SHA256SUMS.txt does not match extracted gravecord.exe hash ($actualExeHash)."
-          }
-          Write-Host "Archive & SHA256 audit passed (zip=$actualZipHash, exe=$actualExeHash)."
 
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+          $setupHash = (Get-FileHash $setupPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $zipHash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          @(
+            "$setupHash  gravecord-setup.exe"
+            "$zipHash  Gravecord-windows-x64-portable.zip"
+          ) | Set-Content -Path $sumsPath -Encoding ASCII
+
+          Write-Host "Dual-package audit PASSED:"
+          Write-Host "  single gravecord.exe : $($env:APP_EXE_SHA256)"
+          Write-Host "  gravecord-setup.exe  : $setupHash"
+          Write-Host "  portable zip         : $zipHash"
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: ${{ env.RELEASE_TAG }}
-          generate_release_notes: true
-          files: |
+          name: gravecord-release-assets
+          if-no-files-found: error
+          path: |
+            dist/gravecord-setup.exe
             dist/Gravecord-windows-x64-portable.zip
             dist/SHA256SUMS.txt
 
-  startup-benchmark:
-    if: inputs.run_benchmark == true
+      - name: sccache stats
+        if: always()
+        shell: pwsh
+        run: sccache --show-stats
+
+  publish-release:
+    needs: build-windows-x64
     runs-on: windows-latest
-    continue-on-error: true
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
+      - name: Download verified release artifacts
+        uses: actions/download-artifact@v4
         with:
-          fetch-depth: 0
+          name: gravecord-release-assets
+          path: dist
 
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install NASM
+      - name: Create draft, publish, and verify downloaded assets
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
         run: |
-          choco install nasm -y
-          $extra = @("C:\Program Files\NASM", "$env:LOCALAPPDATA\bin\NASM") | Where-Object { Test-Path $_ }
-          foreach ($dir in $extra) {
-            $dir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-          }
-
-      - name: Prepare vendored GPUI (pinned Zed commit + patch)
-        shell: bash
-        run: |
-          rm -rf vendor/zed
-          git init vendor/zed
-          git -C vendor/zed remote add origin https://github.com/zed-industries/zed
-          git -C vendor/zed fetch --depth 1 origin b5cd310b3b54dfc659fcc06453e6358843dfe216
-          git -C vendor/zed checkout FETCH_HEAD
-          git -C vendor/zed apply "$GITHUB_WORKSPACE/patches/gpui.patch"
-
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.11
-
-      - name: Cache Cargo registry and git dependencies
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-          key: cargo-deps-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            cargo-deps-${{ runner.os }}-
-
-      - name: Configure LLVM lld-link linker
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $lldPath = $null
-          $cmd = Get-Command lld-link -ErrorAction SilentlyContinue
-          if ($cmd) {
-            $lldPath = $cmd.Source
-          }
-          if (-not $lldPath) {
-            $candidates = New-Object System.Collections.Generic.List[string]
-            $candidates.Add("C:\Program Files\LLVM\bin\lld-link.exe")
-            $candidates.Add("C:\Program Files (x86)\LLVM\bin\lld-link.exe")
-            $vsWhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
-            if (Test-Path $vsWhere) {
-              & $vsWhere -products * -property installationPath 2>$null | ForEach-Object {
-                if ($_) {
-                  $candidates.Add((Join-Path $_.Trim() "VC\Tools\Llvm\x64\bin\lld-link.exe"))
-                }
-              }
-            }
-            $vsGlob = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\*\*\VC\Tools\Llvm\x64\bin\lld-link.exe" -ErrorAction SilentlyContinue
-            foreach ($item in $vsGlob) {
-              $candidates.Add($item.FullName)
-            }
-            foreach ($cand in $candidates) {
-              if ($cand -and (Test-Path $cand)) {
-                $lldPath = $cand
-                break
-              }
-            }
-          }
-          if (-not $lldPath) {
-            Write-Host "::warning::lld-link not found on runner; falling back to default MSVC link.exe."
-            exit 0
-          }
-          $lldDir = Split-Path -Parent $lldPath
-          $pathParts = @($env:PATH -split ';' | Where-Object { $_ })
-          if ($pathParts -notcontains $lldDir) {
-            $env:PATH = "$lldDir;$env:PATH"
-            $lldDir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-          }
-          $prevEap = $ErrorActionPreference
-          try {
-            $ErrorActionPreference = 'Continue'
-            $ver = & lld-link --version 2>&1
-            $code = $LASTEXITCODE
-          } finally {
-            $ErrorActionPreference = $prevEap
-          }
-          if ($code -ne 0) {
-            Write-Host "::warning::lld-link found at '$lldPath' but failed '--version' (exit $code); falling back to default MSVC link.exe."
-            exit 0
-          }
-          Write-Host "Using LLVM linker: $lldPath ($($ver -join ' '))"
-          $existing = if ($env:RUSTFLAGS) { $env:RUSTFLAGS.Trim() } else { "" }
-          if ($existing -notmatch '(^|\s)-C\s*linker=') {
-            $newFlags = if ($existing) { "$existing -C linker=lld-link" } else { "-C linker=lld-link" }
-            "RUSTFLAGS=$newFlags" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            Write-Host "Configured RUSTFLAGS=$newFlags"
+          if ($env:EVENT_NAME -eq 'workflow_dispatch') {
+            $tag = ($env:INPUT_TAG).Trim()
           } else {
-            Write-Host "Keeping existing linker flag in RUSTFLAGS=$existing"
+            $tag = ($env:REF_NAME).Trim()
           }
-
-      - name: Measure startup base vs candidate (isolated temp dirs)
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $baseSha = '67196a880ce0e531dbf829514df10be5d52b7814'
-          $extra = @("C:\Program Files\NASM", "$env:LOCALAPPDATA\bin\NASM") | Where-Object { Test-Path $_ }
-          if ($extra.Count -gt 0) {
-            $env:PATH = ($extra -join ";") + ";" + $env:PATH
-            foreach ($dir in $extra) {
-              $dir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-            }
-          }
-
-          function Get-Median([double[]]$values) {
-            if (-not $values -or $values.Count -eq 0) { return $null }
-            $sorted = $values | Sort-Object
-            $mid = [math]::Floor($sorted.Count / 2)
-            if ($sorted.Count % 2 -eq 1) { return [math]::Round($sorted[$mid], 1) }
-            return [math]::Round(($sorted[$mid - 1] + $sorted[$mid]) / 2.0, 1)
-          }
-
-          function Invoke-StartupRuns([string]$exe, [string]$label, [bool]$populated) {
-            $samples = New-Object System.Collections.Generic.List[double]
-            for ($i = 1; $i -le 3; $i++) {
-              $tmp = Join-Path $env:RUNNER_TEMP "gc-bench-$label-$populated-$i"
-              if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
-              $dataDir = Join-Path $tmp "gravecord"
-              New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
-              if ($populated) {
-                Set-Content -Path (Join-Path $dataDir "storage.json") -Value '{"theme":"dark"}' -Encoding utf8
-                Set-Content -Path (Join-Path $dataDir "start-messages.json") -Value '{"version":2,"channel":"1","messages":[]}' -Encoding utf8
-              }
-              $psi = New-Object System.Diagnostics.ProcessStartInfo
-              $psi.FileName = $exe
-              $psi.UseShellExecute = $false
-              $psi.EnvironmentVariables["LOCALAPPDATA"] = $tmp
-              $psi.EnvironmentVariables["GRAVECORD_CACHE"] = "1"
-              $psi.EnvironmentVariables["GRAVECORD_NO_UPDATE"] = "1"
-              $sw = [System.Diagnostics.Stopwatch]::StartNew()
-              $proc = [System.Diagnostics.Process]::Start($psi)
-              $aliveAfterWindow = $false
-              try {
-                if ($proc.WaitForInputIdle(3000)) {
-                  $sw.Stop()
-                  $aliveAfterWindow = $true
-                  $samples.Add($sw.Elapsed.TotalMilliseconds)
-                } else {
-                  Start-Sleep -Milliseconds 1500
-                  $sw.Stop()
-                  if (-not $proc.HasExited) {
-                    $aliveAfterWindow = $true
-                  }
-                }
-              } catch {
-                $sw.Stop()
-              } finally {
-                if ($proc -and -not $proc.HasExited) { $proc.Kill() }
-                $proc.Dispose()
-                Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
-              }
-              Write-Host "[$label populated=$populated run=$i] elapsed=$([math]::Round($sw.Elapsed.TotalMilliseconds,1))ms idle_ok=$aliveAfterWindow"
-            }
-            return ,($samples.ToArray())
-          }
-
-          # Build candidate (release, locked)
-          cargo +stable build -p gravecord --release --locked
-          if ($LASTEXITCODE -ne 0) { throw "Candidate benchmark build failed" }
-          $candExe = Join-Path $env:RUNNER_TEMP "gc-bench-candidate.exe"
-          Copy-Item "target/release/gravecord.exe" $candExe -Force
-
-          # Build base revision in detached worktree
-          $baseDir = Join-Path $env:RUNNER_TEMP "gc-bench-base"
-          if (Test-Path $baseDir) { Remove-Item $baseDir -Recurse -Force }
-          git worktree add --detach $baseDir $baseSha
-          if ($LASTEXITCODE -ne 0) { throw "git worktree add failed for base $baseSha" }
-          Copy-Item -Recurse -Force "vendor/zed" (Join-Path $baseDir "vendor/zed")
-          Push-Location $baseDir
-          try {
-            cargo +stable build -p gravecord --release --locked
-            if ($LASTEXITCODE -ne 0) { throw "Base benchmark build failed" }
-            $baseExe = Join-Path $env:RUNNER_TEMP "gc-bench-base.exe"
-            Copy-Item "target/release/gravecord.exe" $baseExe -Force
-          } finally {
-            Pop-Location
-          }
-
-          $candEmpty = Invoke-StartupRuns -exe $candExe -label "candidate" -populated $false
-          $candPop   = Invoke-StartupRuns -exe $candExe -label "candidate" -populated $true
-          $baseEmpty = Invoke-StartupRuns -exe $baseExe -label "base" -populated $false
-          $basePop   = Invoke-StartupRuns -exe $baseExe -label "base" -populated $true
-
-          $summary = @(
-            "### Startup Benchmark (Windows GitHub-hosted runner, synthetic isolated temp dirs)",
+          $notes = @(
+            "## Gravecord $tag",
             "",
-            "| Revision | Empty cache median (ms) | Populated cache median (ms) | Samples |",
-            "| --- | ---: | ---: | --- |",
-            "| Base ``$baseSha`` | $(Get-Median $baseEmpty) | $(Get-Median $basePop) | $($baseEmpty.Count) empty / $($basePop.Count) populated |",
-            "| Candidate ``$env:GITHUB_SHA`` | $(Get-Median $candEmpty) | $(Get-Median $candPop) | $($candEmpty.Count) empty / $($candPop.Count) populated |",
+            "- **Game Overlay**: assegnazione manuale per eseguibile completo, elenco **Games & Apps**, stato live e separazione dalla presenza Discord.",
+            "- **Voice FX**: 27 preset integrati, 10 moduli DSP zero-alloc, VoiceLab, catalogo online (`voice_fx_catalog.json`), monitor **Hear Myself**, hotkey globali e chat card `gravecord-vfx:v1:`.",
+            "- **Windows Setup & Portable**: sorgente unica `GenDream-debug/gravecord-main`, firma Ed25519 del fork, backup atomico `storage.json.bak` e verifica rigorosa PE/ZIP/SHA-256.",
             "",
-            "Note: Runner timings measure Windows process launch to ``WaitForInputIdle`` on a headless GitHub-hosted VM, not first-frame GPUI paint or real user PC performance."
-          )
-          $summary -join "`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
-          if ($candEmpty.Count -eq 0 -or $baseEmpty.Count -eq 0) {
-            Write-Host "Headless runner did not report WaitForInputIdle samples; deterministic startup tests run in build-windows-x64."
+            "### Nota di migrazione dalla prima installazione del fork",
+            "Le build precedenti che puntavano al vecchio feed o alla vecchia chiave upstream non rilevano automaticamente questo fork: installa manualmente questa release una sola volta."
+          ) -join "`n"
+
+          gh release create $tag `
+            dist/gravecord-setup.exe `
+            dist/Gravecord-windows-x64-portable.zip `
+            dist/SHA256SUMS.txt `
+            --repo $env:REPO `
+            --title "Gravecord $tag" `
+            --notes $notes `
+            --draft
+          if ($LASTEXITCODE -ne 0) { throw "Failed to create draft release $tag" }
+
+          gh release edit $tag --repo $env:REPO --draft=false
+          if ($LASTEXITCODE -ne 0) { throw "Failed to publish release $tag" }
+
+          $verifyDir = Join-Path $env:RUNNER_TEMP "gc-release-verify"
+          if (Test-Path $verifyDir) { Remove-Item $verifyDir -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $verifyDir | Out-Null
+
+          gh release download $tag --repo $env:REPO --dir $verifyDir --clobber
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download published release assets" }
+
+          $sums = Get-Content (Join-Path $verifyDir "SHA256SUMS.txt")
+          foreach ($file in @("gravecord-setup.exe", "Gravecord-windows-x64-portable.zip")) {
+            $full = Join-Path $verifyDir $file
+            if (-not (Test-Path $full) -or (Get-Item $full).Length -le 0) {
+              throw "Published asset missing or empty: $file"
+            }
+            $hash = (Get-FileHash $full -Algorithm SHA256).Hash.ToLowerInvariant()
+            if (-not ($sums -contains "$hash  $file")) {
+              throw "Published asset hash mismatch for $file ($hash)"
+            }
+            Write-Host "Verified published asset: $file ($hash, $((Get-Item $full).Length) bytes)"
           }
-          cargo +stable test -p gravecord --bin gravecord --locked -- startup_input_completes_before_stalled
-          if ($LASTEXITCODE -ne 0) { throw "Deterministic startup timing test failed" }
+          if ($sums.Count -ne 2) {
+            throw "Expected exactly 2 lines in SHA256SUMS.txt, found $($sums.Count)"
+          }
+          Write-Host "Release $tag published and verified!"

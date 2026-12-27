@@ -176,8 +176,14 @@ pub fn check(repo: &Path) -> Result<()> {
 }
 
 /// `cargo xtask package [--channel nightly] [--allow-dirty] [--portable-zip]`, or `cargo xtask package
-/// --check-update <setup>`.
+/// --check-update <setup>`, or `cargo xtask package --fork-ci ...`, or `cargo xtask package --verify-setup ...`.
 pub fn run_args(repo: &Path, args: &[&str]) -> Result<()> {
+    if args.first() == Some(&"--fork-ci") {
+        return run_fork_ci(repo, &args[1..]);
+    }
+    if args.first() == Some(&"--verify-setup") {
+        return run_verify_setup(repo, &args[1..]);
+    }
     let mut nightly = false;
     let mut allow_dirty = false;
     let mut zip = false;
@@ -196,11 +202,223 @@ pub fn run_args(repo: &Path, args: &[&str]) -> Result<()> {
             },
             other => bail!(
                 "unknown argument {other}: cargo xtask package [--check | --channel nightly | --allow-dirty | \
-                 --portable-zip | --check-update <setup>]"
+                 --portable-zip | --check-update <setup> | --fork-ci ... | --verify-setup ...]"
             ),
         }
     }
     run(repo, nightly, allow_dirty, zip)
+}
+
+const FORK_KEY_SOURCE: &str = "app/src/fork_release_key.rs";
+
+/// Reads the pinned 32-byte Ed25519 public key from `app/src/fork_release_key.rs`.
+fn committed_fork_public_key(repo: &Path) -> Result<[u8; 32]> {
+    let text = std::fs::read_to_string(repo.join(FORK_KEY_SOURCE))
+        .with_context(|| format!("could not read {FORK_KEY_SOURCE}"))?;
+    let bytes: Vec<u8> = text
+        .split("FORK_PUBLIC_KEY")
+        .nth(1)
+        .context("no FORK_PUBLIC_KEY in app/src/fork_release_key.rs")?
+        .split("0x")
+        .skip(1)
+        .map(|hex| u8::from_str_radix(hex.get(..2).unwrap_or_default(), 16))
+        .collect::<Result<_, _>>()
+        .context("the fork key source is not valid hex")?;
+    bytes
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("app/src/fork_release_key.rs does not hold 32 bytes"))
+}
+
+fn validate_x64_pe(path: &Path, label: &str) -> Result<()> {
+    let bytes = std::fs::read(path).with_context(|| format!("could not read {label} {}", path.display()))?;
+    if bytes.len() < 64 || &bytes[0..2] != b"MZ" {
+        bail!("{label} is not a valid PE (missing MZ header): {}", path.display());
+    }
+    let pe_offset = u32::from_le_bytes(bytes[0x3c..0x40].try_into().unwrap()) as usize;
+    if pe_offset + 6 > bytes.len() {
+        bail!("{label} has invalid PE header offset: {}", path.display());
+    }
+    let pe_sig = u32::from_le_bytes(bytes[pe_offset..pe_offset + 4].try_into().unwrap());
+    let machine = u16::from_le_bytes(bytes[pe_offset + 4..pe_offset + 6].try_into().unwrap());
+    if pe_sig != 0x0000_4550 || machine != 0x8664 {
+        bail!(
+            "{label} is not a valid x64 AMD64 PE (sig=0x{pe_sig:X}, machine=0x{machine:X}): {}",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+/// Packages and signs `gravecord-setup.exe` in fork CI using a prebuilt app binary, prebuilt stub,
+/// and the `GRAVECORD_FORK_RELEASE_SIGNING_KEY` environment variable. Never rebuilds or modifies repo files.
+fn run_fork_ci(repo: &Path, args: &[&str]) -> Result<()> {
+    let mut prebuilt_app: Option<PathBuf> = None;
+    let mut stub_path: Option<PathBuf> = None;
+    let mut runtime_dir: Option<PathBuf> = None;
+    let mut out_path: Option<PathBuf> = None;
+    let mut version: Option<String> = None;
+    let mut channel: String = "stable".into();
+
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match *arg {
+            "--prebuilt-app" => prebuilt_app = rest.next().map(PathBuf::from),
+            "--stub" => stub_path = rest.next().map(PathBuf::from),
+            "--runtime-dir" => runtime_dir = rest.next().map(PathBuf::from),
+            "--out" => out_path = rest.next().map(PathBuf::from),
+            "--version" => version = rest.next().map(|s| (*s).to_owned()),
+            "--channel" => {
+                let ch = rest.next().context("missing value for --channel")?;
+                if *ch != "stable" && *ch != "nightly" {
+                    bail!("unknown channel {ch:?}: expected stable or nightly");
+                }
+                channel = (*ch).to_owned();
+            }
+            other => bail!("unknown --fork-ci argument {other}"),
+        }
+    }
+
+    let prebuilt_app = prebuilt_app.context("missing --prebuilt-app")?;
+    let stub_path = stub_path.context("missing --stub")?;
+    let out_path = out_path.context("missing --out")?;
+    let version = version.context("missing --version")?;
+
+    let seed_hex = std::env::var("GRAVECORD_FORK_RELEASE_SIGNING_KEY")
+        .context("GRAVECORD_FORK_RELEASE_SIGNING_KEY is not set")?;
+    let seed = unhex(&seed_hex)
+        .context("GRAVECORD_FORK_RELEASE_SIGNING_KEY must be exactly 64 hex digits")?;
+    let key = ed25519_dalek::SigningKey::from_bytes(&seed);
+    let expected_pub = committed_fork_public_key(repo)?;
+    if key.verifying_key().as_bytes() != &expected_pub {
+        bail!("GRAVECORD_FORK_RELEASE_SIGNING_KEY does not match FORK_PUBLIC_KEY in {FORK_KEY_SOURCE}");
+    }
+
+    validate_x64_pe(&prebuilt_app, "prebuilt app")?;
+    validate_x64_pe(&stub_path, "setup stub")?;
+
+    let assets = repo.join("app/assets");
+    let license = repo.join("LICENSE");
+    let entries = payload::collect_validated(
+        &prebuilt_app,
+        &assets,
+        license.is_file().then_some(license.as_path()),
+        runtime_dir.as_deref(),
+    )?;
+    let archive = Archive {
+        version: version.clone(),
+        entries,
+    };
+
+    let mut stub = std::fs::read(&stub_path)?;
+    dc_release::authenticode::clear(&mut stub);
+    let image = payload::append(&stub, &archive)?;
+    let signed = sign(&image, &version, &channel, &key)?;
+
+    if let Some(parent) = out_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    write_replacing(&out_path, &signed)
+        .with_context(|| format!("could not write {}", out_path.display()))?;
+    println!(
+        "fork-ci setup: {} ({:.1} MiB, version={version}, channel={channel})",
+        out_path.display(),
+        signed.len() as f64 / 1048576.0
+    );
+    Ok(())
+}
+
+/// Verifies a signed fork Setup executable: Ed25519 signature against `FORK_PUBLIC_KEY`,
+/// manifest fields, embedded payload integrity, `gravecord.exe` SHA-256, required files, and allowlist.
+fn run_verify_setup(repo: &Path, args: &[&str]) -> Result<()> {
+    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+    use sha2::Digest;
+
+    let Some(&setup_arg) = args.first() else {
+        bail!("cargo xtask package --verify-setup <setup> --version <ver> --channel <ch> --expected-exe-sha256 <hex>");
+    };
+    let setup_path = Path::new(setup_arg);
+    let mut version: Option<String> = None;
+    let mut channel: String = "stable".into();
+    let mut expected_exe_sha: Option<String> = None;
+
+    let mut rest = args[1..].iter();
+    while let Some(arg) = rest.next() {
+        match *arg {
+            "--version" => version = rest.next().map(|s| (*s).to_owned()),
+            "--channel" => channel = (*rest.next().context("missing --channel")?).to_owned(),
+            "--expected-exe-sha256" => {
+                expected_exe_sha = rest.next().map(|s| s.to_ascii_lowercase())
+            }
+            other => bail!("unknown --verify-setup argument {other}"),
+        }
+    }
+    let version = version.context("missing --version")?;
+    let expected_exe_sha = expected_exe_sha.context("missing --expected-exe-sha256")?;
+
+    validate_x64_pe(setup_path, "setup")?;
+    let bytes = std::fs::read(setup_path)?;
+    let public_key = committed_fork_public_key(repo)?;
+    let (body, manifest_bytes, signature) =
+        dc_release::split_signed(&bytes).context("setup has no signed update manifest")?;
+    VerifyingKey::from_bytes(&public_key)?
+        .verify(manifest_bytes, &Signature::from_bytes(signature))
+        .context("setup signature does not verify against FORK_PUBLIC_KEY")?;
+    let manifest: serde_json::Value = serde_json::from_slice(manifest_bytes)?;
+    if manifest["version"].as_str() != Some(version.as_str()) {
+        bail!("manifest version mismatch: expected {version}, got {}", manifest["version"]);
+    }
+    if manifest["channel"].as_str() != Some(channel.as_str()) {
+        bail!("manifest channel mismatch: expected {channel}, got {}", manifest["channel"]);
+    }
+    if manifest["package"]["name"].as_str() != Some("gravecord-setup.exe") {
+        bail!("manifest package.name must be gravecord-setup.exe");
+    }
+    let actual_body_sha = hex(&dc_release::authenticode::digest(body));
+    if manifest["package"]["size"].as_u64() != Some(body.len() as u64)
+        || manifest["package"]["sha256"].as_str() != Some(actual_body_sha.as_str())
+    {
+        bail!("setup body size/sha256 does not match signed manifest");
+    }
+
+    let loaded = payload::load(setup_path)?;
+    let archive = loaded.archive.context("setup carries no embedded payload")?;
+    if archive.version != version {
+        bail!("payload archive version mismatch: expected {version}, got {}", archive.version);
+    }
+
+    let mut has_exe = false;
+    let mut has_license = false;
+    let mut has_assets = false;
+    for entry in &archive.entries {
+        let p = entry.path.replace('\\', "/");
+        let lower = p.to_ascii_lowercase();
+        if p == "gravecord.exe" {
+            let exe_sha = hex(&sha2::Sha256::digest(&entry.data));
+            if exe_sha != expected_exe_sha {
+                bail!("setup embedded gravecord.exe SHA-256 mismatch: expected {expected_exe_sha}, got {exe_sha}");
+            }
+            has_exe = true;
+        } else if lower == "license" || lower == "license.txt" {
+            has_license = true;
+        } else if let Some(rel) = p.strip_prefix("app/assets/") {
+            if !payload::is_allowed_asset_rel(rel) {
+                bail!("setup payload contains forbidden asset: {p}");
+            }
+            has_assets = true;
+        } else if !p.contains('/') && payload::is_allowed_runtime_dll(&p) {
+            // allowed runtime DLL
+        } else {
+            bail!("setup payload contains unexpected entry: {p}");
+        }
+    }
+    if !has_exe || !has_license || !has_assets {
+        bail!("setup payload missing required entries (exe={has_exe}, license={has_license}, assets={has_assets})");
+    }
+    println!(
+        "verify-setup OK: {} (version={version}, channel={channel}, exe_sha256={expected_exe_sha})",
+        setup_path.display()
+    );
+    Ok(())
 }
 
 /// The public key the app is built with, read from `app/src/release_key.rs`.

@@ -703,7 +703,7 @@ pub fn begin(started: Instant, primary: bool, carried: Carried) -> Start {
         let env = Env {
             dir: &dir,
             install_dir: &install_dir,
-            public_key: &crate::release_key::PUBLIC_KEY,
+            public_key: &crate::fork_release_key::FORK_PUBLIC_KEY,
             current: &current,
             channel,
             carried: &carried,
@@ -745,7 +745,7 @@ pub fn begin(started: Instant, primary: bool, carried: Carried) -> Start {
                     let env = Env {
                         dir: &dir,
                         install_dir: &install_dir,
-                        public_key: &crate::release_key::PUBLIC_KEY,
+                        public_key: &crate::fork_release_key::FORK_PUBLIC_KEY,
                         current: &current,
                         channel,
                         carried: &carried,
@@ -912,7 +912,7 @@ async fn checked(
         client: &client,
         feed: &feed,
         policy: Policy::STRICT,
-        public_key: &crate::release_key::PUBLIC_KEY,
+        public_key: &crate::fork_release_key::FORK_PUBLIC_KEY,
         dir,
         kind: Asset::Setup,
         running: None,
@@ -924,7 +924,7 @@ async fn checked(
     let env = Env {
         dir,
         install_dir,
-        public_key: &crate::release_key::PUBLIC_KEY,
+        public_key: &crate::fork_release_key::FORK_PUBLIC_KEY,
         current,
         channel,
         carried,

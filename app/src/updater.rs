@@ -1964,7 +1964,7 @@ async fn cycle() -> Result<()> {
         client: &client,
         feed: &feed,
         policy: Policy::STRICT,
-        public_key: &crate::release_key::PUBLIC_KEY,
+        public_key: &crate::fork_release_key::FORK_PUBLIC_KEY,
         dir: &dir,
         kind,
         running: running.as_deref(),
