@@ -1199,7 +1199,7 @@ impl Root {
             is_desktop_shell,
             is_overlay_window,
             fullscreen: fg.fullscreen,
-            minimized: fg.fullscreen == FullscreenType::Minimized,
+            minimized: fg.fullscreen == decision::FullscreenType::Minimized,
             occluded_or_invalid_bounds: self.overlay.covered || self.overlay.tracker.moving,
             bounds: (fg.client.width > 0 && fg.client.height > 0).then_some(fg.client),
         })
@@ -1475,6 +1475,9 @@ impl Root {
             return;
         }
         self.overlay_targets_ensure_loaded();
+        if !self.overlay.legacy_reconciled {
+            self.overlay_reconcile_legacy();
+        }
         match event {
             decision::Watch::Front(front) => {
                 self.overlay.foreground = front;
@@ -1652,6 +1655,9 @@ impl Root {
     pub(super) fn overlay_sync(&mut self, cx: &mut Context<Self>) {
         if !gate() || self.overlay.failed {
             return;
+        }
+        if !self.overlay.legacy_reconciled {
+            self.overlay_reconcile_legacy();
         }
         let possible = decision::window_possible(self.overlay_global());
         if possible {

@@ -1177,7 +1177,7 @@ impl Root {
                                 dc_intl::tr(
                                     "Could not determine executable path. Add it in Settings → Game Overlay.",
                                 ),
-                                ToastIcon::Info,
+                                super::saved::ToastIcon::Bookmark,
                                 cx,
                             );
                         }

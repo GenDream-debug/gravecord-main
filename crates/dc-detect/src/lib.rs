@@ -16,8 +16,9 @@ pub use matcher::{
     ThirdPartySku, normalize_path,
 };
 pub use processes::{
-    Process, WindowCandidate, build_pid_paths, foreground_pid, is_current_process_elevated,
+    Process, ProcessIdentity, VisibleAppWindow, WindowCandidate, build_pid_paths,
+    enumerate_visible_app_windows, foreground_pid, is_current_process_elevated, is_desktop_hwnd,
     is_process_elevated, is_system_helper_class, is_windowed_process_candidate, main_window,
-    process_age, running_processes, select_main_window, steam_running_app_ids, visible_window_pids,
-    window_pid, window_titles_by_pid,
+    process_age, query_process_identity, running_processes, select_main_window,
+    steam_running_app_ids, visible_window_pids, window_pid, window_titles_by_pid,
 };

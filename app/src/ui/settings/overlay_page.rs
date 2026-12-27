@@ -1060,8 +1060,8 @@ impl Root {
             .px(px(12.))
             .h(px(32.))
             .rounded(px(8.))
-            .bg(color("--control-brand-background-default"))
-            .hover(|s| s.bg(color("--control-brand-background-hover")))
+            .bg(color("--control-primary-background-default"))
+            .hover(|s| s.bg(color("--control-primary-background-hover")))
             .text_size(px(13.))
             .font_weight(FontWeight(600.))
             .text_color(gpui::white())
@@ -1289,7 +1289,7 @@ impl Root {
                 .p(px(10.))
                 .rounded(px(8.))
                 .border_1()
-                .border_color(color("--text-warning"))
+                .border_color(color("--text-feedback-warning"))
                 .bg(color("--background-mod-muted"))
                 .flex()
                 .flex_col()
@@ -1298,7 +1298,7 @@ impl Root {
                     div()
                         .text_size(px(13.))
                         .font_weight(FontWeight(600.))
-                        .text_color(color("--text-warning"))
+                        .text_color(color("--text-feedback-warning"))
                         .child(dc_intl::tr(
                             "Some legacy overlay entries need an executable path:",
                         )),
@@ -1422,7 +1422,7 @@ impl Root {
                         dc_overlay::decision::RuleLiveStatus::MissingFile
                         | dc_overlay::decision::RuleLiveStatus::RunningUnsupportedFullscreen
                         | dc_overlay::decision::RuleLiveStatus::RunningInaccessible => {
-                            color("--text-warning")
+                            color("--text-feedback-warning")
                         }
                         _ => color("--text-muted"),
                     };
@@ -1433,7 +1433,7 @@ impl Root {
                         .rounded(px(8.))
                         .border_1()
                         .border_color(if is_highlighted {
-                            color("--control-brand-background-default")
+                            color("--control-primary-background-default")
                         } else {
                             color("--background-mod-muted")
                         })
@@ -1566,7 +1566,7 @@ impl Root {
                         div()
                             .mt(px(6.))
                             .text_size(px(12.))
-                            .text_color(color("--text-warning"))
+                            .text_color(color("--text-feedback-warning"))
                             .child(msg)
                     }))
                     .children(picker)
