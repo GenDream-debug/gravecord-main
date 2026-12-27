@@ -1197,7 +1197,7 @@ impl Root {
         const BACKUP_FILTERS: &[crate::ui::native_dialog::FileFilter] = &[
             crate::ui::native_dialog::FileFilter {
                 name: "Gravecord Backup",
-                extensions: &["gcbak"],
+                spec: "*.gcbak",
             },
         ];
         let rx = crate::ui::native_dialog::open_paths(

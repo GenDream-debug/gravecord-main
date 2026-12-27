@@ -728,6 +728,7 @@ impl PersonalQolStore {
             name: trimmed,
             cosmetics,
             updated_at,
+            auto_rule: Default::default(),
         };
         self.presets.push(preset.clone());
         Some(preset)

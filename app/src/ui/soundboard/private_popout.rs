@@ -238,7 +238,24 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
         online_tab_content,
         server_favorites_section,
         server_sounds_content,
+        friend_sounds_expanded,
     } = props;
+
+    let friend_overrides_list: Vec<(u64, String, crate::soundboard::contract::FriendCallEventSounds)> =
+        lib.call_event_sounds
+            .friend_overrides
+            .iter()
+            .filter_map(|(uid_str, entry)| {
+                let uid = uid_str.parse::<u64>().ok()?;
+                let name = if entry.display_name.trim().is_empty() {
+                    format!("User {uid}")
+                } else {
+                    entry.display_name.clone()
+                };
+                Some((uid, name, entry.clone()))
+            })
+            .collect();
+    let friend_sounds_count = friend_overrides_list.len();
 
     let total_count = lib.sounds.len();
     let categories = all_categories(lib);
@@ -501,23 +518,6 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
                 let on_export_pack = on_action.clone();
     let on_import_pack = on_action.clone();
     let export_cat = selected_category.to_owned();
-    let on_toggle_friend_strip = on_action.clone();
-    let friend_sounds_expanded = props.friend_sounds_expanded;
-    let friend_overrides_list: Vec<(u64, String, crate::soundboard::contract::FriendCallEventSounds)> =
-        lib.call_event_sounds
-            .friend_overrides
-            .iter()
-            .filter_map(|(uid_str, entry)| {
-                let uid = uid_str.parse::<u64>().ok()?;
-                let name = if entry.display_name.trim().is_empty() {
-                    format!("User {uid}")
-                } else {
-                    entry.display_name.clone()
-                };
-                Some((uid, name, entry.clone()))
-            })
-            .collect();
-    let friend_sounds_count = friend_overrides_list.len();
     let on_share_pack = on_action.clone();
                 let has_shareable_cat = {
                     let c = selected_category.trim();
@@ -1786,7 +1786,8 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
                                                     })
                                                     .on_click(cx.listener(
                                                         move |this, _, window, cx| {
-                                                            on_toggle_friend_strip(
+                                                            let on_action = on_action.clone();
+                                                            on_action(
                                                                 this,
                                                                 SoundboardUiAction::ToggleFriendSoundsExpanded,
                                                                 window,

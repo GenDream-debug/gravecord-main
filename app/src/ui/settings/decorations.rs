@@ -4081,14 +4081,14 @@ impl Root {
                                             .text_color(color("--text-default"))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 let mut next = rule_for_pick.clone();
-                                                next.on_game_name = Some(gname_set.clone());
+                                                next.on_game_name = gname_set.clone();
                                                 this.update_preset_auto_rule(
                                                     &pid_game_pick,
                                                     next,
                                                     cx,
                                                 );
                                             }))
-                                            .child(format!("Use \"{gname}\"")),
+                                            .child(format!("Use \"{:?}\"", gname)),
                                     )
                                 })
                                 .when(game_rule.is_some(), |row| {

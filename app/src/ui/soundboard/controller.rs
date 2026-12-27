@@ -2815,7 +2815,7 @@ impl Root {
                     let lib = self.soundboard.private.library.clone();
                     cx.background_executor()
                         .spawn(async move {
-                            let _ = store::prune_orphan_call_event_files(&ce_dir, &lib);
+                            let _ = store::prune_orphan_files(&lib, &ce_dir);
                         })
                         .detach();
                 }
@@ -3189,7 +3189,7 @@ impl Root {
         const PACK_FILTERS: &[crate::ui::native_dialog::FileFilter] = &[
             crate::ui::native_dialog::FileFilter {
                 name: "Gravecord Sound Pack",
-                extensions: &["gcpack"],
+                spec: "*.gcpack",
             },
         ];
         let rx = crate::ui::native_dialog::open_paths(
@@ -3419,7 +3419,7 @@ impl Root {
         kind: CallEventSlotKind,
         cx: &mut Context<Self>,
     ) {
-        if crate::storage::is_capture_run() || crate::inert::active() {
+        if crate::storage::is_capture_run() || crate::inert::on() {
             return;
         }
         let mon_muted = self.soundboard.private.library.monitor_muted;

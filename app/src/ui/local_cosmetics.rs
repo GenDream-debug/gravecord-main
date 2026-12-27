@@ -2627,7 +2627,7 @@ impl Root {
             .store
             .running_games()
             .iter()
-            .map(|g| g.name.clone())
+            .filter_map(|g| g.name.clone())
             .collect();
         let next = self.local.auto_outfit.evaluate(
             &self.local.data,
