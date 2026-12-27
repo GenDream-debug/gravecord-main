@@ -109,7 +109,15 @@ jobs:
           nasm -v
           if ($LASTEXITCODE -ne 0) { throw "NASM is not available on PATH." }
 
+      - name: Cache vendored GPUI (pinned Zed commit + patch hash)
+        id: zed_cache
+        uses: actions/cache@v4
+        with:
+          path: vendor/zed
+          key: zed-${{ runner.os }}-b5cd310b3b54dfc659fcc06453e6358843dfe216-${{ hashFiles('patches/gpui.patch') }}
+
       - name: Prepare vendored GPUI (pinned Zed commit + patch)
+        if: steps.zed_cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           rm -rf vendor/zed
@@ -119,6 +127,12 @@ jobs:
           git -C vendor/zed checkout FETCH_HEAD
           git -C vendor/zed apply "$GITHUB_WORKSPACE/patches/gpui.patch"
           test "$(git -C vendor/zed rev-parse HEAD)" = "b5cd310b3b54dfc659fcc06453e6358843dfe216"
+
+      - name: Verify vendored GPUI tree
+        shell: bash
+        run: |
+          test "$(git -C vendor/zed rev-parse HEAD)" = "b5cd310b3b54dfc659fcc06453e6358843dfe216"
+          test -f vendor/zed/crates/gpui/Cargo.toml
 
       - name: Setup sccache
         uses: mozilla-actions/sccache-action@v0.0.11

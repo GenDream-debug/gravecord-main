@@ -1,0 +1,111 @@
+name: Validate Windows Candidate
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  SCCACHE_GHA_ENABLED: 'true'
+  RUSTC_WRAPPER: sccache
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  validate-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install NASM
+        shell: pwsh
+        run: |
+          choco install nasm -y
+          $extra = @("C:\Program Files\NASM", "$env:LOCALAPPDATA\bin\NASM") | Where-Object { Test-Path $_ }
+          foreach ($dir in $extra) {
+            $dir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          }
+
+      - name: Verify toolchain, target and NASM
+        shell: pwsh
+        run: |
+          if ($env:OPENH264_NO_ASM -eq '1') {
+            throw "OPENH264_NO_ASM=1 is forbidden."
+          }
+          $rustcInfo = (rustc +stable -vV) -join "`n"
+          if ($LASTEXITCODE -ne 0) { throw "rustc +stable -vV failed" }
+          Write-Host $rustcInfo
+          nasm -v
+          if ($LASTEXITCODE -ne 0) { throw "NASM is not available on PATH." }
+
+      - name: Cache vendored GPUI (pinned Zed commit + patch hash)
+        id: zed_cache
+        uses: actions/cache@v4
+        with:
+          path: vendor/zed
+          key: zed-${{ runner.os }}-b5cd310b3b54dfc659fcc06453e6358843dfe216-${{ hashFiles('patches/gpui.patch') }}
+
+      - name: Prepare vendored GPUI (on cache miss)
+        if: steps.zed_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          rm -rf vendor/zed
+          git init vendor/zed
+          git -C vendor/zed remote add origin https://github.com/zed-industries/zed
+          git -C vendor/zed fetch --depth 1 origin b5cd310b3b54dfc659fcc06453e6358843dfe216
+          git -C vendor/zed checkout FETCH_HEAD
+          git -C vendor/zed apply "$GITHUB_WORKSPACE/patches/gpui.patch"
+          test "$(git -C vendor/zed rev-parse HEAD)" = "b5cd310b3b54dfc659fcc06453e6358843dfe216"
+
+      - name: Verify vendored GPUI tree
+        shell: bash
+        run: |
+          test "$(git -C vendor/zed rev-parse HEAD)" = "b5cd310b3b54dfc659fcc06453e6358843dfe216"
+          test -f vendor/zed/crates/gpui/Cargo.toml
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+
+      - name: Cache Cargo registry and git dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-deps-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-deps-${{ runner.os }}-
+
+      - name: Run targeted core crate tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo +stable test --locked -p dc-overlay -- --nocapture
+          if ($LASTEXITCODE -ne 0) { throw "dc-overlay tests failed" }
+          cargo +stable test --locked -p dc-detect -p dc-state -- --nocapture
+          if ($LASTEXITCODE -ne 0) { throw "dc-detect / dc-state tests failed" }
+          cargo +stable test --locked -p dc-voice --lib voice_fx -- --nocapture
+          if ($LASTEXITCODE -ne 0) { throw "dc-voice voice_fx tests failed" }
+          cargo +stable test --locked -p dc-voice --test voice_fx_rt_alloc -- --nocapture
+          if ($LASTEXITCODE -ne 0) { throw "dc-voice rt_alloc test failed" }
+          cargo +stable test --locked -p dc-release -p dc-setup -- --nocapture
+          if ($LASTEXITCODE -ne 0) { throw "dc-release / dc-setup tests failed" }
+
+      - name: Run targeted gravecord unit tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo +stable test --locked -p gravecord --lib voice_fx -- --nocapture
+          if ($LASTEXITCODE -ne 0) { throw "gravecord voice_fx tests failed" }
+          cargo +stable test --locked -p gravecord --lib updater -- --nocapture
+          if ($LASTEXITCODE -ne 0) { throw "gravecord updater tests failed" }
+          cargo +stable test --locked -p gravecord --lib backup_archive -- --nocapture
+          if ($LASTEXITCODE -ne 0) { throw "gravecord backup_archive tests failed" }
