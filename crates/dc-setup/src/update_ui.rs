@@ -583,6 +583,7 @@ fn clone_options(src: &Options) -> Options {
         desktop: src.desktop,
         launch: src.launch,
         purge_data: src.purge_data,
+        storage_backed_up: src.storage_backed_up,
         reg_key: src.reg_key.clone(),
         shortcut_name: src.shortcut_name.clone(),
         data_dir: src.data_dir.clone(),
