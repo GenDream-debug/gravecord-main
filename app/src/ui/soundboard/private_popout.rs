@@ -1750,6 +1750,7 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
                                 .child(render_summary_chip(CallEventSlotKind::Leave, cx)),
                         )
                         .when(call_sounds_expanded, |this| {
+                            let on_toggle_friend = on_action.clone();
                             this.child(
                                 div()
                                     .flex()
@@ -1786,8 +1787,7 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
                                                     })
                                                     .on_click(cx.listener(
                                                         move |this, _, window, cx| {
-                                                            let on_action = on_action.clone();
-                                                            on_action(
+                                                            on_toggle_friend(
                                                                 this,
                                                                 SoundboardUiAction::ToggleFriendSoundsExpanded,
                                                                 window,
