@@ -1732,10 +1732,10 @@ impl Root {
             // Not in the pinned client: Translate+ / Translate (`plugin_hooks/translate_plus.rs`, `translate.rs`).
             Action::PluginTranslate => {
                 if super::plugin_hooks::translate_plus(&found.content) {
-                    self.translate_plus_start(message, found.content.clone());
+                    self.translate_plus_start(found.channel_id, message, found.content.clone());
                 }
                 if super::plugin_hooks::translate::offers_translate(&found.content) {
-                    self.translate_start_message(message, found.content.clone());
+                    self.translate_start_message(found.channel_id, message, found.content.clone());
                 }
             }
             Action::InlineTranslate => {

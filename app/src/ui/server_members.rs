@@ -225,7 +225,7 @@ fn join_type_label(kind: u64, vanity: Option<&str>, hide: bool) -> String {
 }
 
 /// `w` of module 311567: the 16px icon before a join type's label.
-fn join_type_icon(kind: u64) -> Option<&'static str> {
+pub(super) fn join_type_icon(kind: u64) -> Option<&'static str> {
     match kind {
         1 => Some("oauth_entry_robot"),
         2 => Some("integrations_webhook"),
@@ -2978,7 +2978,7 @@ impl Root {
                                 prune.roles.iter().map(|role| role.to_string()).collect();
                             let days = prune.days;
                             let _ = this.requests.send(Request::Rest {
-                            key: None,
+                            key: Some(super::saved::TELL_REFUSAL.to_owned()),
                             method: reqwest::Method::POST,
                             route: format!("/guilds/{guild}/prune"),
                             body: Some(serde_json::json!({"days": days, "compute_prune_count": false, "include_roles": roles})),

@@ -677,7 +677,7 @@ impl Root {
             .relative()
             .flex_none()
             .w_full()
-            .h(px(HEADER))
+            .h(px(crate::ui::channel_header_height()))
             .pl(px(16.))
             .pr(px(12.))
             .pb(px(1.))
@@ -860,7 +860,7 @@ impl Root {
                     .id("shop-menu")
                     .occlude()
                     .absolute()
-                    .top(px(HEADER - 4.))
+                    .top(px(crate::ui::channel_header_height() - 4.))
                     .left(px(89.))
                     .pt(px(6.))
                     .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
@@ -1121,7 +1121,9 @@ impl Root {
                 .rounded(px(8.))
                 .border(px(BORDER))
                 .border_color(color("--border-subtle"))
-                .bg(color("--background-base-low"))
+                .bg(crate::ui::settings::client_theme::solid(
+                    "--background-base-low",
+                ))
                 .into_any_element(),
         }
     }
@@ -1932,14 +1934,20 @@ impl Root {
                 .items_center()
                 .justify_between()
                 .gap(px(space_xs))
+                .overflow_hidden()
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .child(icon("shop", 18., "--interactive-icon-default"))
+                        .child(icon("shop", 18., "--interactive-icon-default").flex_none())
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
                                 .text_size(px(15.))
                                 .line_height(px(20.))
                                 .font_weight(gpui::FontWeight(500.))
@@ -1950,6 +1958,7 @@ impl Root {
                 .when(has_new_badge, |row| {
                     row.child(
                         div()
+                            .flex_none()
                             .px(px(6.))
                             .h(px(16.))
                             .rounded(px(8.))
@@ -1958,7 +1967,7 @@ impl Root {
                             .items_center()
                             .text_size(px(10.))
                             .font_weight(gpui::FontWeight(700.))
-                            .text_color(color("--white"))
+                            .text_color(color("--control-primary-text-default"))
                             .child(dc_intl::t("PHioKd")),
                     )
                 })

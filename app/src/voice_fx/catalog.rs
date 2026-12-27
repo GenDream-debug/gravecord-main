@@ -60,7 +60,10 @@ pub fn parse_and_validate_catalog(bytes: &[u8]) -> Result<CatalogSnapshot, Strin
         return Err("catalog is empty".to_owned());
     }
     if bytes.len() > MAX_CATALOG_BYTES {
-        return Err(format!("catalog exceeds 1 MiB limit ({} bytes)", bytes.len()));
+        return Err(format!(
+            "catalog exceeds 1 MiB limit ({} bytes)",
+            bytes.len()
+        ));
     }
     let mut snapshot: CatalogSnapshot =
         serde_json::from_slice(bytes).map_err(|e| format!("invalid catalog JSON: {e}"))?;
@@ -89,7 +92,9 @@ pub fn parse_and_validate_catalog(bytes: &[u8]) -> Result<CatalogSnapshot, Strin
         }
         let sig = recipe.params.canonical_signature();
         if !seen_sigs.insert(sig) {
-            return Err(format!("duplicate normalized parameters for recipe: {norm_id}"));
+            return Err(format!(
+                "duplicate normalized parameters for recipe: {norm_id}"
+            ));
         }
         valid.push(recipe);
     }
@@ -114,7 +119,9 @@ pub fn load_cached_catalog() -> Option<CatalogSnapshot> {
 
 pub fn write_cached_catalog_atomic(bytes: &[u8]) -> Result<(), String> {
     let path = cache_path().ok_or_else(|| "no app data directory".to_owned())?;
-    let parent = path.parent().ok_or_else(|| "invalid cache path".to_owned())?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| "invalid cache path".to_owned())?;
     std::fs::create_dir_all(parent).map_err(|e| format!("create cache dir: {e}"))?;
     let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
     std::fs::write(&tmp, bytes).map_err(|e| format!("write temp cache: {e}"))?;
@@ -199,7 +206,11 @@ mod tests {
                 "missing required catalog recipe: {required}"
             );
         }
-        assert!(CATALOG_URL.starts_with("https://raw.githubusercontent.com/GenDream-debug/gravecord-main/main/"));
+        assert!(
+            CATALOG_URL.starts_with(
+                "https://raw.githubusercontent.com/GenDream-debug/gravecord-main/main/"
+            )
+        );
     }
 
     #[test]

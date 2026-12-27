@@ -694,7 +694,9 @@ impl Root {
                         .px(px(8.))
                         .py(px(6.))
                         .rounded(px(4.))
-                        .bg(color("--background-base-lowest"))
+                        .bg(crate::ui::settings::client_theme::solid(
+                            "--background-base-lowest",
+                        ))
                         .border_1()
                         .border_color(color("--border-subtle"))
                         .flex()

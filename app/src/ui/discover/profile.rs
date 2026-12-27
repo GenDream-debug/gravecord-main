@@ -270,9 +270,10 @@ fn measure(window: &mut Window, text: &str, size: f32, weight: f32) -> f32 {
     if text.is_empty() {
         return 0.;
     }
-    let mut run_font = gpui::font(crate::ui::SANS);
+    let mut run_font = gpui::font(crate::ui::ui_font());
     run_font.weight = FontWeight(weight);
     run_font.features = crate::ui::kerning();
+    run_font.letter_spacing = crate::ui::ui_letter_spacing();
     let run = gpui::TextRun {
         len: text.len(),
         font: run_font,
@@ -628,7 +629,9 @@ impl Root {
                             .size(px(64.))
                             .rounded(px(19.))
                             .overflow_hidden()
-                            .bg(color("--background-base-lowest"))
+                            .bg(crate::ui::settings::client_theme::solid(
+                                "--background-base-lowest",
+                            ))
                             .flex()
                             .items_center()
                             .justify_center()

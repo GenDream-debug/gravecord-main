@@ -1107,16 +1107,56 @@ impl VoiceFxParams {
         let q = |v: f32| (v * 100.0).round() as i32;
         format!(
             "p{}:{}|t{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}|r{}:{}:{}|rb{}:{}:{}:{}|d{}:{}:{}:{}|c{}:{}:{}:{}|m{}:{}:{}:{}:{}:{}|e{}:{}:{}:{}:{}|rv{}:{}:{}:{}|ry{}:{}:{}:{}:{}:{}:{}|w{}",
-            p.pitch_enabled as u8, q(p.pitch_semitones),
-            p.tone_enabled as u8, q(p.low_shelf_db), q(p.low_shelf_hz), q(p.mid_peak_db), q(p.mid_peak_hz), q(p.mid_peak_q), q(p.high_shelf_db), q(p.high_shelf_hz), q(p.hpf_hz), q(p.lpf_hz), q(p.spectral_tilt_db),
-            p.ring_enabled as u8, q(p.ring_freq_hz), q(p.ring_mix),
-            p.robot_enabled as u8, q(p.robot_freq_hz), q(p.robot_resonance), q(p.robot_mix),
-            p.drive_enabled as u8, q(p.drive_amount), q(p.drive_hardness), q(p.drive_mix),
-            p.crush_enabled as u8, q(p.crush_bits), p.crush_downsample, q(p.crush_mix),
-            p.mod_enabled as u8, q(p.mod_rate_hz), q(p.mod_depth_ms), q(p.mod_base_delay_ms), q(p.mod_feedback), q(p.mod_mix),
-            p.echo_enabled as u8, q(p.echo_delay_ms), q(p.echo_feedback), q(p.echo_damping), q(p.echo_mix),
-            p.reverb_enabled as u8, q(p.reverb_size), q(p.reverb_decay), q(p.reverb_mix),
-            p.rhythm_enabled as u8, q(p.tremolo_rate_hz), q(p.tremolo_depth), q(p.stutter_rate_hz), q(p.stutter_duty), q(p.stutter_depth), q(p.output_gain_db),
+            p.pitch_enabled as u8,
+            q(p.pitch_semitones),
+            p.tone_enabled as u8,
+            q(p.low_shelf_db),
+            q(p.low_shelf_hz),
+            q(p.mid_peak_db),
+            q(p.mid_peak_hz),
+            q(p.mid_peak_q),
+            q(p.high_shelf_db),
+            q(p.high_shelf_hz),
+            q(p.hpf_hz),
+            q(p.lpf_hz),
+            q(p.spectral_tilt_db),
+            p.ring_enabled as u8,
+            q(p.ring_freq_hz),
+            q(p.ring_mix),
+            p.robot_enabled as u8,
+            q(p.robot_freq_hz),
+            q(p.robot_resonance),
+            q(p.robot_mix),
+            p.drive_enabled as u8,
+            q(p.drive_amount),
+            q(p.drive_hardness),
+            q(p.drive_mix),
+            p.crush_enabled as u8,
+            q(p.crush_bits),
+            p.crush_downsample,
+            q(p.crush_mix),
+            p.mod_enabled as u8,
+            q(p.mod_rate_hz),
+            q(p.mod_depth_ms),
+            q(p.mod_base_delay_ms),
+            q(p.mod_feedback),
+            q(p.mod_mix),
+            p.echo_enabled as u8,
+            q(p.echo_delay_ms),
+            q(p.echo_feedback),
+            q(p.echo_damping),
+            q(p.echo_mix),
+            p.reverb_enabled as u8,
+            q(p.reverb_size),
+            q(p.reverb_decay),
+            q(p.reverb_mix),
+            p.rhythm_enabled as u8,
+            q(p.tremolo_rate_hz),
+            q(p.tremolo_depth),
+            q(p.stutter_rate_hz),
+            q(p.stutter_duty),
+            q(p.stutter_depth),
+            q(p.output_gain_db),
             q(p.dry_wet),
         )
     }
@@ -1465,7 +1505,8 @@ impl CompiledFxSlot {
         if cur & 1 != 0 {
             cur = cur.wrapping_add(1);
         }
-        self.generation.store(cur.wrapping_add(1), Ordering::Release);
+        self.generation
+            .store(cur.wrapping_add(1), Ordering::Release);
 
         let mut flags = 0u32;
         if fx.bypass {
@@ -1505,27 +1546,70 @@ impl CompiledFxSlot {
 
         let vals: [f32; 57] = [
             fx.pitch_ratio,
-            fx.hpf.b0, fx.hpf.b1, fx.hpf.b2, fx.hpf.a1, fx.hpf.a2,
-            fx.low_shelf.b0, fx.low_shelf.b1, fx.low_shelf.b2, fx.low_shelf.a1, fx.low_shelf.a2,
-            fx.mid_peak.b0, fx.mid_peak.b1, fx.mid_peak.b2, fx.mid_peak.a1, fx.mid_peak.a2,
-            fx.high_shelf.b0, fx.high_shelf.b1, fx.high_shelf.b2, fx.high_shelf.a1, fx.high_shelf.a2,
-            fx.lpf.b0, fx.lpf.b1, fx.lpf.b2, fx.lpf.a1, fx.lpf.a2,
-            fx.ring_inc, fx.ring_mix,
-            fx.robot_delay, fx.robot_res, fx.robot_damp, fx.robot_mix,
-            fx.drive_gain, fx.drive_hardness, fx.drive_comp, fx.drive_mix,
-            fx.crush_levels, fx.crush_mix,
-            fx.mod_inc, fx.mod_depth_samples, fx.mod_base_samples, fx.mod_feedback, fx.mod_mix,
-            fx.echo_feedback, fx.echo_damp, fx.echo_mix,
-            fx.reverb_size, fx.reverb_decay, fx.reverb_damp, fx.reverb_mix,
-            fx.trem_inc, fx.trem_depth, fx.stutter_inc, fx.stutter_duty, fx.stutter_depth,
-            fx.output_gain, fx.dry_wet,
+            fx.hpf.b0,
+            fx.hpf.b1,
+            fx.hpf.b2,
+            fx.hpf.a1,
+            fx.hpf.a2,
+            fx.low_shelf.b0,
+            fx.low_shelf.b1,
+            fx.low_shelf.b2,
+            fx.low_shelf.a1,
+            fx.low_shelf.a2,
+            fx.mid_peak.b0,
+            fx.mid_peak.b1,
+            fx.mid_peak.b2,
+            fx.mid_peak.a1,
+            fx.mid_peak.a2,
+            fx.high_shelf.b0,
+            fx.high_shelf.b1,
+            fx.high_shelf.b2,
+            fx.high_shelf.a1,
+            fx.high_shelf.a2,
+            fx.lpf.b0,
+            fx.lpf.b1,
+            fx.lpf.b2,
+            fx.lpf.a1,
+            fx.lpf.a2,
+            fx.ring_inc,
+            fx.ring_mix,
+            fx.robot_delay,
+            fx.robot_res,
+            fx.robot_damp,
+            fx.robot_mix,
+            fx.drive_gain,
+            fx.drive_hardness,
+            fx.drive_comp,
+            fx.drive_mix,
+            fx.crush_levels,
+            fx.crush_mix,
+            fx.mod_inc,
+            fx.mod_depth_samples,
+            fx.mod_base_samples,
+            fx.mod_feedback,
+            fx.mod_mix,
+            fx.echo_feedback,
+            fx.echo_damp,
+            fx.echo_mix,
+            fx.reverb_size,
+            fx.reverb_decay,
+            fx.reverb_damp,
+            fx.reverb_mix,
+            fx.trem_inc,
+            fx.trem_depth,
+            fx.stutter_inc,
+            fx.stutter_duty,
+            fx.stutter_depth,
+            fx.output_gain,
+            fx.dry_wet,
         ];
         for (slot, val) in self.floats.iter().zip(vals) {
             slot.store(val.to_bits(), Ordering::Relaxed);
         }
         self.ints[0].store(fx.crush_downsample, Ordering::Relaxed);
         self.ints[1].store(fx.echo_delay_samples, Ordering::Relaxed);
-        self.generation.store(cur.wrapping_add(2), Ordering::Release);
+        self.generation
+            .store(cur.wrapping_add(2), Ordering::Release);
     }
 
     pub fn load_if_changed(&self, last_gen: &mut u64, cache: &mut CompiledVoiceFx) {
@@ -1536,7 +1620,9 @@ impl CompiledFxSlot {
         let flags = self.flags.load(Ordering::Relaxed);
         let f = |i: usize| f32::from_bits(self.floats[i].load(Ordering::Relaxed));
         let crush_downsample = self.ints[0].load(Ordering::Relaxed).clamp(1, 24);
-        let echo_delay_samples = self.ints[1].load(Ordering::Relaxed).clamp(48, (ECHO_BUF_LEN - 1) as u32);
+        let echo_delay_samples = self.ints[1]
+            .load(Ordering::Relaxed)
+            .clamp(48, (ECHO_BUF_LEN - 1) as u32);
         let g2 = self.generation.load(Ordering::Acquire);
         if g1 != g2 {
             return;
@@ -1551,11 +1637,41 @@ impl CompiledFxSlot {
             pitch_active: flags & (1 << 1) != 0,
             pitch_ratio: f(0),
             tone_active: flags & (1 << 2) != 0,
-            hpf: BiquadCoeffs { b0: f(1), b1: f(2), b2: f(3), a1: f(4), a2: f(5) },
-            low_shelf: BiquadCoeffs { b0: f(6), b1: f(7), b2: f(8), a1: f(9), a2: f(10) },
-            mid_peak: BiquadCoeffs { b0: f(11), b1: f(12), b2: f(13), a1: f(14), a2: f(15) },
-            high_shelf: BiquadCoeffs { b0: f(16), b1: f(17), b2: f(18), a1: f(19), a2: f(20) },
-            lpf: BiquadCoeffs { b0: f(21), b1: f(22), b2: f(23), a1: f(24), a2: f(25) },
+            hpf: BiquadCoeffs {
+                b0: f(1),
+                b1: f(2),
+                b2: f(3),
+                a1: f(4),
+                a2: f(5),
+            },
+            low_shelf: BiquadCoeffs {
+                b0: f(6),
+                b1: f(7),
+                b2: f(8),
+                a1: f(9),
+                a2: f(10),
+            },
+            mid_peak: BiquadCoeffs {
+                b0: f(11),
+                b1: f(12),
+                b2: f(13),
+                a1: f(14),
+                a2: f(15),
+            },
+            high_shelf: BiquadCoeffs {
+                b0: f(16),
+                b1: f(17),
+                b2: f(18),
+                a1: f(19),
+                a2: f(20),
+            },
+            lpf: BiquadCoeffs {
+                b0: f(21),
+                b1: f(22),
+                b2: f(23),
+                a1: f(24),
+                a2: f(25),
+            },
             ring_active: flags & (1 << 3) != 0,
             ring_inc: f(26),
             ring_mix: f(27),
@@ -1836,7 +1952,8 @@ impl EngineSlot {
 
         // 8. Echo / Slapback (up to 450 ms damped mono delay).
         if fx.echo_active {
-            let read_idx = (self.echo_write + ECHO_BUF_LEN - fx.echo_delay_samples as usize) % ECHO_BUF_LEN;
+            let read_idx =
+                (self.echo_write + ECHO_BUF_LEN - fx.echo_delay_samples as usize) % ECHO_BUF_LEN;
             let delayed = self.echo_buf[read_idx];
             self.echo_lp += (1.0 - fx.echo_damp) * (delayed - self.echo_lp);
             let fb = (x + fx.echo_feedback * self.echo_lp).clamp(-2.0, 2.0);
@@ -1849,8 +1966,8 @@ impl EngineSlot {
         if fx.reverb_active {
             let mut sum = 0.0;
             for i in 0..4 {
-                let len = ((COMB_LENS[i] as f32 * fx.reverb_size) as usize)
-                    .clamp(128, COMB_LENS[i]);
+                let len =
+                    ((COMB_LENS[i] as f32 * fx.reverb_size) as usize).clamp(128, COMB_LENS[i]);
                 let pos = self.comb_pos[i];
                 let out = self.comb_bufs[i][pos];
                 self.comb_lp[i] += (1.0 - fx.reverb_damp) * (out - self.comb_lp[i]);
@@ -2134,7 +2251,10 @@ mod tests {
         let f_zero = run(0.0);
         let f_up = run(7.0);
         assert!(f_down < 360.0, "expected pitch down < 360 Hz, got {f_down}");
-        assert!((f_zero - 440.0).abs() < 10.0, "expected unity ~440 Hz, got {f_zero}");
+        assert!(
+            (f_zero - 440.0).abs() < 10.0,
+            "expected unity ~440 Hz, got {f_zero}"
+        );
         assert!(f_up > 560.0, "expected pitch up > 560 Hz, got {f_up}");
     }
 

@@ -2,7 +2,8 @@
 //! (gravecord's Reduce Room Echo, `dereverb.rs`), then noise suppression.
 //!
 //! Standard and echo cancellation use WebRTC via Sonora. RNNoise 2.0 uses Xiph v0.2,
-//! and the Krisp-style profiles use the bundled DeepFilterNet 3 model.
+//! and the Krisp-style profiles use the bundled DeepFilterNet 3 model. DPDFNet 2
+//! can run as the suppressor or listen for speech alongside any of those engines.
 //!
 //! The Sonora part is adapted from Serein `crates/discord-voice/src/audio/echo.rs` (`Echo::new`, `configure`,
 //! `render`, `capture`), MIT OR Apache-2.0: 10 ms blocks, the speakers' frames as the echo reference, a zero stream
@@ -15,6 +16,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+use dc_denoise::Denoiser;
 use sonora::{
     AudioProcessing, Config, StreamConfig,
     config::{
@@ -291,7 +293,8 @@ impl ProcessingPrefs {
         self.vad_prob.store(vad_prob.to_bits(), Ordering::Release);
         self.vad_active.store(vad_active, Ordering::Release);
         self.gate_open.store(gate_open, Ordering::Release);
-        self.snr_db.store(snr_db.max(0.0).to_bits(), Ordering::Release);
+        self.snr_db
+            .store(snr_db.max(0.0).to_bits(), Ordering::Release);
     }
 
     pub fn test_bypass(&self) -> bool {
@@ -342,6 +345,63 @@ struct Settings {
     echo: bool,
     room_echo: bool,
     agc: bool,
+    /// The voice gate listens to the network, whatever suppresses the noise.
+    detector: bool,
+}
+
+/// The DPDFNet network of one microphone, on the audio worker itself: a 10 ms block takes it under 1 ms. Its weights
+/// load on a thread of their own (some 20 ms), so that choosing it never holds up the call's playback.
+enum Network {
+    Loading(mpsc::Receiver<Denoiser>),
+    Ready(Box<Denoiser>),
+}
+
+impl Network {
+    fn start() -> Self {
+        let (send, receive) = mpsc::sync_channel(1);
+        let spawned = std::thread::Builder::new()
+            .name("dc-voice-denoise".into())
+            .spawn(move || {
+                let _ = send.send(Denoiser::new());
+            });
+        match spawned {
+            Ok(_) => Network::Loading(receive),
+            Err(_) => Network::Ready(Box::default()),
+        }
+    }
+
+    fn ready(&mut self) -> Option<&mut Denoiser> {
+        if let Network::Loading(receive) = self {
+            *self = match receive.try_recv() {
+                Ok(denoiser) => Network::Ready(Box::new(denoiser)),
+                Err(mpsc::TryRecvError::Empty) => return None,
+                // The thread went away without an answer.
+                Err(mpsc::TryRecvError::Disconnected) => Network::Ready(Box::default()),
+            };
+        }
+        match self {
+            Network::Ready(denoiser) => Some(denoiser),
+            Network::Loading(_) => None,
+        }
+    }
+}
+
+/// How far the network has fallen behind the microphone on a processor too slow for it: every frame that takes longer
+/// than 16 of its 20 ms adds the excess, every other one takes some back.
+#[derive(Default)]
+struct Behind(Duration);
+
+impl Behind {
+    const FAIR: Duration = Duration::from_millis(16);
+    /// One stall (the machine slept, a debugger stopped it) is not a slow processor.
+    const MOST_AT_ONCE: Duration = Duration::from_millis(50);
+    const TOO_FAR: Duration = Duration::from_millis(500);
+
+    /// Whether the network has to be given up.
+    fn after(&mut self, took: Duration) -> bool {
+        self.0 = (self.0 + took.min(Self::MOST_AT_ONCE)).saturating_sub(Self::FAIR);
+        self.0 > Self::TOO_FAR
+    }
 }
 
 /// What the worker sends DeepFilterNet's thread. A frame goes by value through the bounded channel; boxing it would
@@ -1134,6 +1194,11 @@ impl Deep {
 pub(crate) struct Processor {
     webrtc: AudioProcessing,
     room: Option<crate::dereverb::Dereverb>,
+    network: Option<Network>,
+    behind: Behind,
+    too_slow: bool,
+    listened: std::collections::VecDeque<f32>,
+    speech: Option<[f32; 2]>,
     deep: Option<Deep>,
     rn: Option<RnNoise>,
     standard: Option<AudioProcessing>,
@@ -1254,19 +1319,16 @@ fn clean(sample: &mut f32) {
     };
 }
 
-#[cfg(test)]
-pub(crate) struct CaptureProbe {
-    pub denoised: Frame,
-    pub lsnr: Option<[f32; 2]>,
-    pub model_peak: [f32; 2],
-    pub used_model: bool,
-}
-
 impl Processor {
     pub fn new() -> Self {
         Self {
             webrtc: webrtc(Config::default()),
             room: None,
+            network: None,
+            behind: Behind::default(),
+            too_slow: false,
+            listened: Default::default(),
+            speech: None,
             deep: None,
             rn: None,
             standard: None,
@@ -1338,13 +1400,24 @@ impl Processor {
         std::mem::take(&mut self.suppressed)
     }
 
-    /// Keep echo state intact across switches. Suppression follows only on capture.
-    fn follow(&mut self, prefs: &ProcessingPrefs) {
+    /// Follows the prefs: WebRTC's config when echo changes, the network loaded when it suppresses the noise
+    /// or the gate listens to it (`gated`), and dropped when neither does.
+    fn follow(&mut self, prefs: &ProcessingPrefs, gated: bool) {
+        let chosen = prefs.suppression();
         let settings = Settings {
-            suppression: prefs.suppression(),
+            suppression: if chosen == Suppression::Dpdfnet && self.too_slow {
+                Suppression::Standard
+            } else {
+                chosen
+            },
             echo: prefs.echo_cancellation(),
             room_echo: prefs.room_echo(),
             agc: prefs.automatic_gain_control(),
+            detector: gated
+                && !self.too_slow
+                && prefs.auto_threshold()
+                && prefs.advanced_voice_activity()
+                && !prefs.push_to_talk(),
         };
         if self.settings == Some(settings) {
             return;
@@ -1377,6 +1450,11 @@ impl Processor {
         } else if self.room.is_none() {
             self.room = Some(crate::dereverb::Dereverb::new());
         }
+        if settings.suppression != Suppression::Dpdfnet && !settings.detector {
+            self.network = None;
+        } else if self.network.is_none() {
+            self.network = Some(Network::start());
+        }
         self.settings = Some(settings);
     }
 
@@ -1385,6 +1463,11 @@ impl Processor {
         let config = StreamConfig::new(48_000, 1);
         self.webrtc.initialize(config, config, config, config);
         self.history.fill([0.0; 960]);
+        self.listened.clear();
+        self.speech = None;
+        if let Some(Network::Ready(denoiser)) = &mut self.network {
+            denoiser.reset();
+        }
         self.pre.reset();
         self.active = None;
         self.rn = None;
@@ -1409,7 +1492,9 @@ impl Processor {
 
     /// What the speakers are about to play, the echo canceller's reference.
     pub fn render(&mut self, frame: &Frame, prefs: &ProcessingPrefs) {
-        self.follow(prefs);
+        if self.settings.is_none() {
+            self.follow(prefs, false);
+        }
         if !self.settings.is_some_and(|settings| settings.echo) {
             return;
         }
@@ -1429,7 +1514,7 @@ impl Processor {
     /// The microphone's frame, processed in place (pre-FX + Voice FX applied exactly once).
     pub fn capture(&mut self, frame: &mut Frame, prefs: &ProcessingPrefs) {
         let started = Instant::now();
-        if self.capture_pre_fx(frame, prefs) {
+        if self.capture_pre_fx(frame, prefs, false) {
             self.apply_voice_fx(frame, prefs);
             self.last_sample = frame[959];
         }
@@ -1438,7 +1523,8 @@ impl Processor {
 
     /// Runs AEC, dereverb, noise suppression, AGC2, and hard-gate envelope WITHOUT Voice FX.
     /// Returns `false` if `test_bypass` or no settings were active.
-    pub(crate) fn capture_pre_fx(&mut self, frame: &mut Frame, prefs: &ProcessingPrefs) -> bool {
+    fn capture_pre_fx(&mut self, frame: &mut Frame, prefs: &ProcessingPrefs, gated: bool) -> bool {
+        self.speech = None;
         if prefs.test_bypass() {
             frame.iter_mut().for_each(clean);
             self.last_vad = 0.0;
@@ -1447,22 +1533,24 @@ impl Processor {
             self.last_sample = frame[959];
             return false;
         }
-        let Some((settings, switched)) = self.capture_before_gain(frame, prefs) else {
+        let Some((settings, switched)) = self.capture_before_gain(frame, prefs, gated) else {
             return false;
         };
         let hard_gate = settings.suppression.uses_hard_gate();
         // Lock AGC so it NEVER boosts silence or background noise when the gate is closed or AI VAD is low.
         let agc_allowed = if hard_gate {
             self.finish.is_open_or_holding() && self.last_vad >= 0.35
-        } else if settings.suppression != Suppression::Off {
+        } else if !matches!(
+            settings.suppression,
+            Suppression::Off | Suppression::Dpdfnet
+        ) {
             self.last_vad >= 0.28
         } else {
             true
         };
         if let Some(gain) = &mut self.gain {
             if agc_allowed {
-                let in_rms =
-                    (frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32).sqrt();
+                let in_rms = (frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32).sqrt();
                 apply_gain(gain, frame);
                 if in_rms > 1e-4 {
                     let out_rms =
@@ -1522,8 +1610,9 @@ impl Processor {
         &mut self,
         frame: &mut Frame,
         prefs: &ProcessingPrefs,
+        gated: bool,
     ) -> Option<(Settings, bool)> {
-        self.follow(prefs);
+        self.follow(prefs, gated);
         let settings = self.settings?;
         frame.iter_mut().for_each(clean);
         let use_webrtc = settings.echo;
@@ -1544,6 +1633,9 @@ impl Processor {
         }
         let switched = self.active.is_some_and(|mode| mode != settings.suppression);
         self.suppress(settings.suppression, frame, prefs.isolation_strength());
+        if gated {
+            self.wait_for_network(frame);
+        }
         self.suppressed += frame
             .iter()
             .map(|s| f64::from(*s) * f64::from(*s))
@@ -1560,89 +1652,113 @@ impl Processor {
         crate::voice_fx::monitor_limit(frame);
     }
 
-    /// Runs `capture`, returning the frame right after noise suppression (before gain control) and the denoiser's
-    /// per-hop local SNR, boosted input peak, processing time and whether the model carried the frame.
+    /// Runs the microphone path through the gate's inputs, before outgoing FX.
+    pub(crate) fn capture_for_gate(
+        &mut self,
+        frame: &mut Frame,
+        prefs: &ProcessingPrefs,
+    ) -> (bool, Option<[f32; 2]>) {
+        let processed = self.capture_pre_fx(frame, prefs, true);
+        let taken_out = prefs.suppression() == Suppression::Dpdfnet && !prefs.auto_threshold();
+        let speech = self
+            .speech
+            .filter(|_| taken_out || self.settings.is_some_and(|settings| settings.detector));
+        (processed, speech)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn capture_gated(
+        &mut self,
+        frame: &mut Frame,
+        prefs: &ProcessingPrefs,
+    ) -> Option<[f32; 2]> {
+        self.capture_for_gate(frame, prefs).1
+    }
+
+    /// Samples from a sound to the network's word on it, where the network only listens. Without them the gate would
+    /// open after the first consonant.
+    const LISTENING: usize = 3 * BLOCK;
+
+    fn wait_for_network(&mut self, frame: &mut Frame) {
+        if !self.settings.is_some_and(|settings| {
+            settings.detector && settings.suppression != Suppression::Dpdfnet
+        }) {
+            self.listened.clear();
+            return;
+        }
+        // The fork's neural filters already buffer input. Delay only the
+        // missing part of the detector lookahead to keep speech aligned.
+        let delay = match self.settings.map(|s| s.suppression) {
+            Some(m) if m.is_deep() => 0,
+            Some(m) if m.is_rn() => Self::LISTENING - 2 * BLOCK,
+            _ => Self::LISTENING,
+        };
+        if self.listened.len() != delay {
+            self.listened.clear();
+            self.listened.resize(delay, 0.0);
+        }
+        if delay == 0 {
+            return;
+        }
+        self.listened.extend(frame.iter());
+        for (sample, earlier) in frame.iter_mut().zip(self.listened.drain(..960)) {
+            *sample = earlier;
+        }
+    }
+
+    /// The frame through the network, which takes the noise out of it (`suppresses`) or only listens. Silence goes
+    /// out for the moment it takes to load.
+    fn run_network(&mut self, frame: &mut Frame, suppresses: bool) -> Option<[f32; 2]> {
+        let network = self.network.as_mut()?;
+        let Some(denoiser) = network.ready() else {
+            if suppresses {
+                *frame = [0.0; 960];
+            }
+            return None;
+        };
+        let started = Instant::now();
+        let mut heard = *frame;
+        let mut speech = [0.0; 2];
+        for (speech, block) in speech.iter_mut().zip(heard.as_chunks_mut::<BLOCK>().0) {
+            *speech = denoiser.process(block);
+        }
+        if suppresses {
+            *frame = heard;
+        }
+        if self.behind.after(started.elapsed()) {
+            warn!("this processor is too slow for DPDFNet; standard noise suppression instead");
+            self.too_slow = true;
+        }
+        Some(speech)
+    }
+
+    /// The network, when chosen, is loaded.
+    #[cfg(test)]
+    pub(crate) fn network_ready(&mut self) -> bool {
+        self.network
+            .as_mut()
+            .is_none_or(|network| network.ready().is_some())
+    }
+
     #[cfg(test)]
     pub(crate) fn capture_probe(
         &mut self,
         frame: &mut Frame,
         prefs: &ProcessingPrefs,
-    ) -> CaptureProbe {
-        let Some((settings, switched)) = self.capture_before_gain(frame, prefs) else {
-            return CaptureProbe {
-                denoised: *frame,
-                lsnr: None,
-                model_peak: [0.0; 2],
-                used_model: false,
-            };
-        };
-        let mut denoised = *frame;
-        denoised.iter_mut().for_each(clean);
-        let hard_gate = settings.suppression.uses_hard_gate();
-        let agc_allowed = if hard_gate {
-            self.finish.is_open_or_holding() && self.last_vad >= 0.35
-        } else if settings.suppression != Suppression::Off {
-            self.last_vad >= 0.28
-        } else {
-            true
-        };
+    ) -> (Frame, Option<[f32; 2]>) {
+        let _ = self.capture_before_gain(frame, prefs, true);
+        let denoised = *frame;
         if let Some(gain) = &mut self.gain {
-            if agc_allowed {
-                let in_rms =
-                    (frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32).sqrt();
-                apply_gain(gain, frame);
-                if in_rms > 1e-4 {
-                    let out_rms =
-                        (frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32).sqrt();
-                    self.frozen_agc_gain = (out_rms / in_rms).clamp(0.25, 8.0);
-                }
-            } else if hard_gate && self.finish.is_audibly_open() {
-                for s in &mut *frame {
-                    *s *= self.frozen_agc_gain;
-                }
-            }
+            apply_gain(gain, frame);
         }
-        if hard_gate {
-            self.finish.apply_hard_gate_envelope(frame);
-            self.last_gate_open = self.finish.is_open_or_holding();
-            self.last_snr_db = self.finish.snr_db();
-        } else {
-            self.last_gate_open = self.last_vad >= 0.35;
-            self.last_snr_db = 0.0;
-        }
-        if switched {
-            for (i, x) in frame[..96].iter_mut().enumerate() {
-                let t = i as f32 / 95.0;
-                let mix = t * t * (3.0 - 2.0 * t);
-                *x = self.last_sample * (1.0 - mix) + *x * mix;
-            }
-        }
-        prefs.load_tx_voice_fx(&mut self.tx_fx_gen, &mut self.tx_fx_cache);
-        self.voice_fx.process_compiled(frame, &self.tx_fx_cache);
-        if settings.suppression != Suppression::Off
-            || settings.agc
-            || settings.echo
-            || settings.room_echo
-            || !self.voice_fx.is_steady_bypass()
-        {
-            for x in &mut *frame {
-                *x = bounded(*x);
-            }
-        }
-        self.last_sample = frame[959];
-        let (lsnr, model_peak, used_model) = match &self.deep {
-            Some(deep) => (deep.last_lsnr, deep.last_model_peak, deep.last_used_model),
-            None => (None, [0.0; 2], false),
-        };
-        CaptureProbe {
-            denoised,
-            lsnr,
-            model_peak,
-            used_model,
-        }
+        frame.iter_mut().for_each(clean);
+        (denoised, self.speech)
     }
 
     fn engine(&mut self, mode: Suppression, frame: &mut Frame) -> [f32; 2] {
+        if mode == Suppression::Dpdfnet {
+            return self.speech.unwrap_or([0.0; 2]);
+        }
         if mode.uses_pre_hpf() {
             self.pre.process(frame);
         }
@@ -1706,6 +1822,9 @@ impl Processor {
     fn suppress(&mut self, mode: Suppression, frame: &mut Frame, isolation_strength: f32) {
         let input = *frame;
         let old = self.active;
+        // Score the post-AEC microphone once per block. No FX, audition or
+        // soundboard audio can enter the network or feed back into the gate.
+        self.speech = self.run_network(frame, mode == Suppression::Dpdfnet);
         let mut outgoing = input;
         let mut previous = None;
         if old != Some(mode) {
@@ -1716,13 +1835,19 @@ impl Processor {
             if let Some(m) = old
                 && !shared
             {
+                // DPDFNet already read this block for the detector (or has
+                // unloaded). Never crossfade its output with an unfiltered mic.
+                if m == Suppression::Dpdfnet {
+                    outgoing.fill(self.last_sample);
+                }
                 let vad = self.engine(m, &mut outgoing);
                 if m.uses_hard_gate() {
                     self.finish
                         .analyze_hard_gate(m, &mut outgoing, vad, isolation_strength);
                     self.finish.apply_hard_gate_envelope(&mut outgoing);
                 } else {
-                    self.finish.apply_non_gate(m, &mut outgoing, &self.history[1]);
+                    self.finish
+                        .apply_non_gate(m, &mut outgoing, &self.history[1]);
                 }
             }
             if mode.is_deep() {
@@ -1856,19 +1981,15 @@ mod tests {
     /// Every suppression choice gets the same gain control, and turning AGC off drops it.
     #[test]
     fn every_suppression_choice_gets_the_same_gain_control() {
-        for suppression in [
-            Suppression::None,
-            Suppression::Standard,
-            Suppression::DeepFilterNet,
-        ] {
+        for suppression in Suppression::ALL {
             let prefs = ProcessingPrefs::new();
             prefs.set_suppression(suppression);
             prefs.set_automatic_gain_control(true);
             let mut processor = Processor::new();
-            processor.follow(&prefs);
+            processor.follow(&prefs, false);
             assert!(processor.gain.is_some(), "{suppression:?}");
             prefs.set_automatic_gain_control(false);
-            processor.follow(&prefs);
+            processor.follow(&prefs, false);
             assert!(processor.gain.is_none(), "{suppression:?}");
         }
     }
@@ -2345,5 +2466,171 @@ mod tests {
             DeepStage::Both,
             "db09127 upper bound must run Both stages"
         );
+    }
+    /// One long stall is not a slow processor; a processor that needs more than its time every frame is.
+    #[test]
+    fn the_network_is_given_up_only_where_it_cannot_keep_up() {
+        let ms = Duration::from_millis;
+        let mut behind = Behind::default();
+        assert!(!behind.after(ms(5_000)));
+        assert!((0..500).all(|_| !behind.after(ms(2))));
+        assert!((0..500).all(|_| !behind.after(ms(15))));
+        let given_up = (0..500).position(|_| behind.after(ms(30)));
+        assert_eq!(given_up, Some(35), "after 0.7 s at half its speed");
+        let prefs = ProcessingPrefs::new();
+        prefs.set_suppression(Suppression::Dpdfnet);
+        let mut processor = Processor::new();
+        processor.too_slow = true;
+        processor.capture_gated(&mut [0.0; 960], &prefs);
+        assert!(processor.network.is_none());
+        assert_eq!(
+            processor.settings.unwrap().suppression,
+            Suppression::Standard
+        );
+    }
+
+    /// The network loads off the worker, silence going out until then, and turns steady noise down.
+    #[test]
+    fn the_network_loads_and_turns_noise_down() {
+        let prefs = ProcessingPrefs::new();
+        prefs.set_suppression(Suppression::Dpdfnet);
+        prefs.set_echo_cancellation(false);
+        let mut processor = Processor::new();
+        let mut first = [0.1f32; 960];
+        processor.capture(&mut first, &prefs);
+        assert!(
+            first.iter().all(|sample| sample.abs() < 0.05),
+            "no raw microphone"
+        );
+        let mut processor = crate::speech_lab::ready_processor(&prefs);
+        let mut seed = 7u32;
+        let mut noise = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5) * 0.05
+        };
+        let mut input = Vec::new();
+        let mut output = Vec::new();
+        for index in 0..150 {
+            let mut frame: Frame = std::array::from_fn(|_| noise());
+            let before = frame;
+            processor.capture(&mut frame, &prefs);
+            if index >= 50 {
+                input.push(before);
+                output.push(frame);
+            }
+        }
+        let (before, after) = (energy(&input), energy(&output));
+        assert!(after < before * 0.01, "noise left: {after} of {before}");
+    }
+
+    /// A gap in the microphone (each unmute) starts the network afresh, and the voice keeps its delay.
+    #[test]
+    fn the_network_keeps_its_delay_across_restarts() {
+        let prefs = ProcessingPrefs::new();
+        prefs.set_suppression(Suppression::Dpdfnet);
+        prefs.set_echo_cancellation(false);
+        prefs.set_automatic_gain_control(false);
+        let mut processor = crate::speech_lab::ready_processor(&prefs);
+        let mut seed = 3u32;
+        let mut noise = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5) * 0.15
+        };
+        // Half a second of a voiced sound (150 Hz and its harmonics, its loudness wavering) over a noise floor, the
+        // processors restarted before each, as an unmute does.
+        const FRAMES: usize = 25;
+        let mut lags = Vec::new();
+        for _ in 0..6 {
+            processor.reset();
+            let (mut input, mut output) = (Vec::new(), Vec::new());
+            for index in 0..FRAMES {
+                let mut frame = [0.0f32; 960];
+                for (i, sample) in frame.iter_mut().enumerate() {
+                    let t = (index * 960 + i) as f32 / 48_000.0;
+                    let envelope = 0.15 * (1.0 + (2.0 * std::f32::consts::PI * 3.0 * t).sin());
+                    *sample = noise()
+                        + envelope
+                            * (1..8)
+                                .map(|h| {
+                                    (2.0 * std::f32::consts::PI * 150.0 * h as f32 * t).sin()
+                                        / h as f32
+                                })
+                                .sum::<f32>();
+                }
+                input.extend_from_slice(&frame);
+                processor.capture(&mut frame, &prefs);
+                output.extend_from_slice(&frame);
+            }
+            // The delay at which the output's loudness best follows the input's, in 10 ms steps up to 400 ms.
+            let envelope = |signal: &[f32]| -> Vec<f32> {
+                signal
+                    .chunks(480)
+                    .map(|block| block.iter().map(|s| s * s).sum::<f32>().sqrt())
+                    .collect()
+            };
+            let (a, b) = (envelope(&input), envelope(&output));
+            let mean = |x: &[f32]| x.iter().sum::<f32>() / x.len() as f32;
+            let (ma, mb) = (mean(&a), mean(&b));
+            let best = (0..40)
+                .max_by(|&x, &y| {
+                    let score = |lag: usize| -> f32 {
+                        (0..a.len() - lag)
+                            .map(|i| (a[i] - ma) * (b[i + lag] - mb))
+                            .sum::<f32>()
+                    };
+                    score(x).total_cmp(&score(y))
+                })
+                .unwrap();
+            lags.push(best * 10);
+        }
+        assert!(
+            lags.iter().all(|ms| *ms <= 60),
+            "the voice fell behind across restarts (ms after each restart): {lags:?}"
+        );
+    }
+
+    #[test]
+    fn advanced_voice_activity_loads_one_detector_on_every_profile() {
+        let prefs = ProcessingPrefs::new();
+        prefs.set_echo_cancellation(false);
+        prefs.set_automatic_gain_control(false);
+        let mut processor = Processor::new();
+        for mode in Suppression::ALL {
+            prefs.set_suppression(mode);
+            processor.capture_gated(&mut [0.0; 960], &prefs);
+            assert!(processor.network.is_some(), "{mode:?}");
+            assert!(processor.settings.unwrap().detector, "{mode:?}");
+        }
+        processor.reset();
+        assert!(processor.listened.is_empty());
+        assert!(processor.speech.is_none());
+    }
+
+    /// The network runs while it takes the noise out or while the gate listens to it, and not otherwise.
+    #[test]
+    fn the_network_runs_only_while_something_uses_it() {
+        let prefs = ProcessingPrefs::new();
+        prefs.set_suppression(Suppression::Dpdfnet);
+        let mut processor = Processor::new();
+        let mut frame = [0.0f32; 960];
+        processor.capture(&mut frame, &prefs);
+        assert!(processor.network.is_some());
+        prefs.set_suppression(Suppression::Standard);
+        processor.capture(&mut frame, &prefs);
+        assert!(processor.network.is_none(), "a recording has no gate");
+        processor.capture_gated(&mut frame, &prefs);
+        assert!(processor.network.is_some(), "Advanced Voice Activity");
+        for turn_off in [
+            ProcessingPrefs::set_push_to_talk as fn(&ProcessingPrefs, bool),
+            |prefs, on| prefs.set_auto_threshold(!on),
+            |prefs, on| prefs.set_advanced_voice_activity(!on),
+        ] {
+            turn_off(&prefs, true);
+            processor.capture_gated(&mut frame, &prefs);
+            assert!(processor.network.is_none());
+            turn_off(&prefs, false);
+            processor.capture_gated(&mut frame, &prefs);
+            assert!(processor.network.is_some());
+        }
     }
 }

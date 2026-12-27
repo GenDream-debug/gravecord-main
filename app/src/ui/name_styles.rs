@@ -563,12 +563,27 @@ fn same_face(text_system: &WindowTextSystem, a: gpui::FontId, b: gpui::FontId) -
 /// which draws them from the outlines of `face`. A letter's glyph number is the file's own: the text system may shape
 /// the normal font with another one (a custom interface font), whose numbers mean other letters in this file. Glyphs of
 /// fallback faces are left out.
+#[cfg(test)]
 fn face_glyphs(
     plan: &Plan,
     face: &Loaded,
     text_system: &WindowTextSystem,
 ) -> Option<Vec<raster::GlyphAt>> {
+    face_split(plan, face, text_system).map(|(glyphs, _)| glyphs)
+}
+
+/// Characters a fallback face draws, each with its place in the name.
+type LeftOut = Vec<(Pixels, SharedString)>;
+
+/// [`face_glyphs`], and beside them the characters a fallback face draws (a heart, CJK, emoji), each with its place
+/// in the name: the text system paints those over the picture.
+fn face_split(
+    plan: &Plan,
+    face: &Loaded,
+    text_system: &WindowTextSystem,
+) -> Option<(Vec<raster::GlyphAt>, LeftOut)> {
     let mut glyphs = Vec::new();
+    let mut left_out: LeftOut = Vec::new();
     let mut letter = 0usize;
     let mut faces: Vec<(gpui::FontId, bool)> = Vec::new();
     for cluster in &plan.clusters {
@@ -612,7 +627,16 @@ fn face_glyphs(
                 let id = match alone {
                     Some((_, Some((id, _)))) => *id,
                     None if ours => u16::try_from(glyph.id.0).ok()?,
-                    _ => continue,
+                    _ => {
+                        let x = cluster.x + glyph.position.x;
+                        if left_out.last().is_none_or(|(last, _)| *last != x) {
+                            let piece = cluster.text[glyph.index..end.max(glyph.index)].to_owned();
+                            if !piece.is_empty() {
+                                left_out.push((x, piece.into()));
+                            }
+                        }
+                        continue;
+                    }
                 };
                 glyphs.push(raster::GlyphAt {
                     id,
@@ -626,7 +650,7 @@ fn face_glyphs(
             }
         }
     }
-    Some(glyphs)
+    Some((glyphs, left_out))
 }
 
 /// The face's ascent and descent for a line, rounded one by one the way the browser rounds them.
@@ -1290,6 +1314,7 @@ impl Element for NameText {
                         inherited.font_weight
                     },
                     style: FontStyle::Normal,
+                    letter_spacing: px(0.),
                 },
                 font_size * loaded.face.letter_spacing_em,
             ),
@@ -1426,7 +1451,8 @@ impl Element for NameText {
         let mut drawn = false;
         if raster_effect
             && let (Some(face), Some(palette)) = (face.as_ref(), palette)
-            && let Some(mut spec) = self.spec(plan, face, &colors, palette, line_height, window)
+            && let Some((mut spec, left_out)) =
+                self.spec(plan, face, &colors, palette, line_height, window)
         {
             // Chromium puts a line's baseline on a whole device pixel but positions glyphs along it to a fraction;
             // the picture is placed on whole pixels and carries the fraction in its glyph positions.
@@ -1496,6 +1522,20 @@ impl Element for NameText {
             if let Some((picked, at, keep_ticking)) = picked {
                 let _ = window.paint_image(target, target, Corners::default(), picked, at, false);
                 drawn = true;
+                // Characters of other faces are not in the picture: plain text in the style's first colour.
+                let other_color = main.map_or(text_color, |main| hsla_of(main, 1.));
+                for (x, piece) in &left_out {
+                    let line = shape(piece, &plan.font, plan.font_size, other_color, window);
+                    let lift = baseline_shift(plan, &line, line_height);
+                    let _ = line.paint(
+                        point(bounds.origin.x + *x, bounds.origin.y + lift),
+                        line_height,
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
+                }
                 if keep_ticking {
                     if cfg!(feature = "capture") {
                         window.request_animation_frame();
@@ -1576,10 +1616,10 @@ impl NameText {
         palette: Palette,
         line_height: Pixels,
         window: &Window,
-    ) -> Option<raster::Spec> {
-        let glyphs = face_glyphs(plan, face, window.text_system())?;
+    ) -> Option<(raster::Spec, LeftOut)> {
+        let (glyphs, left_out) = face_split(plan, face, window.text_system())?;
         let zero = shape("0", &plan.font, plan.font_size, Hsla::black(), window).width;
-        Some(raster::Spec {
+        let spec = raster::Spec {
             // Loaded lazily off the UI thread inside `image()` only on a raster cache miss.
             font: Arc::new(Vec::new()),
             size: f32::from(plan.font_size),
@@ -1603,11 +1643,21 @@ impl NameText {
             zero_width: f32::from(zero),
             scale: window.scale_factor(),
             shift_x: 0.,
-        })
+        };
+        Some((spec, left_out))
     }
 }
 
 impl super::Root {
+    /// `displayNameStylesFont`: the family and weight of the font a user's name takes in this server, for a name inside
+    /// a line of other text.
+    pub(in crate::ui) fn name_font(&self, user: &dc_state::User) -> Option<(SharedString, f32)> {
+        if super::plugin_hooks::declutter::hides_display_name_styles() {
+            return None;
+        }
+        run_font(&self.name_styles(user, self.guild)?)
+    }
+
     /// 609425: the style a user's name draws with in a server (`None` outside one): the member's own first, then
     /// the user's. The accessibility setting off hides both.
     pub(in crate::ui) fn name_styles(
@@ -1823,6 +1873,7 @@ mod tests {
             fallbacks: None,
             weight: FontWeight(400.),
             style: FontStyle::Normal,
+            letter_spacing: px(0.),
         }
     }
 
@@ -1935,10 +1986,11 @@ mod tests {
         let font = name_font();
         let font_id = text_system.resolve_font(&font);
         let plan = plan_of(&["a", "\u{4e2d}", "b"], font, font_id);
-        let glyphs =
-            face_glyphs(&plan, &face_file(0), &layouts).expect("glyph ids fit the rasteriser");
+        let (glyphs, left_out) =
+            face_split(&plan, &face_file(0), &layouts).expect("glyph ids fit the rasteriser");
         let drawn: Vec<(u16, f32)> = glyphs.iter().map(|glyph| (glyph.id, glyph.x)).collect();
         assert_eq!(drawn, vec![(u16::from(b'a'), 0.), (u16::from(b'b'), 20.)]);
+        assert_eq!(left_out, vec![(px(10.), SharedString::from("\u{4e2d}"))]);
     }
 
     /// A picture made while letters were missing is not reused for the whole name.
@@ -2326,6 +2378,7 @@ mod tests {
                 fallbacks: Some(fallbacks),
                 weight: FontWeight(500.),
                 style: FontStyle::Normal,
+                letter_spacing: px(0.),
             };
             let primary = text_system.resolve_font(&font);
             for name in ["𝔊𝔗𝔄", "𝐆𝐓𝐀𝟔", "𝓖𝓣𝓐", "𝙂𝙏𝘼", "ＧＴＡ６", "ɢᴛᴀ"]

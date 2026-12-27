@@ -108,7 +108,10 @@ impl Shell {
             window.on_close_request(hide);
         }
         match start {
-            Start::Token(token) => this.start_session(token, cache, session, window, cx),
+            Start::Token(token) => {
+                crate::ui::plugin_hooks::passcode_lock::lock_at_start();
+                this.start_session(token, cache, session, window, cx);
+            }
             Start::Login => this.show_login(false, window, cx),
             Start::Preview(state) => {
                 this.show_login(true, window, cx);
@@ -143,6 +146,7 @@ impl Shell {
     /// still starting: the caller tries again.
     pub fn open_link(&mut self, url: &str, cx: &mut Context<Self>) -> bool {
         match &self.screen {
+            Screen::Main(root) if root.update(cx, |root, _| root.passcode_hold_link(url)) => true,
             Screen::Main(root) if root.read(cx).ready_for_capture() => {
                 let root = root.clone();
                 root.update(cx, |root, cx| root.open_deep_link(url, cx));
@@ -248,12 +252,11 @@ impl Shell {
         } = session.unwrap_or_else(|| net::Session::start(&self.handle, token.clone()));
         let account = crate::ui::start_cache::token_account(token.expose());
         let (cached, late_rx) = match cache {
-            PreloadedCache::Ready(preloaded) => (
-                preloaded.filter(|cached| cached.account() == account),
-                None,
-            ),
+            PreloadedCache::Ready(preloaded) => {
+                (preloaded.filter(|cached| cached.account() == account), None)
+            }
             PreloadedCache::Pending(rx) => (None, Some(rx)),
-            PreloadedCache::LoadSync => (crate::ui::start_cache::load(account), None),
+            PreloadedCache::LoadSync => (crate::ui::start_cache::load(account, |_| {}), None),
         };
         self.session = Some(task);
         self.token = Some(token);
@@ -296,20 +299,26 @@ impl Shell {
         crate::ui::bind_focus(&root, window, cx);
         crate::ui::memory_trim::start(&root, cx);
         crate::ui::mem_report::start(&root, cx);
-        self._subscriptions = vec![
-            cx.subscribe_in(&root, window, |this, _, event, window, cx| match event {
-                RootEvent::AccountSeen(id) => this.keep_account_token(*id),
-                RootEvent::AccountRemoved(id) => this.forget_account_token(*id),
-                RootEvent::SwitchAccount(id) => this.switch_account(*id, window, cx),
-                RootEvent::AddAccount => this.add_account(window, cx),
-                RootEvent::LogOut => {
-                    if !crate::inert::skip("log out") {
-                        crate::ui::start_cache::forget();
-                        this.end_session(true, window, cx);
+        self._subscriptions =
+            vec![
+                cx.subscribe_in(&root, window, |this, _, event, window, cx| match event {
+                    RootEvent::AccountSeen(id) => this.keep_account_token(*id),
+                    RootEvent::AccountRemoved(id) => this.forget_account_token(*id),
+                    RootEvent::SwitchAccount(id) => this.switch_account(*id, window, cx),
+                    RootEvent::AddAccount => this.add_account(window, cx),
+                    RootEvent::LogOut => {
+                        if !crate::inert::skip("log out") {
+                            crate::ui::start_cache::forget();
+                            if let Some(account) = this.token.as_ref().and_then(|token| {
+                                crate::ui::start_cache::token_account(token.expose())
+                            }) {
+                                crate::ui::forget_search_history(account);
+                            }
+                            this.end_session(true, window, cx);
+                        }
                     }
-                }
-            }),
-        ];
+                }),
+            ];
         self.screen = Screen::Main(root);
         if let Some(rx) = late_rx {
             self._late_cache = Some(cx.spawn_in(window, async move |this, cx| {
@@ -523,6 +532,7 @@ impl Shell {
     }
 
     fn forget_account_token(&self, id: u64) {
+        crate::ui::forget_search_history(id);
         if !self.persist {
             return;
         }

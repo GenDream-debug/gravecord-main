@@ -20,6 +20,10 @@ A fork of [LoreanXavier/gravecord](https://github.com/LoreanXavier/gravecord) wi
 > [LoreanXavier/gravecord](https://github.com/LoreanXavier/gravecord); credits and thanks go to its author.
 > Gravecord is not made or endorsed by Discord, and third-party clients are against Discord's terms — use at your own risk.
 
+## 0.7.0
+
+This fork incorporates [upstream 0.7.0](https://github.com/LoreanXavier/gravecord/tree/2107f5e823d94f335bc5e74c4d5417455176c7fe). The in-chat YouTube and Spotify players, media streaming up to 500 MB, rich text editing and RTL, Mod View, Server Hub, extended theme support, PasscodeLock, LastOnline and OrbolayBridge are included. The optional English clip command and DPDFNet use models embedded from dc-keyword and dc-denoise. The fork retains DeepFilterNet, RNNoise, HybridAdaptive, Voice FX and the private soundboard.
+
 ## Plus features (what this fork adds)
 
 Everything below is **on top of upstream** and was added between v0.6.1 and v0.6.16. The full version-by-version history is in [CHANGELOG.md](CHANGELOG.md).

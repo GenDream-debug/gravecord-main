@@ -267,7 +267,6 @@ impl Root {
             // Enter applies the typed time and keeps the field's text.
             editor.set_keeps_text(true);
             editor.set_max_utf16(20);
-            editor.set_reports_all_edits(true);
             editor
         });
         let events = cx.subscribe(&time, |this, editor, event: &EditorEvent, cx| {
@@ -331,7 +330,6 @@ impl Root {
             editor.set_scrolling_single_line();
             editor.set_keeps_text(true);
             editor.set_max_utf16(20);
-            editor.set_reports_all_edits(true);
             editor
         });
         let events = cx.subscribe(&time, |this, editor, event: &EditorEvent, cx| {
@@ -1131,7 +1129,6 @@ impl Root {
             editor.set_markdown_preview(true);
             editor.set_text(&original);
             editor.set_keeps_text(true);
-            editor.set_reports_all_edits(true);
             editor
         });
         let owner = super::autocomplete::Owner::Scheduled {
@@ -1323,7 +1320,7 @@ impl Root {
                                             .justify_center()
                                             .text_size(px(14.))
                                             .font_weight(FontWeight(600.))
-                                            .text_color(color("--white"))
+                                            .text_color(color("--control-primary-text-default"))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.schedule.upsell_open = false;
                                                 this.open_nitro(cx);

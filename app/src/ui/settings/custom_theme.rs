@@ -415,7 +415,7 @@ fn with_state<R>(run: impl FnOnce(&mut State) -> R) -> Option<R> {
     STATE.with(|state| state.borrow_mut().as_mut().map(run))
 }
 
-fn random_unit() -> f32 {
+pub(super) fn random_unit() -> f32 {
     use std::time::{SystemTime, UNIX_EPOCH};
     thread_local! {
         static SEED: Cell<u64> = Cell::new(
@@ -577,7 +577,6 @@ impl Root {
                 editor.set_scrolling_single_line();
                 editor.set_max_utf16(limit);
                 // Deleting edits the value too, and Enter leaves the text where it is.
-                editor.set_reports_all_edits(true);
                 editor.set_keeps_text(true);
                 editor.set_align_end(end);
                 editor.set_text(&text);
@@ -1132,6 +1131,7 @@ impl Root {
         });
         let saturation_box = div()
             .id("custom-theme-square")
+            .touch_drag()
             .relative()
             .flex_none()
             .w(px(264.))
@@ -1932,7 +1932,10 @@ impl Root {
                     .justify_center()
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| this.custom_theme_apply(cx)))
-                    .child(label("--white", dc_intl::tr("Apply"))),
+                    .child(label(
+                        "--control-primary-text-default",
+                        dc_intl::tr("Apply"),
+                    )),
             )
             .into_any_element()
     }

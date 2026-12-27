@@ -166,6 +166,11 @@ pub(super) fn game_icon_url(game: &Value) -> Option<String> {
 }
 
 pub(super) fn preview_art() -> Arc<Image> {
+    preview_art_on(super::theme() == dc_tokens::Theme::Light)
+}
+
+/// [`preview_art`] on a light or a dark ground, for a card with a theme of its own.
+pub(super) fn preview_art_on(light: bool) -> Arc<Image> {
     static DARK: LazyLock<Arc<Image>> = LazyLock::new(|| {
         Arc::new(Image::from_bytes(
             ImageFormat::Svg,
@@ -178,11 +183,7 @@ pub(super) fn preview_art() -> Arc<Image> {
             include_bytes!("../../assets/icons/active_now_stream_empty_light.svg").to_vec(),
         ))
     });
-    if super::theme() == dc_tokens::Theme::Light {
-        LIGHT.clone()
-    } else {
-        DARK.clone()
-    }
+    if light { LIGHT.clone() } else { DARK.clone() }
 }
 
 #[derive(Clone, Hash, PartialEq, Eq)]
@@ -236,6 +237,12 @@ impl gpui::Asset for MaskedArt {
         }
     }
 }
+/// The corner of a party's avatar under a theme that leaves the avatars uncut (`.svg_SZ8p4i > foreignObject
+/// { mask: none }`), else `None`: the next avatar's edge is cut out of it.
+fn uncut_party_corner(radii: dc_themes::ThemeRadii) -> Option<f32> {
+    radii.uncut_party_avatars.then(|| radii.avatar_or(9999.))
+}
+
 fn masked_art(image: Arc<Image>, voice: bool, size: f32) -> AnyElement {
     let source = MaskedSource(image, voice);
     img(move |window: &mut gpui::Window, cx: &mut gpui::App| {
@@ -452,16 +459,20 @@ impl Root {
             .parties
             .iter()
             .find_map(|party| self.now_playing_menu(party, cx));
+        let floating = super::theme_layout().is_some();
         div()
-            .parity_left("active-now", 1.)
-            .flex_grow_0()
-            .flex_shrink_1()
-            .flex_basis(relative(0.3))
-            .min_w(px(360.))
-            .max_w(px(420.))
-            .h_full()
-            .border_l_1()
-            .border_color(color("--border-subtle"))
+            .parity_left("active-now", if floating { 0. } else { 1. })
+            .when(floating, |d| d.size_full())
+            .when(!floating, |d| {
+                d.flex_grow_0()
+                    .flex_shrink_1()
+                    .flex_basis(relative(0.3))
+                    .min_w(px(360.))
+                    .max_w(px(420.))
+                    .h_full()
+                    .border_l_1()
+                    .border_color(color("--border-subtle"))
+            })
             .child(
                 div()
                     .relative()
@@ -482,8 +493,10 @@ impl Root {
                                         .parity("active-card")
                                         .mt(px(9.))
                                         .p(px(16.))
-                                        .rounded(px(8.))
-                                        .bg(color("--background-base-low"))
+                                        .rounded(px(super::theme_radii().sm_or(8.)))
+                                        .bg(super::settings::client_theme::solid(
+                                            "--background-base-low",
+                                        ))
                                         .text_center()
                                         .child(text(
                                             dc_intl::t!("ngJ/5u"),
@@ -570,7 +583,11 @@ impl Root {
             if let Some(image) = self.images.get(url) {
                 return img(image.clone())
                     .size(px(size))
-                    .rounded(px(if size == 24. || size == 32. { 4. } else { 0. }))
+                    .rounded(px(if size == 24. || size == 32. {
+                        super::theme_radii().xs_or(4.)
+                    } else {
+                        0.
+                    }))
                     .into_any_element();
             }
         }
@@ -609,7 +626,7 @@ impl Root {
                     .unwrap_or_else(|| {
                         div()
                             .size_full()
-                            .rounded_full()
+                            .rounded(px(super::theme_radii().round_or(16.)))
                             .relative()
                             .bg(color("--background-surface-high"))
                             .flex()
@@ -622,7 +639,7 @@ impl Root {
                                     .right(px(-4.))
                                     .bottom(px(-4.))
                                     .size(px(20.))
-                                    .rounded_full()
+                                    .rounded(px(super::theme_radii().round_or(10.)))
                                     .bg(super::settings::client_theme::solid(
                                         "--background-base-low",
                                     )),
@@ -636,7 +653,7 @@ impl Root {
                     .right(px(-2.))
                     .bottom(px(-2.))
                     .size(px(16.))
-                    .rounded_full()
+                    .rounded(px(super::theme_radii().round_or(8.)))
                     .bg(color(if super::theme() == dc_tokens::Theme::Light {
                         "--primary-300"
                     } else {
@@ -719,7 +736,7 @@ impl Root {
                     )],
                 ),
                 Some(1) => dc_intl::t!("HyGHj7").into(),
-                _ => elapsed(activity, now()),
+                _ => elapsed(activity, dc_http::spotify::server_now_ms().max(0) as u64),
             }
         } else {
             dc_intl::t!("grGyaf").into()
@@ -770,7 +787,7 @@ impl Root {
             )
             .p(px(16.))
             .h(px(68.))
-            .rounded_t(px(15.))
+            .rounded_t(px(super::theme_radii().lg_or(15.)))
             .bg(color("--background-mod-muted"))
             .child(
                 div()
@@ -797,7 +814,7 @@ impl Root {
                             div()
                                 .size(px(24.))
                                 .flex_none()
-                                .rounded_full()
+                                .rounded(px(super::theme_radii().round_or(12.)))
                                 .bg(color("--background-mod-subtle"))
                                 .flex()
                                 .items_center()
@@ -952,7 +969,7 @@ impl Root {
             .w_full()
             .border_1()
             .border_color(color("--border-subtle"))
-            .rounded(px(16.))
+            .rounded(px(super::theme_radii().lg_or(16.)))
             .overflow_hidden()
             .bg(super::settings::client_theme::solid(if menu_open {
                 "--background-surface-higher"
@@ -1003,7 +1020,13 @@ impl Root {
                         self.profile_trigger_side(
                             format!("active-party-avatar-{id}"),
                             *id,
-                            masked_art(image.clone(), false, 24.),
+                            match uncut_party_corner(super::theme_radii()) {
+                                Some(corner) => img(image.clone())
+                                    .size(px(24.))
+                                    .rounded(px(corner))
+                                    .into_any_element(),
+                                None => masked_art(image.clone(), false, 24.),
+                            },
                             true,
                             cx,
                         )
@@ -1027,8 +1050,10 @@ impl Root {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(12.))
-                    .bg(color("--background-base-lower")),
+                    .rounded(px(super::theme_radii().md_or(12.)))
+                    .bg(super::settings::client_theme::solid(
+                        "--background-base-lower",
+                    )),
                 )
             })
             .into_any_element()
@@ -1088,7 +1113,9 @@ impl Root {
             )
         };
         let time_line = (rich && !music && activity.value["timestamps"].is_object())
-            .then(|| super::live_activity::play_time(&activity.value, now() as i64))
+            .then(|| {
+                super::live_activity::play_time(&activity.value, dc_http::spotify::server_now_ms())
+            })
             .flatten();
         let art = super::live_activity::asset_url(&activity.value, "large_image").and_then(|url| {
             self.want_image(url.clone(), url.clone(), cx);
@@ -1118,7 +1145,11 @@ impl Root {
                             img(art)
                                 .size(px(32.))
                                 .object_fit(ObjectFit::Cover)
-                                .rounded(px(if music { 0. } else { 4. }))
+                                .rounded(px(if music {
+                                    0.
+                                } else {
+                                    super::theme_radii().xs_or(4.)
+                                }))
                                 .into_any_element()
                         })
                         .unwrap_or_else(|| self.active_now_art(application, 32., cx)),
@@ -1138,7 +1169,7 @@ impl Root {
                         .right(px(-4.))
                         .bottom(px(-4.))
                         .size(px(16.))
-                        .rounded_full()
+                        .rounded(px(super::theme_radii().round_or(8.)))
                         .border_2()
                         .border_color(super::settings::client_theme::solid(
                             "--background-base-low",
@@ -1150,7 +1181,7 @@ impl Root {
                         .child(
                             img(small)
                                 .size_full()
-                                .rounded_full()
+                                .rounded(px(super::theme_radii().round_or(8.)))
                                 .object_fit(ObjectFit::Cover),
                         ),
                 )
@@ -1312,7 +1343,7 @@ impl Root {
                     .child(
                         text(dc_intl::t("dI3q4h"), 12., 16., 600., "--white")
                             .px(px(8.))
-                            .rounded(px(8.))
+                            .rounded(px(super::theme_radii().sm_or(8.)))
                             .bg(color("--status-danger")),
                     ),
             )
@@ -1323,7 +1354,7 @@ impl Root {
                     .mt(px(12.))
                     .w_full()
                     .aspect_ratio(16. / 9.)
-                    .rounded(px(8.))
+                    .rounded(px(super::theme_radii().sm_or(8.)))
                     .overflow_hidden()
                     .relative()
                     .bg(color("--background-mod-normal"))
@@ -1331,7 +1362,7 @@ impl Root {
                         tile.child(
                             img(preview)
                                 .size_full()
-                                .rounded(px(8.))
+                                .rounded(px(super::theme_radii().sm_or(8.)))
                                 .object_fit(ObjectFit::Contain),
                         )
                         .child(
@@ -1347,7 +1378,7 @@ impl Root {
                                     div()
                                         .px(px(12.))
                                         .py(px(6.))
-                                        .rounded_full()
+                                        .rounded(px(super::theme_radii().round_or(16.)))
                                         .bg(color("--opacity-black-60"))
                                         .text_size(px(14.))
                                         .line_height(px(18.))
@@ -1541,6 +1572,27 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn party_avatars_take_the_themes_corner_only_where_it_leaves_them_uncut() {
+        assert_eq!(uncut_party_corner(dc_themes::ThemeRadii::default()), None);
+        let square = dc_themes::ThemeRadii {
+            avatar: Some(0.),
+            ..Default::default()
+        };
+        assert_eq!(uncut_party_corner(square), None);
+        let uncut = dc_themes::ThemeRadii {
+            uncut_party_avatars: true,
+            ..square
+        };
+        assert_eq!(uncut_party_corner(uncut), Some(0.));
+        // Uncut with no corner of the theme's own: the whole circle.
+        let round = dc_themes::ThemeRadii {
+            avatar: None,
+            ..uncut
+        };
+        assert_eq!(uncut_party_corner(round), Some(9999.));
+    }
+
     #[test]
     fn canonical_game_icons_follow_hash_and_proxy_asset_routes() {
         assert_eq!(

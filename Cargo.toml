@@ -52,12 +52,11 @@ rtrb = "=0.4.0"
 # H.264 software encoder and decoder (dc-media), at Serein's pin.
 openh264 = "=0.9.8"
 # AV1 software decoder fallback (dc-media): rav1d is the Rust port of dav1d (BSD-2-Clause), linked statically.
-rav1d = { version = "=1.1.0", default-features = false, features = ["asm", "bitdepth_8", "bitdepth_16"] }
+rav1d = { version = "=1.1.1", default-features = false, features = ["asm", "bitdepth_8", "bitdepth_16"] }
 # The official UI sounds are mp3 (module 696354): crates/dc-voice/src/sound.rs decodes them with Symphonia (MPL-2.0).
 symphonia = { version = "0.5", default-features = false, features = ["mp3", "ogg", "vorbis", "wav", "pcm", "flac", "isomp4", "mkv", "aac"] }
 # Microphone processing (crates/dc-voice/src/process.rs): Sonora, a pure Rust port of WebRTC audio processing
-# (BSD-3-Clause); DeepFilterNet 3 through libDF on tract (MIT OR Apache-2.0), with its bundled model; the FFT and
-# arrays libDF uses.
+# (BSD-3-Clause), and the FFT.
 sonora = { version = "=0.2.0", default-features = false }
 # WebRTC's RNN voice detector and its SIMD backend, from the same port: the automatic input sensitivity.
 sonora-agc2 = "=0.2.0"
@@ -88,6 +87,8 @@ dc-http = { path = "crates/dc-http" }
 dc-media = { path = "crates/dc-media" }
 dc-proto = { path = "crates/dc-proto" }
 dc-rpc = { path = "crates/dc-rpc" }
+dc-denoise = { path = "crates/dc-denoise" }
+dc-keyword = { path = "crates/dc-keyword" }
 dc-voice = { path = "crates/dc-voice" }
 dc-webhost = { path = "crates/dc-webhost" }
 dc-webauthn = { path = "crates/dc-webauthn" }
@@ -142,6 +143,12 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.ndarray]
 opt-level = 3
+[profile.dev.package.dc-denoise]
+opt-level = 3
+debug-assertions = false
+[profile.dev.package.dc-keyword]
+opt-level = 3
+debug-assertions = false
 [profile.dev.package.dc-voice]
 opt-level = 3
 # The clip editor converts and scales decoded pictures in real time, even in debug builds.
@@ -216,6 +223,10 @@ opt-level = 3
 opt-level = 3
 [profile.release.package.ndarray]
 opt-level = 3
+[profile.release.package.dc-denoise]
+opt-level = 3
+[profile.release.package.dc-keyword]
+opt-level = 3
 [profile.release.package.dc-voice]
 opt-level = 3
 [profile.release.package.dc-clips]
@@ -228,9 +239,24 @@ opt-level = 3
 opt-level = 3
 [profile.release.package.openh264]
 opt-level = 3
+# Every picture in sight goes through these.
 [profile.release.package.image]
 opt-level = 3
-[profile.release.package.png]
+[profile.release.package.image-webp]
+opt-level = 3
+[profile.release.package."png@0.18.1"]
+opt-level = 3
+[profile.release.package.fdeflate]
+opt-level = 3
+[profile.release.package."miniz_oxide@0.8.9"]
+opt-level = 3
+[profile.release.package.zune-jpeg]
+opt-level = 3
+[profile.release.package.zune-core]
+opt-level = 3
+[profile.release.package.gif]
+opt-level = 3
+[profile.release.package.weezl]
 opt-level = 3
 [profile.release.package.flate2]
 opt-level = 3
@@ -248,4 +274,6 @@ wreq = { git = "https://github.com/0x676e67/wreq", rev = "cd76bcdf1307153de289d3
 btls = { git = "https://github.com/0x676e67/btls", rev = "129887582a538b8f4dcf371d15c953335312ca37" }
 btls-sys = { git = "https://github.com/0x676e67/btls", rev = "129887582a538b8f4dcf371d15c953335312ca37" }
 tokio-btls = { git = "https://github.com/0x676e67/btls", rev = "129887582a538b8f4dcf371d15c953335312ca37" }
+# 1.1.1 is not on crates.io yet. 1.1.0 panics inside the decoder, which ends the process, when a frame fails to decode.
+rav1d = { git = "https://github.com/memorysafety/rav1d", rev = "1cdd04065421c51acf1900a5fbb03dcd4da344ed" }
 rasterlottie = { path = "third_party/rasterlottie" }

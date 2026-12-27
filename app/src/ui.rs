@@ -6,7 +6,7 @@ use crate::inline::{BoxStyle, Direction, Inline, Piece, SharedSelection, inline}
 use crate::net::{Request, Requests, Update};
 use crate::parity::Parity;
 use chrono::Datelike;
-use dc_markdown::highlight::highlight;
+use dc_markdown::highlight::highlight_kept;
 use dc_markdown::{Block, Kind, Span, parse, parse_with};
 use dc_state::grouping::starts_group;
 use dc_state::member_list::Row as MemberRow;
@@ -53,6 +53,7 @@ mod audit_spec;
 mod autocomplete;
 mod automod_alert;
 mod autoscroll;
+mod avatar_cut;
 mod background_updates;
 mod badge_modal;
 mod badge_paths;
@@ -83,10 +84,11 @@ mod channel_settings_pages;
 mod channel_status;
 mod chat_notices;
 mod chat_skeleton;
-mod checkpoint;
+pub(crate) mod checkpoint;
 mod checkpoint_data;
 mod clips;
 mod code_copy;
+mod color_memo;
 mod command_feedback;
 mod compact_header;
 mod components;
@@ -100,10 +102,20 @@ mod context_menu;
 #[cfg(feature = "capture")]
 mod crawl_reset;
 mod create_channel;
+#[cfg(feature = "capture")]
+mod crowd_fixture;
+mod custom_typing;
 mod dangerous_link;
+mod deletion;
+#[cfg(all(test, feature = "capture"))]
+mod deletion_tests;
 mod desktop_tabs;
+#[cfg(all(test, feature = "capture"))]
+mod popout_member_tests;
 #[cfg(windows)]
 pub(crate) mod render_health;
+#[cfg(all(test, feature = "capture"))]
+mod status_form_tests;
 mod voice_drag;
 
 /// Whether `key` is a large public JSON dataset streamed directly off the HTTP thread into a packed
@@ -127,12 +139,14 @@ mod destructive;
 mod dm;
 mod dm_profile;
 mod ds;
+mod echo_watch;
 mod elapsed;
 mod elsewhere;
 mod embed;
 #[cfg(feature = "capture")]
 mod embed_demo;
 mod embed_layout;
+mod embed_scan;
 mod emoji_popout;
 mod emoticons;
 mod family_center;
@@ -219,6 +233,7 @@ mod sidebar_window;
 mod small_dialogs;
 mod spoiler_gate;
 mod spotify_activity;
+mod spotify_card;
 mod stage;
 mod stage_requests;
 mod sticker_player;
@@ -229,8 +244,8 @@ mod stream_report;
 mod stream_zoom;
 mod timestamps;
 mod top_emoji;
-mod tray;
 mod translate_inline;
+mod tray;
 mod typing_avatar;
 mod unread_badges;
 mod unread_dms;
@@ -239,7 +254,11 @@ pub(crate) mod update_splash;
 mod vad_permission;
 mod voice_message;
 mod web_frames;
+mod youtube_card;
 pub use logout::RootEvent;
+pub(crate) use voice_message::fetch as fetch_sound;
+#[cfg(feature = "capture")]
+pub(crate) use youtube_card::spot as youtube_spot;
 mod account_switcher;
 mod app_widget;
 mod av_errors;
@@ -287,7 +306,7 @@ mod invite_accept;
 mod jump;
 mod launcher_home;
 mod local_cosmetics;
-mod media_image;
+pub(crate) mod media_image;
 pub(crate) mod mem_report;
 mod member_avatars;
 mod member_filters;
@@ -296,6 +315,7 @@ pub(crate) mod memory_release;
 pub(crate) mod memory_trim;
 mod menu;
 mod menu_slider;
+mod mfa_step;
 mod mod_view;
 mod modal;
 mod mosaic;
@@ -318,8 +338,10 @@ mod oauth_spec;
 mod official_messages;
 mod onboarding_prompts;
 mod open_intent;
+mod outage;
 mod overlay;
 mod overlay_chat;
+mod overlay_clip_mark;
 mod overlay_panel;
 mod overlay_survey;
 mod overlay_video;
@@ -350,6 +372,7 @@ mod profile_other;
 mod profile_theme;
 mod profile_voice;
 mod purchase_waivers;
+mod qos;
 mod quest_bar;
 mod quest_copy;
 mod quests;
@@ -381,6 +404,7 @@ mod saved;
 mod screening;
 mod scrollbar;
 mod search;
+pub(crate) use search::forget_history as forget_search_history;
 mod search_feedback;
 mod search_filters;
 mod search_pager;
@@ -396,6 +420,7 @@ mod server_monetization;
 mod server_shop;
 pub(crate) mod shop;
 mod slash;
+mod slash_rank;
 mod slowmode;
 mod smooth_scroll;
 mod soundboard_echo;
@@ -421,6 +446,7 @@ mod server_discovery_form;
 mod server_emoji;
 mod server_engagement;
 mod server_games;
+mod server_hub;
 mod server_insights;
 mod server_landing;
 mod server_welcome;
@@ -444,7 +470,6 @@ mod forum_post_perms;
 mod forum_tag_editor;
 mod game_leaderboard;
 mod grant_channel_access;
-mod guild_space_nux;
 mod guild_theme_nux;
 mod icymi;
 mod incoming_call;
@@ -501,6 +526,7 @@ mod theme_interactions;
 mod thread_embed;
 mod thread_side;
 mod threads;
+mod thumbhash;
 mod timeout_banner;
 mod tooltip;
 mod transfer_ownership;
@@ -522,10 +548,10 @@ mod view_as_role;
 mod violation_appeal;
 mod violation_detail;
 mod voice;
-mod voice_fx;
 mod voice_alerts;
 mod voice_badge;
 mod voice_blocked;
+mod voice_fx;
 mod voice_invite;
 mod voice_invite_suggestions;
 mod voice_limit;
@@ -577,11 +603,318 @@ pub(crate) fn ui_font_weight() -> Option<FontWeight> {
     crate::themes::active_ui_font_weight(theme()).map(|w| FontWeight(f32::from(w)))
 }
 
+/// The CSS theme's `body { letter-spacing }` in pixels, as [`note_ui_letter_spacing`] left it.
+static UI_LETTER_SPACING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The space after every character of the page's text, 0 without a theme that sets one. Text inherits it from the
+/// window's root; only runs that name their font need it. Buttons and plain text fields go without: the browser's own
+/// `button, input, textarea, select { letter-spacing: normal }` stops it there.
+pub(crate) fn ui_letter_spacing() -> Pixels {
+    px(f32::from_bits(
+        UI_LETTER_SPACING.load(std::sync::atomic::Ordering::Relaxed),
+    ))
+}
+
+/// Works the theme's letter spacing out for the frame about to be drawn: `ch` is the advance of the page font's "0" at
+/// the body's 16px.
+fn note_ui_letter_spacing(window: &Window) {
+    let spacing = if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed) {
+        None
+    } else {
+        crate::themes::active_ui_letter_spacing(theme())
+    };
+    let spacing = spacing.map_or(0., |spacing| match spacing {
+        dc_themes::LetterSpacing::Px(length) => length,
+        dc_themes::LetterSpacing::Ch(share) => {
+            let mut page = font(ui_font());
+            page.weight = ui_font_weight().unwrap_or_default();
+            let text = window.text_system();
+            let zero = text.ch_advance(text.resolve_font(&page), px(16.));
+            zero.map_or(0., |zero| f32::from(zero) * share)
+        }
+    });
+    UI_LETTER_SPACING.store(spacing.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
 pub(crate) fn theme_radii() -> dc_themes::ThemeRadii {
     if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed) {
         return dc_themes::ThemeRadii::default();
     }
     crate::themes::active_radii(theme())
+}
+
+pub(crate) fn theme_surfaces() -> dc_themes::ThemeSurfaces {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed) {
+        return dc_themes::ThemeSurfaces::default();
+    }
+    crate::themes::active_surfaces(theme())
+}
+
+/// What the active CSS theme's rules on `.guilds_pog62O`, `.sidebarList_pog62O` and `.panels_pog62O` (795186) give
+/// those boxes when it does not float the panels; a floating-panel theme styles them through
+/// [`theme_layout`].
+pub(crate) fn theme_frame() -> dc_themes::ThemeFrame {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed)
+        || crate::themes::active_layout(theme()).is_some()
+    {
+        return dc_themes::ThemeFrame::default();
+    }
+    if settings::client_theme::active().is_some() {
+        return crate::themes::active_under_colour_theme(theme()).frame;
+    }
+    crate::themes::active_frame(theme())
+}
+
+/// What the active CSS theme gives a page's own surfaces when it does not float the panels; a floating-panel theme
+/// styles them through [`theme_layout`]. Under a colour theme only the rules that win over it are left.
+fn theme_page_surfaces() -> Option<dc_themes::ThemeSurfaces> {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed)
+        || crate::themes::active_layout(theme()).is_some()
+    {
+        return None;
+    }
+    Some(held_surfaces())
+}
+
+/// The active CSS theme's surfaces, or the ones that hold over the colour theme that is on.
+fn held_surfaces() -> dc_themes::ThemeSurfaces {
+    if settings::client_theme::active().is_some() {
+        crate::themes::active_under_colour_theme(theme()).surfaces
+    } else {
+        crate::themes::active_surfaces(theme())
+    }
+}
+
+/// The fill the active CSS theme gives the title bar over a colour theme, whose own layer it covers. Without one the
+/// bar has no fill of its own.
+fn theme_title_bar_bg() -> Option<gpui::Rgba> {
+    settings::client_theme::active()?;
+    theme_page_surfaces()?.title_bar_bg.map(rgba)
+}
+
+/// What the active CSS theme makes of the loading screen. Rules on it hold under a colour theme too: they paint text.
+fn theme_loader() -> Option<dc_themes::ThemeLoader> {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    crate::themes::active_loader(theme())
+}
+
+/// The title the active CSS theme writes in the chat header over the member list, and its text style.
+fn theme_members_title() -> Option<(String, dc_themes::LabelStyle)> {
+    let style = theme_page_surfaces()?.members_title;
+    Some((crate::themes::active_members_title(theme())?, style))
+}
+
+/// How the active CSS theme draws a message that mentions the user, in place of the stock tint and bar.
+fn theme_mention_look() -> Option<dc_themes::MentionLook> {
+    theme_page_surfaces()?.mention
+}
+
+/// The mark such a theme draws on the row's left edge, 6px short of its top and bottom.
+fn theme_mention_mark(look: dc_themes::MentionLook) -> Option<gpui::Div> {
+    look.mark.map(|mark| {
+        message_edge(rgba(mark), None)
+            .top(px(6.))
+            .bottom(px(6.))
+            .w(px(look.mark_width))
+            .rounded_r(px(look.mark_width))
+    })
+}
+
+/// `label` as the theme's `text-transform` shows it.
+fn theme_label(label: String, style: dc_themes::LabelStyle) -> String {
+    if style.uppercase {
+        label.to_uppercase()
+    } else {
+        label
+    }
+}
+
+/// The fill the active CSS theme gives a header bar (`.container_ybUK7Z.themed_ybUK7Z`, 436803): the chat's, the
+/// Friends page's and the safety page's.
+pub(crate) fn theme_header_bar_bg() -> Option<gpui::Rgba> {
+    theme_page_surfaces()?.header_bar_bg.map(rgba)
+}
+
+/// The fill the active CSS theme gives the outer chat column (`.chat_z_gUBg`, 264141).
+pub(crate) fn theme_chat_bg() -> Option<gpui::Rgba> {
+    theme_page_surfaces()?.chat_bg.map(rgba)
+}
+
+/// The fill the active CSS theme gives the chat's messages and composer (`.chatContent_z_gUBg`, 264141).
+pub(crate) fn theme_chat_content_bg() -> Option<gpui::Rgba> {
+    theme_page_surfaces()?.chat_content_bg.map(rgba)
+}
+
+/// The fill the active CSS theme gives the member list (`.container_86es0b`, 831130).
+fn theme_members_bg() -> Option<gpui::Rgba> {
+    theme_page_surfaces()?.members_bg.map(rgba)
+}
+
+/// Whether the active CSS theme explicitly removes the member list's border (`border: 0` / `none`).
+fn theme_members_border_none() -> bool {
+    theme_page_surfaces().is_some_and(|s| s.members_border_none)
+}
+
+/// Whether the active CSS theme explicitly removes the chat header's bottom border.
+fn theme_chat_header_border_none() -> bool {
+    theme_page_surfaces().is_some_and(|s| s.chat_header_border_none)
+}
+
+/// Whether a CSS theme may shape the parts of the window that a colour theme only tints: the chat card, the floating
+/// user controls and the rail divider. A colour theme changes colour variables, so the CSS theme's rules still hold.
+fn theme_shapes_apply() -> bool {
+    !THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed)
+        && crate::themes::active_layout(theme()).is_none()
+}
+
+/// Explicit colour and visibility of the server rail separator (`.guildSeparator_*` or Home `::after`).
+fn theme_rail_divider() -> (Option<gpui::Rgba>, bool) {
+    if !theme_shapes_apply() {
+        return (None, false);
+    }
+    let surfaces = crate::themes::active_surfaces(theme());
+    (
+        surfaces.rail_divider_color.map(rgba),
+        surfaces.rail_divider_hidden,
+    )
+}
+
+/// Corner radius and border colour a theme gives the composer box or its `::before` backdrop.
+fn theme_composer_style() -> (Option<f32>, Option<gpui::Rgba>) {
+    let Some(surfaces) = theme_page_surfaces() else {
+        return (None, None);
+    };
+    (
+        surfaces.composer_radius,
+        surfaces.composer_border_color.map(rgba),
+    )
+}
+
+/// Corner radius a theme gives the chat header search bar (`.searchBar_i16Ad0`, 599618).
+fn theme_search_bar_radius() -> Option<f32> {
+    theme_page_surfaces()?.search_bar_radius
+}
+
+/// An inset rounded chat panel painted behind messages (`chatContent_*::before`), when not in
+/// floating-panel mode (`theme_layout`).
+pub(crate) fn theme_chat_card() -> Option<dc_themes::ChatCard> {
+    theme_shapes_apply()
+        .then(|| crate::themes::active_chat_card(theme()))
+        .flatten()
+}
+
+/// Floating user-controls dock (`panels_*` transparent/borderless with pill `.buttons_*`), when not
+/// in floating-panel mode (`theme_layout`).
+pub(crate) fn theme_user_dock() -> Option<dc_themes::UserDock> {
+    theme_shapes_apply()
+        .then(|| crate::themes::active_user_dock(theme()))
+        .flatten()
+}
+
+/// Whether the active theme moves the user account button into the horizontal server rail.
+pub(crate) fn account_pill_in_rail() -> Option<dc_themes::UserDock> {
+    horizontal_rail()
+        .is_some()
+        .then(theme_user_dock)
+        .flatten()
+        .filter(|dock| dock.account_in_top_bar)
+}
+
+/// The fills the active CSS theme gives the composer's box (`.channelTextArea_z_gUBg`, 264141) and the text area box
+/// inside it (`.scrollableContainer_2x8-Qn`, 962953). Official fills both with `--chat-background-default`, so a theme
+/// that fills only the box keeps the stock text area over it; an explicit `transparent` on the inner box lets the
+/// outer box or backdrop fill show through.
+fn theme_composer_fills() -> (Option<gpui::Rgba>, Option<gpui::Rgba>) {
+    let Some(surfaces) = theme_page_surfaces() else {
+        return (None, None);
+    };
+    let outer = surfaces.composer_bg.map(rgba);
+    let inner = match surfaces.composer_inner_bg {
+        Some(0) => None,
+        Some(fill) => Some(rgba(fill)),
+        None => outer.map(|_| color("--chat-background-default")),
+    };
+    (outer, inner)
+}
+
+/// The card the active CSS theme draws a message's text on (`.messageContent_2i8Bfm`, 738015), when no colour theme
+/// draws the window.
+fn theme_message_card() -> Option<dc_themes::MessageCard> {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed)
+        || settings::client_theme::active().is_some()
+    {
+        return None;
+    }
+    crate::themes::active_message_card(theme())
+}
+
+/// What the active CSS theme gives text and buttons it styles by class, such as a channel's name in the channel list.
+fn theme_text_surfaces() -> dc_themes::ThemeSurfaces {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed) {
+        return dc_themes::ThemeSurfaces::default();
+    }
+    held_surfaces()
+}
+
+/// Whether the active CSS theme hides the decorations round avatars, or with `message` those round messages' avatars.
+fn theme_hides_decorations(message: bool) -> bool {
+    let surfaces = theme_text_surfaces();
+    if message {
+        surfaces.message_decorations_hidden
+    } else {
+        surfaces.avatar_decorations_hidden
+    }
+}
+
+/// The colours the active CSS theme gives message timestamps, with a colour theme on as well.
+fn theme_timestamps() -> dc_themes::ThemeSurfaces {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed) {
+        return dc_themes::ThemeSurfaces::default();
+    }
+    crate::themes::active_surfaces(theme())
+}
+
+/// The colour the active CSS theme's `<box> svg { color }` or `<box> path { color | fill }` rule gives the icons of
+/// `icon_box`, in every state of the box: the path's own colour wins over the hover and active colours the box
+/// passes down.
+pub(crate) fn theme_icon_tint(icon_box: dc_themes::IconBox) -> Option<gpui::Rgba> {
+    theme_icon_tints()?.get(icon_box).map(gpui::rgba)
+}
+
+/// The colour the active CSS theme gives `icon_box` itself, which its icons take while the box is not hovered, pressed
+/// or selected (`dc_themes::IconTints::box_color`).
+pub(crate) fn theme_icon_box_color(icon_box: dc_themes::IconBox) -> Option<gpui::Rgba> {
+    theme_icon_tints()?.box_color(icon_box).map(gpui::rgba)
+}
+
+fn theme_icon_tints() -> Option<dc_themes::IconTints> {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    Some(if settings::client_theme::active().is_some() {
+        crate::themes::active_under_colour_theme(theme()).icons
+    } else {
+        crate::themes::active_icon_tints(theme())
+    })
+}
+
+/// `.sidebarList_pog62O` (795186): the list's start and, unless a notice sits above it, top border in `token`, with
+/// the 12px top-start corner, or the fill, border and corner the theme gives the list.
+pub(crate) fn sidebar_list_edge(top: bool, token: &str) -> gpui::Div {
+    let frame = theme_frame().sidebar_list;
+    let width = px(frame.border_width.unwrap_or(1.));
+    div()
+        .absolute()
+        .inset_0()
+        .when_some(frame.background, |edge, fill| edge.bg(rgba(fill)))
+        .border_l(width)
+        .when(top, |edge| {
+            edge.border_t(width)
+                .rounded_tl(px(frame.radius.unwrap_or(12.)))
+        })
+        .border_color(frame.border_color.map(rgba).unwrap_or_else(|| color(token)))
 }
 
 /// `.chat_z_gUBg.hasSidebar_z_gUBg` under a colour theme: the column's top and right borders with the 12px corner,
@@ -1010,6 +1343,37 @@ pub(crate) fn color(name: &str) -> Rgba {
     }
     // Not in the pinned client: a plugin's colour scope (MessageLogger's deleted text, `plugin_hooks/message_logger.rs`).
     let name = plugin_hooks::scoped_token(name).unwrap_or(name);
+    // While a fetched stylesheet waits for the next compile, the next lookup is what compiles it.
+    let Some(css) = crate::themes::look() else {
+        return resolve_color(name);
+    };
+    let palette = theme();
+    let look = color_memo::Look {
+        css,
+        colour_theme: settings::client_theme::look(),
+        plugins: crate::plugins::revision(),
+        palette,
+        high_contrast: settings::client_theme::high_contrast_enabled(),
+        saturation: saturation().to_bits(),
+    };
+    let (colour, uncounted) = color_memo::get(
+        look,
+        name,
+        |name| palette.known_name(name),
+        || {
+            let acted = crate::plugins::acted();
+            let colour = resolve_color(name);
+            (colour, crate::plugins::acted() != acted)
+        },
+    );
+    if uncounted {
+        plugin_hooks::client_theme::count_overlay();
+    }
+    colour
+}
+
+/// [`color`] worked out from the themes, the contrast and the palette.
+fn resolve_color(name: &str) -> Rgba {
     let colour = crate::themes::color_override(name, theme())
         .or_else(|| settings::client_theme::overlay(name))
         .or_else(|| plugin_hooks::client_theme::overlay(name, theme()))
@@ -1018,13 +1382,62 @@ pub(crate) fn color(name: &str) -> Rgba {
     with_saturation(colour)
 }
 
+/// The colour the active CSS theme declares for `name` itself (`themes::declared_color`), saturated as `color` draws
+/// it; none while theme overrides are suspended.
+fn theme_declared(name: &str) -> Option<Rgba> {
+    theme_declared_at(name, saturation())
+}
+
+/// [`theme_declared`] at the saturation `factor`.
+fn theme_declared_at(name: &str, factor: f32) -> Option<Rgba> {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    crate::themes::declared_color(name, theme()).map(|colour| saturated(colour, factor))
+}
+
 fn with_saturation(colour: Rgba) -> Rgba {
-    let factor = saturation();
+    saturated(colour, saturation())
+}
+
+fn saturated(colour: Rgba, factor: f32) -> Rgba {
     if factor < 1. {
         desaturated(colour, factor)
     } else {
         colour
     }
+}
+
+/// `.panels_pog62O` (795186): `background: var(--background-gradient-highest, var(--background-base-low))`.
+/// A colour the CSS theme declares for either variable is used as is, translucent or not. A legacy variable such as
+/// `--background-primary` mapped onto `--background-base-low`, or the surface opened for a wallpaper, keeps its hue
+/// but is laid over the stock panel colour, so the lists that run under the panel stay hidden as in the official
+/// client.
+fn user_panel_card_bg() -> Rgba {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed) {
+        return rgba(theme().color("--background-base-low"));
+    }
+    if !crate::themes::is_active() {
+        return color("--background-base-low");
+    }
+    let stock = rgba(theme().color("--background-base-low"));
+    let declared = crate::themes::declared_color("--background-gradient-highest", theme())
+        .or_else(|| crate::themes::declared_color("--background-base-low", theme()));
+    let bridged = || {
+        crate::themes::color_override("--background-base-low", theme()).map(|colour| Rgba {
+            r: colour.r * colour.a + stock.r * (1. - colour.a),
+            g: colour.g * colour.a + stock.g * (1. - colour.a),
+            b: colour.b * colour.a + stock.b * (1. - colour.a),
+            a: 1.,
+        })
+    };
+    let colour = declared
+        .or_else(bridged)
+        .or_else(|| settings::client_theme::overlay("--background-base-low"))
+        .or_else(|| plugin_hooks::client_theme::overlay("--background-base-low", theme()))
+        .or_else(|| settings::client_theme::high_contrast("--background-base-low", theme()))
+        .unwrap_or(stock);
+    with_saturation(colour)
 }
 
 /// Floating-panel geometry of the active CSS theme (`dc_themes::layout`). `None` on the login screen and under a
@@ -1036,6 +1449,44 @@ pub(crate) fn theme_layout() -> Option<dc_themes::ThemeLayout> {
         return None;
     }
     crate::themes::active_layout(theme())
+}
+
+/// The title bar's height and its window buttons' size: `--custom-app-top-bar-height`, 32px in module 419070 unless a
+/// theme sets it.
+pub(crate) fn top_bar_height() -> f32 {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed)
+        || settings::client_theme::active().is_some()
+    {
+        return 32.;
+    }
+    crate::themes::active_top_bar_height(theme()).unwrap_or(32.)
+}
+
+/// The height of a page's header bar, its bottom border included: `--custom-channel-header-height`, 49px in the
+/// bundle's stylesheets unless a theme sets it.
+pub(crate) fn channel_header_height() -> f32 {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed)
+        || settings::client_theme::active().is_some()
+    {
+        return 49.;
+    }
+    crate::themes::active_channel_header_height(theme()).unwrap_or(49.)
+}
+
+/// The space a CSS theme keeps round the settings window (`--custom-viewport-padding`).
+pub(crate) fn theme_viewport_padding() -> Option<f32> {
+    if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed)
+        || settings::client_theme::active().is_some()
+    {
+        return None;
+    }
+    crate::themes::active_viewport_padding(theme())
+}
+
+/// The corner of a box whose official radius is `stock`, as the active CSS theme rounds it; `9999.` for a fully round
+/// one.
+pub(crate) fn theme_radius(stock: f32) -> f32 {
+    theme_radii().corner(stock)
 }
 
 /// Theme geometry is independent of whether the optional floating panel styles are active.
@@ -1117,7 +1568,7 @@ fn message_edge(tint: gpui::Rgba, thickness: Option<f32>) -> gpui::Div {
     }
 }
 
-fn has_theme_panel_labels() -> bool {
+pub(super) fn has_theme_panel_labels() -> bool {
     if THEME_OVERRIDES_SUSPENDED.load(std::sync::atomic::Ordering::Relaxed)
         || settings::client_theme::active().is_some()
     {
@@ -1135,6 +1586,11 @@ fn panel_label_slot(id: &'static str) -> Option<dc_themes::PanelLabelSlot> {
         "panel-frame-members" => dc_themes::PanelLabelSlot::Members,
         "panel-frame-account-frame" => dc_themes::PanelLabelSlot::Panels,
         "panel-frame-input-frame" => dc_themes::PanelLabelSlot::Composer,
+        "panel-frame-call" => dc_themes::PanelLabelSlot::Call,
+        "panel-frame-side-header" => dc_themes::PanelLabelSlot::SideChatHeader,
+        "panel-frame-friends-header" => dc_themes::PanelLabelSlot::FriendsHeader,
+        "panel-frame-friends-list" => dc_themes::PanelLabelSlot::FriendsList,
+        "panel-frame-friends-activity" => dc_themes::PanelLabelSlot::FriendsActivity,
         _ => return None,
     })
 }
@@ -1184,7 +1640,7 @@ fn theme_panel_label(
 
 /// One panel of a floating-panel theme around `content`: the theme's fill and corner radius, its border drawn over
 /// the edge so the content keeps its size.
-fn theme_panel(
+pub(super) fn theme_panel(
     id: &'static str,
     layout: dc_themes::ThemeLayout,
     content: impl IntoElement,
@@ -1215,6 +1671,38 @@ fn theme_side_panel(
         .ml(px(layout.gap))
         .overflow_hidden()
         .into_any_element()
+}
+
+/// A chat beside a page (`.container_FrbQJp`): its header and its body are panels as the page's are. `width` holds what
+/// the theme's gap has over the 8px resize handle before it (`padding-left: calc(var(--gap) - 8px)`).
+pub(super) fn theme_side_chat(
+    layout: dc_themes::ThemeLayout,
+    width: f32,
+    header: impl IntoElement,
+    body: impl IntoElement,
+) -> gpui::Div {
+    div()
+        .flex_none()
+        .w(px(width))
+        .h_full()
+        .pl(px((layout.gap - 8.).max(0.)))
+        .flex()
+        .flex_col()
+        .child(
+            theme_panel("panel-frame-side-header", layout, header)
+                .parity("side-header-panel")
+                .flex_none()
+                .mb(px(layout.gap)),
+        )
+        .child(
+            theme_panel("panel-frame-side-chat", layout, body)
+                .parity("side-body-panel")
+                .flex_1()
+                .min_h(px(0.))
+                .flex()
+                .flex_col()
+                .overflow_hidden(),
+        )
 }
 
 fn side_panel_width(width: f32) -> f32 {
@@ -1427,7 +1915,9 @@ fn reply_badge() -> gpui::Div {
         .size(px(16.))
         .flex_none()
         .rounded_full()
-        .bg(color("--background-base-lowest"))
+        .bg(crate::ui::settings::client_theme::solid(
+            "--background-base-lowest",
+        ))
         .flex()
         .items_center()
         .justify_center()
@@ -1464,8 +1954,10 @@ enum Row {
     /// The start of a DM's history.
     Welcome,
     Divider(String),
-    /// The red line before the first unread message.
-    NewDivider,
+    /// The red line before the first unread message; `mid_group` when that message continues its group.
+    NewDivider {
+        mid_group: bool,
+    },
     /// The start of a forum post: its icon and title (`container_Wp3SYH`).
     PostIntro,
     /// Follow and Copy Link under a forum post's first message (`container_HeWz1C`).
@@ -1492,7 +1984,7 @@ enum RowKey {
     SkeletonAfter(usize),
     Welcome,
     Divider(String),
-    NewDivider,
+    NewDivider { mid_group: bool },
     PostIntro,
     PostActions,
     Spacer,
@@ -1559,7 +2051,11 @@ fn estimate_message_height(
             }
         })
         .sum();
-    let embeds = (message.embeds.len() as f32) * 120.;
+    let embeds: f32 = message
+        .embeds
+        .iter()
+        .map(|embed| youtube_card::estimate(embed, content_width).unwrap_or(120.))
+        .sum();
     let stickers = if message.sticker_items.is_empty() {
         0.
     } else {
@@ -1630,7 +2126,7 @@ pub struct Root {
     /// local read marks. `Prepared` remembers the count each step last ran at, so a render that follows no change
     /// does not walk the member list or the feed again.
     data_revision: u64,
-    /// How many of those revisions left every unread count as it was (someone's presence or typing).
+    /// How many of those revisions left every unread count as it was (`notifications::event_keeps_counts`).
     count_free_revisions: u64,
     /// Gateway events held while the client is in the background, applied together (ackground_updates).
     held_updates: Vec<Update>,
@@ -1644,6 +2140,8 @@ pub struct Root {
     sidebar_scroll: sidebar_scroll::SidebarScrollbar,
     // Last measured channel-list viewport, used only to reveal a clipped local voice row on shrink.
     voice_viewport: std::cell::Cell<Option<(Id, f32, bool)>>,
+    sidebar_places: std::cell::RefCell<sidebar_scroll::Places>,
+    sidebar_anchor: std::cell::Cell<Option<sidebar_scroll::Anchor>>,
     /// Which rows of the channel list the last frames built (`sidebar_window`).
     sidebar_window: std::cell::Cell<sidebar_window::State>,
     /// Channel id to scroll into view in the left channel list on the next sidebar render (e.g. clicking the active
@@ -1711,6 +2209,10 @@ pub struct Root {
     #[cfg(feature = "capture")]
     capture_friend_nickname: bool,
     notification_focused: bool,
+    /// The session's QoS state as the gateway was last told it (`qos.rs`).
+    qos: qos::State,
+    /// Sent messages whose gateway echo is awaited (`echo_watch.rs`).
+    echo_watch: echo_watch::EchoWatch,
     /// Middle-button autoscroll (`autoscroll.rs`).
     autoscroll: autoscroll::Shared,
     /// Smooth wheel scrolling (`smooth_scroll.rs`).
@@ -1723,6 +2225,8 @@ pub struct Root {
     row_keys: Vec<Option<RowKey>>,
     row_heights: HashMap<RowKey, Pixels>,
     row_heights_epoch: Option<RowHeightEpoch>,
+    /// True while `with_side_rows` temporarily swaps `self.channel` to render a thread panel or popped-out chat.
+    side_view_rendering: Cell<bool>,
     list: ListState,
     /// Desktop notifications waiting for their icon (`notifications::ICON_PREFIX`), with the icon's file name.
     notify_icons: std::collections::HashMap<String, (crate::notifications::Notice, String)>,
@@ -1968,10 +2472,9 @@ pub struct Root {
     evolving_tenure_modal: Option<badge_modal::EvolvingTenureBadgeModal>,
     /// Tiered Nitro Tenure Badge Level-Up Popout (module 748579).
     tenure_level_up: Option<badge_modal::TenureLevelUpPopout>,
-    /// Welcome to your Server Hub NUX modal (module 725041).
-    guild_space_nux: Option<guild_space_nux::GuildSpaceNuxModal>,
-    /// Guild Space ("Server Hub") page and 2-column widget editor (module 930417).
-    guild_space: Option<guild_space::GuildSpaceState>,
+    /// The open server's Server Hub fills the page in place of a channel (module 930417).
+    guild_space_open: bool,
+    server_hub: server_hub::ServerHubs,
     /// Primary Age Verification Get Started modal (module 929180).
     age_verification_modal: Option<age_verification_modal::AgeVerificationModalState>,
     incode_age_verify: Option<age_verification_modal::IncodeAgeVerificationState>,
@@ -1995,10 +2498,32 @@ pub struct Root {
     powerup_coachmark: Option<boost_page::PowerupCoachmarkState>,
     safety_flows_modal: Option<safety_flows::SafetyFlowsModalState>,
     conjure_workspace: Option<conjure_workspace::ConjureWorkspaceState>,
+    /// PasscodeLock's open PIN entry (`plugin_hooks/passcode_lock.rs`).
+    passcode: plugin_hooks::passcode_lock::State,
     /// Server-driven Nitro Announcement Modal Variant 1 (module 962263).
     premium_announcement_modal: Option<premium_announcement_modal::PremiumAnnouncementModalState>,
-    /// Checkpoint 2026 full-screen interactive overlay (module 925433 / 103254).
+    /// Checkpoint 2026 full-screen interactive overlay (module 925433 / 323692).
     checkpoint_2026: Option<checkpoint::CheckpointState>,
+    /// True while `GET /checkpoint` is in flight before opening Checkpoint 2026 (`323692.n2`).
+    checkpoint_fetching: bool,
+    /// Pending entrypoint awaiting `GET /checkpoint` before opening the overlay.
+    checkpoint_pending_open: Option<checkpoint::PendingOpen>,
+    /// Sidekick message text waiting for its DM channel to open; kept outside the overlay state so closing
+    /// Checkpoint does not drop a send already clicked.
+    checkpoint_sidekick_pending: Option<String>,
+    /// The Checkpoint card share whose replies are still coming in.
+    checkpoint_share_batch: Option<checkpoint::ShareBatch>,
+    /// Decoded Checkpoint 2026 APNG loops keyed by `checkpoint::APNG_PREFIX`.
+    checkpoint_apng: std::collections::HashMap<String, checkpoint::ApngAnim>,
+    /// Locked trait tiles' thumbnails with `saturate(.3)` applied, by thumbnail key; `None` while one is decoding.
+    checkpoint_dimmed_thumbs: std::collections::HashMap<String, Option<Arc<gpui::RenderImage>>>,
+    /// The emoji cube's face texture and the emoji key it was made from; `None` while it is decoding.
+    checkpoint_cube_face: Option<(String, Option<Arc<tiny_skia::Pixmap>>)>,
+    /// Bumped by every visible memory-pressure release while Checkpoint is open: only the restore timer of the
+    /// latest release asks for Checkpoint's loops and backdrop again.
+    checkpoint_pressure_restore_gen: u64,
+    /// A `Critical` release since the last restore: the restore waits until the pressure is over.
+    checkpoint_pressure_critical: bool,
     /// Avatar relaunch coachmark (`BUILD_A_BEAR_RELAUNCH_COACHMARK = 913`) shown after closing Checkpoint.
     checkpoint_relaunch_coachmark: bool,
     /// Game Server Created / Updated celebratory success modal (module 978084).
@@ -2076,6 +2601,8 @@ pub struct Root {
     /// Text files whose Render Markdown was turned off (module 383055 keeps it on at first).
     file_markdown_off: HashSet<Id>,
     file_language: HashMap<Id, String>,
+    /// The text files opened in their card (`expanded` of module 383055), with where each one is scrolled to.
+    file_opened: HashMap<Id, gpui::ScrollHandle>,
     file_expanded: Option<dc_state::Attachment>,
     /// The lines of the open whole-file dialog (`file_text.rs`).
     file_viewer: RefCell<Option<file_text::ViewerList>>,
@@ -2229,6 +2756,8 @@ pub struct Root {
     /// Kick, Ban, Timeout and Remove Timeout of a member's menu.
     member_action: Option<member_actions::Dialog>,
     quick_switcher: Option<quickswitcher::QuickSwitcher>,
+    /// Quick Switcher Op 8 member-search dedupe cache (`695184`: 60s TTL, cleared on `READY`).
+    switcher_member_searches: HashMap<(Option<Id>, String), Instant>,
     activity_shelf: Option<activity_shelf::ActivityShelf>,
     activities: activity_launch::Activities,
     notify_open: bool,
@@ -2251,9 +2780,9 @@ pub struct Root {
     /// Invite codes already resolved or on their way.
     requested_invites: HashSet<String>,
     expanded_invites: HashSet<String>,
-    /// The command mentions of the loaded messages that are links here (module 990474), by id and name; worked out
-    /// when the messages or the command index change, never while painting.
-    command_mentions: Vec<(u64, String)>,
+    /// The command mentions drawn so far and whether they are links (module 990474); forgotten when the messages or
+    /// the command index change.
+    command_mentions: std::cell::RefCell<Vec<slash::KnownMention>>,
     /// Images this client draws itself (invite banners), by key.
     generated_images: std::cell::RefCell<HashMap<String, std::sync::Arc<gpui::Image>>>,
     /// Fixed-size synchronous voice backdrop textures cached by surface key.
@@ -2262,6 +2791,8 @@ pub struct Root {
     guild_stack_pending: std::cell::RefCell<HashSet<String>>,
     /// The voice message players: loaded clips, each pill's position and bars, the shared speed and volume.
     voice_hub: std::rc::Rc<std::cell::RefCell<voice_message::Hub>>,
+    spotify_cards: std::cell::RefCell<spotify_card::Cards>,
+    youtube_cards: Rc<std::cell::RefCell<youtube_card::Cards>>,
     voice_rec: std::rc::Rc<std::cell::RefCell<voice_message::RecState>>,
     /// Capture only: the key and length of the message `voice demo` added.
     #[cfg(feature = "capture")]
@@ -2325,6 +2856,8 @@ pub struct Root {
     leave_guild: Option<Id>,
     /// A destructive request waiting for its confirmation (`destructive.rs`).
     destructive: Option<destructive::Pending>,
+    /// The password / 2FA dialogs requests wait for (`mfa_step.rs`).
+    mfa_steps: mfa_step::MfaSteps,
     /// "Trying to reorder channels?" (module 354643): whether its "Don't show again" box is ticked.
     reorder_hint: Option<bool>,
     /// The tutorial tips (`tutorial_tips`, module 179913).
@@ -2341,6 +2874,11 @@ pub struct Root {
     viewport: (f32, f32),
     /// The open channel and the ack its unread messages started after, for the NEW divider.
     unread_from: Option<(Id, Id)>,
+    /// The NEW line went stale with a blur (`oldestUnreadMessageIdStale`, module 218461): the next message not read
+    /// at once moves it.
+    unread_stale: bool,
+    /// The window lost focus (`WINDOW_FOCUS` false), as opposed to a foreground sample taken while it kept it.
+    window_blurred: bool,
     /// A jump to a message in flight, and the flash it leaves (`jump.rs`).
     jump: jump::JumpUi,
     /// The expression picker, open from the composer or for a reaction.
@@ -2477,11 +3015,15 @@ pub struct Root {
     stream_report: Option<stream_report::Form>,
     tip_anchors: Rc<RefCell<HashMap<SharedString, Bounds<Pixels>>>>,
     user_panel_height: Option<Pixels>,
+    /// The header of the page drawn in this frame holds the title bar's buttons ([`Root::docked_title_buttons`]).
+    title_docked: std::cell::Cell<bool>,
     inventory: inventory_feed::State,
     inventory_popout: inventory_popout::State,
     /// The popout a sticker in a message opens.
     sticker_popout: Option<sticker_popout::StickerPopout>,
     emoji_popout: Option<emoji_popout::EmojiPopout>,
+    /// The popout of a custom typing indicator, while open.
+    typing_viewer: Option<custom_typing::Viewer>,
     /// Clean Up Inactive Group DMs (module 877760), while open.
     gdm_cleanup: Option<gdm_cleanup::GdmCleanup>,
     role_popout: Option<role_popout::RolePopout>,
@@ -2553,14 +3095,21 @@ impl Root {
             this.better_backreading_save_current();
             this.flush_audio_sync();
             crate::storage::flush();
-            if !this.soundboard.private.pending_call_event_cleanups.is_empty()
+            if !this
+                .soundboard
+                .private
+                .pending_call_event_cleanups
+                .is_empty()
                 && let Some(dir) = crate::soundboard::store::call_events_dir()
             {
                 let flushed = crate::storage::flushed_generation();
                 let lib = this.soundboard.private.library.clone();
                 let mut remaining = Vec::new();
-                for (file, cleanup_gen) in
-                    this.soundboard.private.pending_call_event_cleanups.drain(..)
+                for (file, cleanup_gen) in this
+                    .soundboard
+                    .private
+                    .pending_call_event_cleanups
+                    .drain(..)
                 {
                     if flushed >= cleanup_gen {
                         let _ = crate::soundboard::store::remove_call_event_file_if_unreferenced(
@@ -2608,6 +3157,7 @@ impl Root {
             editor.set_spellcheck(true);
             editor.set_markdown_preview(true);
             editor.set_ellipsis_placeholder(true);
+            editor.set_undoable_send(true);
             editor
         });
         cx.subscribe(&composer, |this, composer, event, cx| match event {
@@ -2633,7 +3183,9 @@ impl Root {
                 {
                     composer.update(cx, |editor, _| editor.set_text(&converted));
                 }
-                this.notify_typing()
+                if !composer.read(cx).text().is_empty() {
+                    this.notify_typing()
+                }
             }
             EditorEvent::Cancel => {}
         })
@@ -2647,22 +3199,7 @@ impl Root {
         let persisted_full_view = voice_view::PersistedFullView::load();
         let (self_mute, self_deaf) = local_audio::load_self_voice();
         Self {
-            stores: {
-                let mut stores = Stores::default();
-                if !crate::storage::is_capture_run() && !cfg!(test) {
-                    stores.spotify.dispatch(
-                        "SPOTIFY_SET_PROTOCOL_REGISTERED",
-                        &serde_json::json!({"isRegistered": crate::spotify::protocol_registered()}),
-                        0,
-                    );
-                }
-                stores.drafts = dc_state::draft::DraftStore::initialize(
-                    crate::storage::get(dc_state::draft::PERSIST_KEY).as_ref(),
-                    None,
-                );
-                stores.silenced_author = Some(plugin_hooks::silence_users::is_silenced);
-                stores
-            },
+            stores: start_cache::new_stores(),
             requests,
             guild: None,
             channel: None,
@@ -2705,6 +3242,8 @@ impl Root {
             )),
             sidebar_scroll: Default::default(),
             voice_viewport: Default::default(),
+            sidebar_places: Default::default(),
+            sidebar_anchor: Default::default(),
             sidebar_window: Default::default(),
             pending_sidebar_scroll_channel: std::cell::Cell::new(None),
             dm_scroll: sidebar_scroll::SidebarScrollbar::with_handle(home::home_sidebar_scroll()),
@@ -2752,6 +3291,8 @@ impl Root {
             #[cfg(feature = "capture")]
             capture_friend_nickname: false,
             notification_focused: false,
+            qos: qos::State::default(),
+            echo_watch: echo_watch::EchoWatch::default(),
             autoscroll: autoscroll::Shared::default(),
             smooth_scroll: smooth_scroll::Shared::default(),
             settings_views: settings::Views::default(),
@@ -2761,6 +3302,7 @@ impl Root {
             row_keys: Vec::new(),
             row_heights: HashMap::new(),
             row_heights_epoch: None,
+            side_view_rendering: Cell::new(false),
             list: ListState::new(0, ListAlignment::Bottom, px(1000.)),
             notify_icons: Default::default(),
             composer,
@@ -2890,8 +3432,8 @@ impl Root {
             shop_product_embed_preview: None,
             evolving_tenure_modal: None,
             tenure_level_up: None,
-            guild_space_nux: None,
-            guild_space: None,
+            guild_space_open: false,
+            server_hub: server_hub::ServerHubs::default(),
             age_verification_modal: None,
             incode_age_verify: None,
             age_verify_aux: None,
@@ -2917,8 +3459,18 @@ impl Root {
             powerup_coachmark: None,
             safety_flows_modal: None,
             conjure_workspace: None,
+            passcode: Default::default(),
             premium_announcement_modal: None,
             checkpoint_2026: None,
+            checkpoint_fetching: false,
+            checkpoint_pending_open: None,
+            checkpoint_sidekick_pending: None,
+            checkpoint_share_batch: None,
+            checkpoint_apng: std::collections::HashMap::new(),
+            checkpoint_dimmed_thumbs: std::collections::HashMap::new(),
+            checkpoint_cube_face: None,
+            checkpoint_pressure_restore_gen: 0,
+            checkpoint_pressure_critical: false,
             checkpoint_relaunch_coachmark: false,
             game_server_success_modal: None,
             stream_privacy_code_modal: None,
@@ -2972,6 +3524,7 @@ impl Root {
             file_unwrapped: HashSet::new(),
             file_markdown_off: HashSet::new(),
             file_language: HashMap::new(),
+            file_opened: HashMap::new(),
             file_expanded: None,
             file_viewer: RefCell::new(None),
             save_prompt: Rc::new(save_as::NativeSavePrompt::new(cx.to_async())),
@@ -3079,6 +3632,7 @@ impl Root {
             group_transfer_owner: None,
             member_action: None,
             quick_switcher: None,
+            switcher_member_searches: HashMap::new(),
             activity_shelf: None,
             activities: Default::default(),
             notify_open: false,
@@ -3098,11 +3652,13 @@ impl Root {
             profile_editor: None,
             requested_invites: HashSet::new(),
             expanded_invites: HashSet::new(),
-            command_mentions: Vec::new(),
+            command_mentions: std::cell::RefCell::default(),
             generated_images: std::cell::RefCell::new(HashMap::new()),
             voice_backdrops: std::cell::RefCell::new(HashMap::new()),
             guild_stack_pending: std::cell::RefCell::new(HashSet::new()),
             voice_hub: std::rc::Rc::new(std::cell::RefCell::new(voice_message::Hub::new())),
+            spotify_cards: std::cell::RefCell::default(),
+            youtube_cards: Rc::default(),
             voice_rec: std::rc::Rc::new(std::cell::RefCell::new(voice_message::RecState::new())),
             #[cfg(feature = "capture")]
             voice_demo_key: None,
@@ -3150,6 +3706,7 @@ impl Root {
             click_at: gpui::Point::default(),
             leave_guild: None,
             destructive: None,
+            mfa_steps: Default::default(),
             reorder_hint: None,
             tutorial_tips: tutorial_tips::TutorialTips::default(),
             logout_confirm: false,
@@ -3158,6 +3715,8 @@ impl Root {
             interaction_ui: interaction_flow::State::default(),
             viewport: (1280., 720.),
             unread_from: None,
+            unread_stale: false,
+            window_blurred: false,
             jump: jump::JumpUi::default(),
             picker_field: None,
             picker: None,
@@ -3238,10 +3797,12 @@ impl Root {
             stream_report: None,
             tip_anchors: Rc::default(),
             user_panel_height: None,
+            title_docked: std::cell::Cell::new(false),
             inventory: inventory_feed::State::restore(),
             inventory_popout: inventory_popout::State::default(),
             sticker_popout: None,
             emoji_popout: None,
+            typing_viewer: None,
             gdm_cleanup: None,
             role_popout: None,
             command_popout: None,
@@ -3394,7 +3955,7 @@ impl Root {
                 .filter(|&w| !thread_side::floating(self.page_width_for(self.viewport.0), w))
                 .unwrap_or(0.)
         };
-        let mod_view = if self.mod_view.is_some() { 480. } else { 0. };
+        let mod_view = if self.mod_view_here() { 480. } else { 0. };
         self.viewport.0
             - self.theme_layout_inset()
             - left_w
@@ -3430,7 +3991,7 @@ impl Root {
         let title_h = if plugin_hooks::collapsible_ui::title_bar_collapsed() {
             0.
         } else {
-            32.
+            self.chat_title_gap().unwrap_or_else(top_bar_height)
         };
         let dev_h = plugin_hooks::discord_dev_banner::banner_lines().map_or(0., |lines| {
             8. + lines.len() as f32 * 16. + lines.len().saturating_sub(1) as f32 * 2.
@@ -3440,6 +4001,7 @@ impl Root {
             - title_h
             - dev_h
             - notice_h
+            - theme_layout().map_or(0., |layout| layout.gap)
             - rail_inset(false)
             - rail_inset(true))
         .max(1.)
@@ -3453,6 +4015,9 @@ impl Root {
         let Some((start_x, start_width)) = self.sidebar_resizing else {
             return;
         };
+        self.voice_hover_dismiss(cx);
+        self.dismiss_hover_popout();
+        self.tip = None;
         let cap = Self::sidebar_width_cap(self.viewport.0);
         let next = (start_width + (f32::from(event.position.x) - start_x)).clamp(264., cap);
         if (next - self.sidebar_width_combined).abs() > 0.25 {
@@ -3479,7 +4044,7 @@ impl Root {
         let top_h = if plugin_hooks::collapsible_ui::title_bar_collapsed() {
             0.
         } else {
-            self.chat_title_gap().unwrap_or(32.)
+            self.chat_title_gap().unwrap_or_else(top_bar_height)
         };
         div()
             .id("sidebar-resize-handle")
@@ -3514,6 +4079,9 @@ impl Root {
                             );
                         }
                     } else {
+                        this.clear_transient_hovers();
+                        this.voice_hover_dismiss(cx);
+                        this.tip = None;
                         this.sidebar_resizing =
                             Some((f32::from(event.position.x), this.sidebar_resize_width()));
                     }
@@ -3562,9 +4130,13 @@ impl Root {
                 | Update::EmojiSheetStale
         );
         if crate::latency::enabled() {
-            crate::latency::update_applied(stage == Some("msgs_applied"), is_image);
+            let answer = matches!(
+                &update,
+                Update::Fetched { .. } | Update::MessagesLoaded { .. } | Update::SendResult { .. }
+            );
+            crate::latency::update_applied(stage == Some("msgs_applied"), is_image, answer);
         }
-        // Someone's presence or typing changes no unread count: the badge and the tray stay as they are.
+        // Presences, typing and list pages change no unread count: the badge and the tray stay as they are.
         let counts_kept = matches!(
             &update,
             Update::Dispatch { name, .. } if notifications::event_keeps_counts(name)
@@ -3594,13 +4166,17 @@ impl Root {
     }
 
     fn apply_update(&mut self, update: Update, cx: &mut Context<Self>) {
+        let Some(update) = self.passcode_hold(update) else {
+            return;
+        };
         match update {
             Update::System(event) => self.system_event(event, cx),
             Update::GatewayReset => self.voice_gateway_reset(cx),
+            Update::ReadyAhead(ready) => self.stores.prepare(ready),
             Update::GatewayConnected(connected) => {
+                self.echo_watch_connection(connected);
                 if connected {
-                    let was_offline = self.vv.notices.reconnect_at.take().is_some();
-                    self.vv.notices.retrying_now = false;
+                    let was_offline = self.vv.notices.gateway_back();
                     self.vv.notices.reconnect_tick_gen =
                         self.vv.notices.reconnect_tick_gen.wrapping_add(1);
                     crate::retry_missing_core_fonts(cx);
@@ -3621,9 +4197,9 @@ impl Root {
                 self.detect_connection_changed(connected, cx);
             }
             Update::GatewayReconnecting { delay_ms } => {
-                let target = Instant::now() + std::time::Duration::from_millis(delay_ms);
-                self.vv.notices.reconnect_at = Some(target);
-                self.vv.notices.retrying_now = false;
+                let now = Instant::now();
+                let target = now + std::time::Duration::from_millis(delay_ms);
+                self.vv.notices.gateway_lost(target, now);
                 self.vv.notices.reconnect_tick_gen =
                     self.vv.notices.reconnect_tick_gen.wrapping_add(1);
                 let tick_gen = self.vv.notices.reconnect_tick_gen;
@@ -3714,6 +4290,9 @@ impl Root {
                 total,
             } => self.send_progress(&nonce, index, sent, total, cx),
             Update::Dispatch { name, data } => {
+                if name == "MESSAGE_CREATE" {
+                    self.echo_watch_message(&data);
+                }
                 let plugins_acted = crate::plugins::acted();
                 // Not in the pinned client: KeywordNotify's interceptor (`plugin_hooks/keyword_notify.rs`).
                 let data = self.keyword_notify_dispatch(&name, data);
@@ -3749,6 +4328,14 @@ impl Root {
                         self.clear_editing();
                         cx.notify();
                     }
+                }
+                // A message's reaction picker belongs to its row (module 891522) and goes with it.
+                if let Some(picker) = self.picker.as_ref()
+                    && let picker::Target::Reaction { message, .. } = &picker.target
+                    && deletion::message_deleted(&name, &data, *message)
+                {
+                    self.picker = None;
+                    cx.notify();
                 }
                 // Not in the pinned client: the deleted row's ghost (`departure.rs`) holds the event while it runs.
                 if name == "MESSAGE_DELETE" && self.hold_message_delete(&data, cx) {
@@ -3787,6 +4374,12 @@ impl Root {
                 let ready_prev_place = (name == "READY"
                     && (self.hydrated_from_cache || self.stores.current_user.is_some()))
                 .then_some((self.guild, self.channel));
+                // Where the open channel's view is, kept across the reload READY starts (module 730276 keeps a
+                // mounted list where it is).
+                let ready_anchor = ready_prev_place
+                    .is_some()
+                    .then(|| self.scroll_anchor())
+                    .flatten();
                 let open_channel = self.channel.map(|id| id.to_string());
                 let event_channel = data["channel_id"].as_str();
                 let affects_open_channel =
@@ -3796,6 +4389,7 @@ impl Root {
                         // A detached window ignores arriving messages (`receive_message`), so rows do not change.
                         "MESSAGE_CREATE" => !self.window_detached(),
                         "MESSAGE_DELETE"
+                        | "MESSAGE_DELETE_BULK"
                         | "MESSAGE_UPDATE"
                         | "MESSAGE_ACK"
                         | "AUTO_MODERATION_CONTENT_DELETED" => true,
@@ -3825,6 +4419,11 @@ impl Root {
                 {
                     self.sync_window_scroll_state(ch);
                 }
+                if name == "MESSAGE_CREATE"
+                    && let Some(ch) = event_channel.and_then(|id| id.parse::<Id>().ok())
+                {
+                    self.sync_side_scroll_state(ch);
+                }
                 if name == "MESSAGE_UPDATE"
                     && affects_open_channel
                     && let Some(id) = data["id"].as_str().and_then(|s| s.parse::<Id>().ok())
@@ -3848,7 +4447,38 @@ impl Root {
                 {
                     page_shelf::remove(channel);
                 }
+                let acked_channel = (name == "MESSAGE_ACK")
+                    .then(|| event_channel.and_then(|id| id.parse::<Id>().ok()))
+                    .flatten();
+                let acked_before = acked_channel.and_then(|channel| {
+                    self.stores
+                        .read_states
+                        .states
+                        .get(&channel)
+                        .map(|state| state.acked)
+                });
                 self.stores.dispatch(&name, &data);
+                if let Some(spent) = self.stores.take_spent() {
+                    cx.background_executor()
+                        .spawn(async move { drop(spent) })
+                        .detach();
+                }
+                // `CHANNEL_DELETE` and `THREAD_DELETE`, also those the stores send themselves (`DELETED_ENTITY_IDS`,
+                // the threads of a deleted channel).
+                let deleted = self.stores.take_deleted_channels();
+                self.channels_deleted(&deleted, cx);
+                if let Some(channel) = acked_channel {
+                    self.open_channel_acked(channel, acked_before);
+                }
+                if matches!(name.as_str(), "MESSAGE_DELETE" | "MESSAGE_DELETE_BULK")
+                    && let Some(channel) = event_channel.and_then(|id| id.parse::<Id>().ok())
+                    && self.drop_read_line(channel)
+                    && !rebuild_messages
+                {
+                    let anchor = self.scroll_anchor();
+                    self.rebuild_rows();
+                    self.restore_scroll_anchor(anchor);
+                }
                 if matches!(name.as_str(), "READY" | "USER_SETTINGS_PROTO_UPDATE") {
                     self.refresh_focus_mode(cx);
                 }
@@ -3906,6 +4536,9 @@ impl Root {
                 {
                     cx.notify();
                 }
+                // SelectedChannelStore (module 309010 `W`, `K`): the channel in view that can no longer be seen gives way,
+                // a thread to its parent while that can be seen, anything else to the server's default channel. Being
+                // in a call there does not keep it.
                 if matches!(
                     name.as_str(),
                     "CHANNEL_UPDATE"
@@ -3913,15 +4546,37 @@ impl Root {
                         | "GUILD_ROLE_DELETE"
                         | "GUILD_MEMBER_UPDATE"
                         | "GUILD_UPDATE"
+                        | "DELETED_ENTITY_IDS"
                 ) && let (Some(guild_id), Some(ch_id)) = (self.guild, self.channel)
-                    && !self.call.as_ref().is_some_and(|c| c.channel == ch_id)
                     && self
                         .stores
                         .guild(guild_id)
                         .is_some_and(|g| !self.can_select_guild_channel(g, ch_id))
                 {
-                    let next = self.last_channel_of(guild_id);
-                    self.select(guild_id, next);
+                    let parent = self.current_thread().map(|thread| thread.parent_id);
+                    let next = self.channel_in_place_of(guild_id, parent);
+                    self.replace_route(Some(guild_id), next);
+                    cx.notify();
+                }
+                // ChannelSectionStore (module 799704 `W`, synced with PermissionStore): the thread beside closes once it
+                // can no longer be seen, as a private thread the account was taken out of.
+                if matches!(
+                    name.as_str(),
+                    "CHANNEL_UPDATE"
+                        | "GUILD_ROLE_UPDATE"
+                        | "GUILD_ROLE_DELETE"
+                        | "GUILD_MEMBER_UPDATE"
+                        | "GUILD_UPDATE"
+                        | "DELETED_ENTITY_IDS"
+                        | "THREAD_UPDATE"
+                        | "THREAD_LIST_SYNC"
+                        | "THREAD_MEMBER_UPDATE"
+                        | "THREAD_MEMBERS_UPDATE"
+                ) && let Some(side) = self.thread_side.as_ref()
+                    && let Some(guild) = self.stores.guild_of_channel(side.channel)
+                    && !self.can_select_guild_channel(guild, side.channel)
+                {
+                    self.thread_side = None;
                     cx.notify();
                 }
                 if name == "SPOTIFY_ACCOUNT_ACCESS_TOKEN" {
@@ -3929,8 +4584,10 @@ impl Root {
                 }
                 self.spotify_devices_changed(cx);
                 self.spotify_loading_changed();
+                self.refresh_popout_name(cx);
                 if name == "READY" {
                     self.blocked_in_voice.reset();
+                    self.switcher_member_searches.clear();
                     self.keep_start_member_presences();
                 }
                 if let Some((guild, user, old)) = voice_mover {
@@ -4019,8 +4676,11 @@ impl Root {
                     self.interaction_dispatched(&name, &data, cx);
                 }
                 if name == "READY" {
+                    self.kb_sync_hooks();
                     self.invalidate_all_command_indexes();
                     self.voice_after_dispatch(&name, cx);
+                    self.load_command_mentions();
+                    self.rejoin_call_after_update(cx);
                     self.voice_rejoin_on_ready(cx);
                     self.inventory_connection_open();
                     self.detect_ready();
@@ -4039,19 +4699,39 @@ impl Root {
                     self.soundboard.guild_delete(guild);
                     // `MemberVerificationFormStore` (60175) forgets the server's form.
                     self.onboarding_prompts.verification_forms.remove(&guild);
+                    // RTCConnectionStore (495867) ends a call in the server, in an outage too; GatewayConnectionStore
+                    // (225123) only resets its own state, so no voice state is sent.
+                    if self.call.as_ref().is_some_and(|call| call.guild == guild) {
+                        self.end_voice(false, cx);
+                    }
+                    // GuildSettingsStore (555337), in an outage too: the server's settings close.
+                    if self
+                        .server_settings
+                        .as_ref()
+                        .is_some_and(|open| open.guild == guild)
+                    {
+                        self.server_settings = None;
+                    }
+                    // The settings of a channel that went with its server close too: their layer has nothing to show
+                    // once no server holds the channel (`channel_settings_layer`). An outage keeps the channels.
+                    if let Some(open) = self.channel_settings.as_ref()
+                        && self.stores.guild_of_channel(open.channel).is_none()
+                    {
+                        self.channel_settings = None;
+                    }
                 }
                 if name == "GUILD_MEMBER_UPDATE" {
                     self.guide_member_updated(&data, cx);
                 }
-                // The server in view is gone (left, removed from it, or deleted): back to Home, as the official
-                // client goes. An outage keeps the server and the view.
+                // The server in view is gone (left, removed from it, or deleted): Friends takes its place in the
+                // history (SelectedGuildStore 967198 `p`, `bG` of 976860). An outage keeps the server and the view.
                 // A geo-restricted server (module 543897) goes from the store too, so the view leaves it.
                 if name == "GUILD_DELETE"
                     && (data["unavailable"] != true || data["geo_restricted"] == true)
                     && let Some(guild) = data["id"].as_str().and_then(|id| id.parse::<Id>().ok())
                 {
                     if self.guild == Some(guild) {
-                        self.select_home(None);
+                        self.replace_route(None, None);
                     } else {
                         let anchor = self.scroll_anchor();
                         self.rebuild_rows();
@@ -4148,6 +4828,7 @@ impl Root {
                 if name == "MESSAGE_CREATE" {
                     announced = self.notify_message(&data, cx);
                 }
+                self.orbolay_on_dispatch(&name, &data);
                 if name == "THREAD_CREATE" {
                     self.notify_forum_post(&data, cx);
                 }
@@ -4160,8 +4841,23 @@ impl Root {
                 }
                 if name == "GUILD_MEMBERS_CHUNK" {
                     self.refresh_autocomplete(true, cx);
+                    self.refresh_quick_switcher();
                     self.request_role_popout_images();
                     self.request_private_access_avatars();
+                } else if self.quick_switcher.is_some()
+                    && matches!(
+                        name.as_str(),
+                        "READY"
+                            | "READY_SUPPLEMENTAL"
+                            | "GUILD_CREATE"
+                            | "GUILD_MEMBER_ADD"
+                            | "GUILD_MEMBER_UPDATE"
+                            | "GUILD_MEMBER_LIST_UPDATE"
+                            | "PASSIVE_UPDATE_V1"
+                            | "PASSIVE_UPDATE_V2"
+                    )
+                {
+                    self.refresh_quick_switcher();
                 }
                 self.soundboard_dispatch(&name, &data, cx);
                 match name.as_str() {
@@ -4256,10 +4952,12 @@ impl Root {
                     self.refresh_start_members();
                     self.guild_subscriptions_connection_open();
                     if let Some((prev_guild, prev_channel)) = ready_prev_place {
-                        self.reconcile_after_ready(prev_guild, prev_channel, cx);
+                        self.reconcile_after_ready(prev_guild, prev_channel, ready_anchor, cx);
                     } else {
                         self.after_ready(cx);
                     }
+                    // `CONNECTION_OPEN` ends every load, and the messages waiting for one go.
+                    self.send_pump();
                     if start_cache::enabled() {
                         let trimming = std::time::Instant::now();
                         let last_guild = self.cache_guild();
@@ -4316,6 +5014,25 @@ impl Root {
                     if self.stores.private_channels.iter().any(|dm| dm.id == cid) {
                         self.sync_ready_dm_cache(false);
                     }
+                }
+                // Module 218461 `MESSAGE_CREATE`: the account's own message (not a self-mentionable system one) is a
+                // local ack of its channel.
+                if name == "MESSAGE_CREATE"
+                    && let Some(cid) = data["channel_id"]
+                        .as_str()
+                        .and_then(|id| id.parse::<Id>().ok())
+                    && data["author"]["id"]
+                        .as_str()
+                        .and_then(|id| id.parse::<Id>().ok())
+                        == self.stores.current_user.as_ref().map(|me| me.id)
+                    && data["type"].as_u64() != Some(46)
+                    && self.own_message_sent(cid)
+                    && !rebuild_messages
+                    && Some(cid) == self.channel
+                {
+                    let anchor = self.scroll_anchor();
+                    self.rebuild_rows();
+                    self.restore_scroll_anchor(anchor);
                 }
                 if name == "MESSAGE_CREATE"
                     && data["channel_id"].as_str()
@@ -4483,7 +5200,7 @@ impl Root {
                 plugin_hooks::message_fetch_timer::finish_fetch(channel);
                 if jump::should_ignore_initial_load(
                     &self.stores.window(channel),
-                    self.jump_pending_for(channel),
+                    self.message_jump_pending_for(channel),
                 ) {
                     let has_pending_jump = self.jump_pending_for(channel);
                     if let Some(window) = self.stores.windows.get_mut(&channel)
@@ -4498,6 +5215,17 @@ impl Root {
                 let hooked = self.plugins_loaded_page(channel, true, false, &page);
                 let for_open = Some(channel) == self.channel;
                 let anchor = for_open.then(|| self.scroll_anchor()).flatten();
+                if let Some((reading, _)) = anchor
+                    && self.newest_page_misses(channel, reading, &page)
+                {
+                    self.reload_around(channel, reading);
+                    return;
+                }
+                // The first page of a channel just opened (`restoreScroll` runs once, as its list mounts).
+                let first_open = for_open && self.take_opening(channel);
+                // The acks of a start drawn from the cache are those of the last run's READY: nothing is read or
+                // landed on with them. This run's READY opens the channel again (`reopen_at_first_ready`).
+                let old_acks = self.hydrated_from_cache;
                 self.messages_retry_attempts.remove(&channel);
                 self.stores.load_messages_since(
                     channel,
@@ -4507,8 +5235,20 @@ impl Root {
                 self.scan_channel_shared_cosmetics_in(channel, cx);
                 self.message_peek_on_messages_loaded(channel);
                 self.reinsert_local_sends(channel);
+                self.send_pump();
                 if for_open {
-                    self.read_current_channel();
+                    self.drop_read_line(channel);
+                    if old_acks {
+                        // Read or landed on once READY is in.
+                    } else if anchor.is_some() && !self.read_wherever_shown(channel) {
+                        // A view held above the bottom keeps the channel unread until it gets there (module
+                        // 218461 `eP`, "Not at bottom").
+                        if self.hold_unread_until_bottom(channel) {
+                            self.remember_unread_start(channel);
+                        }
+                    } else if !(first_open && anchor.is_none() && self.open_on_new_line(channel)) {
+                        self.read_current_channel();
+                    }
                     self.rebuild_rows();
                     self.restore_scroll_anchor(anchor);
                 }
@@ -4537,22 +5277,36 @@ impl Root {
                 if Some(channel) == self.channel || self.stores.current_user.is_some() {
                     self.ready = true;
                 }
-                self.kb_sync_hooks();
             }
             Update::MessagesLoaded { spec, page } => {
                 self.messages_retry_attempts.remove(&spec.channel);
                 self.window_loaded(spec, page, cx);
             }
             Update::MessagesFailed { channel } => {
+                // A window that is loaded and loads nothing more keeps its page: what fails then is the refresh asked
+                // behind a held page already drawn, or a request a newer one replaced.
+                if self
+                    .stores
+                    .windows
+                    .get(&channel)
+                    .is_some_and(|window| window.ready && !window.loading_more)
+                {
+                    return;
+                }
                 self.stores.messages_failed(channel);
+                self.send_pump();
                 // The open channel's first page failed: the first content is as in as it will get, so the
                 // connecting screen ends (`splash_check` runs after every update).
                 if Some(channel) == self.channel {
                     self.ready = true;
+                    self.page_failed_here(channel);
                     regions::wake_kinds(cx, &[regions::Kind::Messages]);
                     self.schedule_messages_retry(channel, cx);
                 }
                 cx.notify();
+            }
+            Update::MessagesRateLimited { channel, wait } => {
+                self.first_page_rate_limited(channel, wait, cx);
             }
             Update::Voice(generation, event) => self.on_voice_event(generation, event, cx),
             Update::Stream {
@@ -4573,6 +5327,11 @@ impl Root {
                 // Always deliver releases so a modifier started while focused (e.g. Right Win) cannot stay stuck.
                 if self.is_recording_shortcut() && (!down || motion::window_active()) {
                     self.record_raw_modifier(code, down, cx);
+                }
+            }
+            Update::KeybindPortal => {
+                if self.settings.is_some() {
+                    cx.notify();
                 }
             }
             Update::ClipSaveKey => self.clips_save_key(cx),
@@ -4602,6 +5361,7 @@ impl Root {
             // The shell, which owns the login, takes this one before it reaches the view.
             Update::AuthFailed | Update::TokenRenewed(_) => {}
             Update::LimitedAccess => self.limited_access_alert(cx),
+            Update::MfaStep(ask) => self.open_mfa_step(ask, cx),
             Update::SettingsWritten(answer) => {
                 // The last write was answered: what the server holds now, the changes of other sessions that were
                 // left out in between included. Merged, since everything this app wrote is in it already.
@@ -4791,6 +5551,9 @@ impl Root {
                 if self.download_all_answered(&key, &body, cx) {
                     return;
                 }
+                if self.spotify_page_fetched(&key, &body, cx) {
+                    return;
+                }
                 if self.guild_picker_dumper_answered(&key, &body, cx)
                     || self.save_favorite_gifs_answered(&key, &body, cx)
                     || self.show_message_embeds_answered(&key, &body, cx)
@@ -4808,6 +5571,7 @@ impl Root {
                     || self.more_stickers_fetched(&key, &body, cx)
                     || self.fake_nitro_fetched(&key, &body, cx)
                     || self.music_controls_fetched(&key, &body, cx)
+                    || self.orbolay_fetched(&key, &body, cx)
                     || self.login_with_qr_fetched(&key, &body, cx)
                     || self.sekai_stickers_fetched(&key, &body, cx)
                     || self.song_spotlight_fetched(&key, &body, cx)
@@ -4984,6 +5748,16 @@ impl Root {
                     self.handle_app_widget_refresh_response(&body, cx);
                     return;
                 }
+                if key == saved::TELL_REFUSAL {
+                    if body["ok"] != true {
+                        self.put_app_toast(saved::refusal_message(&body), false, cx);
+                    }
+                    return;
+                }
+                if let Some(guild) = server_settings::deleted_guild(&key) {
+                    self.server_delete_answered(guild, &body, cx);
+                    return;
+                }
                 if key == forum_tag_editor::TAG_SAVE_KEY || key == forum_tag_editor::TAG_DELETE_KEY
                 {
                     self.handle_forum_tag_response(&key, &body, cx);
@@ -5000,6 +5774,10 @@ impl Root {
                 }
                 if key == raid_alerts::INCIDENT_ACTIONS_KEY || key == raid_alerts::FALSE_ALARM_KEY {
                     self.handle_raid_alert_response(&key, &body, cx);
+                    return;
+                }
+                if key == settings::typing_indicator::SAVE_KEY {
+                    self.typing_style_saved(&body, cx);
                     return;
                 }
                 if key == nitro_resubscribe::RESUBSCRIBE_KEY {
@@ -5159,6 +5937,9 @@ impl Root {
                 if self.connection_authorize_answered(&key, &body, cx) {
                     return;
                 }
+                if self.server_hub_answered(&key, &body, cx) {
+                    return;
+                }
                 if self.gift_code_answered(&key, &body, cx) {
                     return;
                 }
@@ -5232,10 +6013,11 @@ impl Root {
                     self.live_application_batch_fetched(&key, &body, cx);
                     return;
                 }
-                if key.starts_with("presence-app:") {
+                if let Some(app) = key.strip_prefix("presence-app:").map(str::to_owned) {
                     self.live_application_fetched(&body);
                     self.public_application_answered(&key, &body);
                     self.fetched.insert(key, body);
+                    self.app_widget_record_answered(&app);
                     self.live_fetch_rev = self.live_fetch_rev.wrapping_add(1);
                     cx.notify();
                     return;
@@ -5486,6 +6268,11 @@ impl Root {
                 if key.starts_with(server_engagement::ENGAGEMENT_PREFIX) {
                     self.fetched.insert(key.clone(), body.clone());
                     self.engagement_fetched(&key, cx);
+                    return;
+                }
+                if key.starts_with(forum_post_perms::SAVE_PREFIX) {
+                    let ok = body["ok"].as_bool() == Some(true);
+                    self.forum_post_perms_answered(&key, ok, cx);
                     return;
                 }
                 if key.starts_with(server_members::BULK_BAN_PREFIX) {
@@ -5769,6 +6556,7 @@ impl Root {
                 if let Some(user) = profile {
                     let payload = self.fetched[&key]["user"].clone();
                     self.stores.merge_user(&payload);
+                    self.refresh_popout_name(cx);
                     let open = self.profile_surface_open_for(user);
                     if open
                         || self
@@ -5821,6 +6609,9 @@ impl Root {
                 }
                 if frecency {
                     self.request_quick_reaction_images();
+                    if self.slash.list.is_some() {
+                        self.refresh_autocomplete(true, cx);
+                    }
                 }
                 cx.notify();
             }
@@ -5850,6 +6641,9 @@ impl Root {
                     self.sticker_art_failed(&key);
                 } else if key.starts_with(gift_box_player::PREFIX) {
                     self.gift_box_art_failed(&key, cx);
+                } else if key.starts_with(checkpoint::APNG_PREFIX) {
+                    // The key stays requested: the static image shows until Checkpoint closes, with no refetch on
+                    // every slide change.
                 } else if key.starts_with(inline_video::PREFIX) {
                     self.inline_video_failed(&key);
                     cx.notify();
@@ -5876,6 +6670,9 @@ impl Root {
             Update::Image { key, bytes } if key.starts_with(gift_box_player::PREFIX) => {
                 self.gift_box_art_fetched(&key, bytes, cx);
             }
+            Update::Image { key, bytes } if key.starts_with(checkpoint::APNG_PREFIX) => {
+                self.checkpoint_apng_fetched(&key, bytes, cx);
+            }
             Update::Image { key, bytes } if key.starts_with(inline_video::PREFIX) => {
                 self.inline_video_fetched(&key, bytes);
             }
@@ -5901,6 +6698,7 @@ impl Root {
                 } else {
                     String::from_utf8_lossy(&bytes).into_owned()
                 };
+                self.image_arrived(&key);
                 self.texts.insert(key, text);
                 cx.notify();
             }
@@ -5933,11 +6731,25 @@ impl Root {
                 // A Shop picture likewise: the Shop page is the main view's own drawing, and its fifty pictures each
                 // rebuilt the sidebar, the header and the rest beside it.
                 let picker_only = crate::net::is_picker_image(&key);
-                let shop = key.starts_with("shop:img:") && self.shop_active();
+                let shop = key.starts_with("shop:img:")
+                    && self.shop_active()
+                    && self.profile_editor.is_none()
+                    && self.full_profile.is_none()
+                    && self.profile.is_none();
+                // A picture that takes the place of another one redraws whatever shows that one.
+                let redraw = match self.images.redraw_for(&key) {
+                    _ if self.images.peek_id(&key).is_some() => image_retry::Redraw::Everything,
+                    #[cfg(feature = "capture")]
+                    _ if crate::perf::legacy("picture_redraw") => image_retry::Redraw::Everything,
+                    redraw => redraw,
+                };
                 self.images.insert(key, image);
                 if network_back {
                     // Pictures resting after the failures go out again as the views draw them.
                     cx.notify();
+                    return;
+                }
+                if redraw == image_retry::Redraw::Nothing {
                     return;
                 }
                 if picker_only {
@@ -5946,6 +6758,11 @@ impl Root {
                 }
                 if shop {
                     regions::wake_shop(cx);
+                    return;
+                }
+                if let image_retry::Redraw::Areas(readers) = redraw
+                    && regions::wake_kinds(cx, &regions::kinds_of(readers))
+                {
                     return;
                 }
             }
@@ -6090,6 +6907,7 @@ impl Root {
         &mut self,
         prev_guild: Option<Id>,
         prev_channel: Option<Id>,
+        anchor: Option<(Id, f32)>,
         cx: &mut Context<Self>,
     ) {
         let first_ready = !last_channel::recording();
@@ -6106,16 +6924,14 @@ impl Root {
                         }
                         self.subscribe_selected_channel(guild_id, chan);
                         if !self.current_channel().is_some_and(Channel::is_forum) {
-                            let window = self.stores.windows.entry(chan).or_default();
-                            window.clear_jump();
-                            window.has_more_after = false;
-                            window.error = false;
-                            window.loading_more = true;
-                            self.jump.clear_pending();
+                            if first_ready {
+                                self.reopen_at_first_ready(chan);
+                            }
                             self.messages_retry_attempts.remove(&chan);
-                            let _ = self.requests.send(Request::LoadMessages { channel: chan });
+                            self.reload_after_ready(chan, anchor);
                         }
                         self.rebuild_rows();
+                        self.restore_scroll_anchor(anchor);
                     } else {
                         let channel = self.last_channel_of(guild_id);
                         self.select(guild_id, channel);
@@ -6129,17 +6945,15 @@ impl Root {
                     if self.stores.private_channels.iter().any(|dm| dm.id == dm_id) {
                         self.guild = None;
                         self.channel = Some(dm_id);
-                        let window = self.stores.windows.entry(dm_id).or_default();
-                        window.clear_jump();
-                        window.has_more_after = false;
-                        window.error = false;
-                        window.loading_more = true;
-                        self.jump.clear_pending();
+                        if first_ready {
+                            self.reopen_at_first_ready(dm_id);
+                        }
                         self.messages_retry_attempts.remove(&dm_id);
-                        let _ = self.requests.send(Request::LoadMessages { channel: dm_id });
+                        self.reload_after_ready(dm_id, anchor);
                         self.stores.calls.connect_channel(dm_id, true, false);
                         self.calls_after_dispatch_effects();
                         self.rebuild_rows();
+                        self.restore_scroll_anchor(anchor);
                     } else if !self.stores.private_channels_pending() {
                         self.select_home(None);
                     }
@@ -6303,6 +7117,8 @@ impl Root {
         if !same_channel {
             // `EditMessageStore` (module 580745) keeps an unfinished edit per channel; only its list closes.
             self.clear_autocomplete_state();
+            // The `/` list and its filter belong to the channel they were opened in.
+            self.drop_slash_list();
             self.thread_side = None;
             motion::arrival::clear();
             motion::reactions::clear();
@@ -6316,6 +7132,7 @@ impl Root {
                 favorites: false,
                 nitro: false,
                 guild_guide: false,
+                guild_space: false,
                 channel_browser: false,
                 discover: None,
                 quests: false,
@@ -6328,6 +7145,7 @@ impl Root {
         self.discover.open = false;
         self.nitro_open = false;
         self.guild_guide_open = false;
+        self.guild_space_open = false;
         self.channel_browser_open = false;
         if self
             .onboarding_flow
@@ -6337,11 +7155,6 @@ impl Root {
             self.onboarding_flow = None;
         }
         self.voice_record_stop_leaving(channel);
-        if self.guild != Some(guild) {
-            self.sidebar_scroll
-                .handle
-                .set_offset(gpui::point(px(0.), px(0.)));
-        }
         self.guild = Some(guild);
         self.channel = channel;
         let cached = timed && self.open_channel_has_messages();
@@ -6374,8 +7187,14 @@ impl Root {
         last_channel::remember(guild, remembered);
         self.keep_current_channel_record_guild(guild, channel);
         self.clear_navigation_overlays();
-        self.unread_from = None;
-        self.keys.pending_live_read = None;
+        // Module 218461 `CHANNEL_SELECT`: the NEW line goes with the channel that is left (`eJ`); selecting the open
+        // channel again keeps it.
+        if route_changed {
+            self.unread_from = None;
+            self.unread_stale = false;
+            self.keys.pending_live_read = None;
+            self.keys.read_waits_at = None;
+        }
         self.data_revision += 1;
         if let Some(channel) = channel {
             self.remember_channel(channel);
@@ -6429,8 +7248,11 @@ impl Root {
         self.dismiss_hover_popout();
     }
 
-    pub(in crate::ui) fn overlay_modal_count(&self) -> usize {
-        let count = [
+    keyboard::open_layers!(
+        self,
+        overlay_modals,
+        overlay_modal_names,
+        [
             self.billing_address_modal.is_some(),
             self.clear_activity_history_modal.is_some(),
             self.powerup_perk_modal.is_some(),
@@ -6532,8 +7354,7 @@ impl Root {
             self.shop_product_embed_preview.is_some(),
             self.evolving_tenure_modal.is_some(),
             self.tenure_level_up.is_some(),
-            self.guild_space_nux.is_some(),
-            self.guild_space.is_some(),
+            self.server_hub.modal.is_some(),
             self.age_verification_modal.is_some(),
             self.premium_announcement_modal.is_some(),
             self.checkpoint_2026.is_some(),
@@ -6594,16 +7415,17 @@ impl Root {
             self.safety_flows_modal.is_some(),
             self.conjure_workspace.is_some(),
         ]
-        .into_iter()
-        .filter(|open| *open)
-        .count();
+    );
+
+    pub(in crate::ui) fn overlay_modal_count(&self) -> usize {
+        let count = self.overlay_modals();
         #[cfg(feature = "capture")]
         let count = count + usize::from(self.raid_alert_preview.is_some());
         count
     }
 
     /// Closes only the topmost open overlay modal/popout on Escape instead of wiping every open modal at once.
-    fn close_top_overlay_modal(&mut self) -> bool {
+    fn close_top_overlay_modal(&mut self, cx: &mut Context<Self>) -> bool {
         if let Some(dnd) = self.keyboard_dnd.as_deref_mut() {
             dnd.cancel_drag();
             self.keyboard_dnd = None;
@@ -6753,12 +7575,32 @@ impl Root {
             self.close_premium_announcement_modal();
             return true;
         }
-        if self.guild_space.is_some() {
-            self.close_guild_space();
+        if self.close_server_hub_players() {
             return true;
         }
-        if self.checkpoint_2026.is_some() {
-            self.close_checkpoint_2026();
+        if self.server_hub.modal.is_some() && self.full_profile.is_none() {
+            self.close_server_hub_modal();
+            return true;
+        }
+        if self.forward.is_some() && self.checkpoint_2026.is_some() {
+            self.close_forward(cx);
+            return true;
+        }
+        // The verify-email gate of Send a Gift opened from Checkpoint draws over it, so it closes first.
+        if self.checkpoint_2026.is_some() && self.verify_email_modal.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        if let Some(cp) = self.checkpoint_2026.as_mut() {
+            if cp.more_dropdown_open {
+                cp.more_dropdown_open = false;
+                return true;
+            }
+            if cp.volume_slider_open {
+                cp.volume_slider_open = false;
+                return true;
+            }
+            self.close_checkpoint_2026(cx);
             return true;
         }
         if self.game_server_success_modal.is_some() {
@@ -6883,12 +7725,15 @@ impl Root {
             || self.forum_default_reaction_modal.take().is_some()
             || self.evolving_tenure_modal.take().is_some()
             || self.tenure_level_up.take().is_some()
-            || self.guild_space_nux.take().is_some()
             || self.stream_privacy_code_modal.take().is_some()
             || self.lurker_popout.take().is_some()
     }
 
     fn request_image(&mut self, key: String, url: String) {
+        // Text files are kept apart from the pictures (`texts`): one that is here is not asked for again.
+        if self.texts.contains_key(&key) {
+            return;
+        }
         // Custom emoji share one copy per emoji, asked for at the screen's pixel ratio wherever it is first shown.
         let url = if key.starts_with("custom:") {
             media_image::emoji_url_at_ratio(&url, media_image::pixel_ratio()).unwrap_or(url)
@@ -6939,7 +7784,11 @@ impl Root {
     /// Whether `key` has failed to download (permanent 4xx such as 404, or retries exhausted): drives
     /// "Image failed to load." on attachments (module 251843) and `UnknownGameIcon` on activity cards (module 263577).
     pub(crate) fn image_has_failed(&self, key: &str) -> bool {
-        self.images.retries.is_resting(key)
+        let failed = self.images.retries.is_resting(key);
+        if failed {
+            self.images.left_a_place(key, image_retry::now_ms());
+        }
+        failed
     }
 
     /// Capture only: `image state <prefix>`: each picture whose key starts with `prefix`, arrived (with its encoded
@@ -6982,6 +7831,7 @@ impl Root {
     /// transient failures go out at their next draw, and true says every view must be drawn again for that draw to
     /// come (a picture that arrived for one region alone redraws only that region).
     fn image_arrived(&mut self, key: &str) -> bool {
+        crate::net::picture_queue::settled(key);
         self.images.retries.arrived(key)
             && !self.images.retries.online(image_retry::now_ms()).is_empty()
     }
@@ -7040,7 +7890,7 @@ impl Root {
             self.request_image(key, url);
         }
         for key in self.images.take_misses() {
-            if self.images.contains_key(&key) {
+            if self.images.peek_id(&key).is_some() {
                 continue;
             }
             if let Some(url) = self.images.take_evicted_url(&key) {
@@ -7080,12 +7930,14 @@ impl Root {
         failure: image_retry::Failure,
         cx: &mut Context<Self>,
     ) {
+        crate::net::picture_queue::settled(&key);
         if self.images.has_bytes(&key) {
             return;
         }
         if let Some(thin_id) = self.images.peek_thin_id(&key) {
             image_cache::clear_awaiting_bytes(thin_id);
         }
+        let failure = image_retry::class_for(&key, failure, image_retry::wall_ms());
         let Some(retry) =
             self.images
                 .retries
@@ -7263,24 +8115,16 @@ impl Root {
                 };
                 media.push((stickers::art_key(id), stickers::art_url(&sticker)));
             }
-            // A thread's card shows its latest message: load each started thread once.
-            let threads: Vec<Id> = messages
-                .iter()
-                .filter(|message| message.kind == dm::THREAD_CREATED)
-                .filter_map(|message| message.reference_channel_id)
-                .collect();
-            for thread in threads {
-                if self.requested.insert(format!("thread-load:{thread}")) {
-                    let _ = self
-                        .requests
-                        .send(Request::LoadMessages { channel: thread });
-                }
-            }
-            for message in messages.iter().chain(&starters) {
+            let checkpoint_cards = self.checkpoint_cards_enabled();
+            // The download slots serve in order: what the view shows first.
+            for message in
+                media_image::shown_first(messages, self.view_starts_at()).chain(&starters)
+            {
                 media.extend(media_image::wanted(
                     message,
                     self.pref_on("animate_gifs", true) && !motion::reduced(),
                     self.pref_on("animate_emojis", true),
+                    checkpoint_cards,
                 ));
                 premium_skus.extend(components::premium_skus(message));
             }
@@ -7311,6 +8155,7 @@ impl Root {
             message,
             self.pref_on("animate_gifs", true) && !motion::reduced(),
             self.pref_on("animate_emojis", true),
+            self.checkpoint_cards_enabled(),
         );
         media.extend(message_kinds::wanted(std::slice::from_ref(message)));
         if message.kind == dm::USER_JOIN {
@@ -7321,14 +8166,6 @@ impl Root {
                 stickers::art_key(id),
                 stickers::format_art_url(id, dc_state::stickers::Format::from_wire(format_type)),
             ));
-        }
-        if message.kind == dm::THREAD_CREATED
-            && let Some(thread) = message.reference_channel_id
-            && self.requested.insert(format!("thread-load:{thread}"))
-        {
-            let _ = self
-                .requests
-                .send(Request::LoadMessages { channel: thread });
         }
         for (key, url) in media {
             self.request_image(key, url);
@@ -7441,7 +8278,7 @@ impl Root {
     }
 
     fn guild_by_id(&self, guild_id: Option<Id>) -> Option<&Guild> {
-        guild_id.and_then(|id| self.stores.guilds.iter().find(|guild| guild.id == id))
+        guild_id.and_then(|id| self.stores.guild(id))
     }
 
     pub(super) fn guild_author_color_for(
@@ -7713,12 +8550,8 @@ impl Root {
         // Only the rows near the visible part are built; spacers of the exact height stand in for the rest.
         let full_heights = self.member_row_heights(list);
         let filtered_indices = self.client_side_block_member_indices(all_rows, self.guild);
-        let visible_rows: Vec<(usize, &MemberRow)> = match &filtered_indices {
-            Some(indices) => indices.iter().map(|&idx| (idx, &all_rows[idx])).collect(),
-            None => all_rows.iter().enumerate().collect(),
-        };
-        let heights: Vec<f32> = match &filtered_indices {
-            Some(indices) => indices.iter().map(|&idx| full_heights[idx]).collect(),
+        let heights = match &filtered_indices {
+            Some(indices) => full_heights.only(indices),
             None => full_heights,
         };
         let scroll = &self.member_window.scroll;
@@ -7726,7 +8559,7 @@ impl Root {
             known if known > 0. => known,
             _ => self.viewport.1,
         };
-        let rows_total: f32 = heights.iter().sum();
+        let rows_total = heights.total();
         // What sits above the first row (the inventory section): the content's height less the rows'.
         let before = if scroll.bounds().size.height > px(0.) {
             (f32::from(scroll.max_offset().y) + view - rows_total).max(0.)
@@ -7740,17 +8573,16 @@ impl Root {
         if crate::perf::legacy("members") {
             built = 0..heights.len();
         }
-        let above: f32 = heights[..built.start].iter().sum();
-        let below: f32 = heights[built.end..].iter().sum();
+        let above = heights.above(built.start);
+        let below = rows_total - heights.above(built.end);
         let rows: Vec<AnyElement> = if all_rows.is_empty() && self.guild.is_some() {
             // Module 295160 (`placeholder_ks3kJR`, stylesheet 141504): placeholder rows while the member list loads.
             (0..12).map(Self::member_placeholder_row).collect()
         } else {
-            visible_rows
-                .into_iter()
-                .skip(built.start)
-                .take(built.len())
-                .map(|(row_index, row)| {
+            built
+                .map(|shown| {
+                let row_index = filtered_indices.as_ref().map_or(shown, |rows| rows[shown]);
+                let row = &all_rows[row_index];
                 // 289287 `renderSection`: a section's header comes from its group, sent or not.
                 let header;
                 let row = match list.and_then(|list| list.group_at(row_index)) {
@@ -7769,6 +8601,7 @@ impl Root {
                 }
                 MemberRow::Group { id, count } => {
                     let density = self.ui_density();
+                    let label_style = theme_text_surfaces().member_group_label;
                     div()
                     .flex_none()
                     .h(px(density.member_group_height()))
@@ -7780,9 +8613,9 @@ impl Root {
                     // overflow of its own, so a long role name stays on one line and the list clips it.
                     .whitespace_nowrap()
                     .overflow_hidden()
-                    .text_size(px(14.))
+                    .text_size(px(label_style.size.unwrap_or(14.)))
                     .line_height(px(18.))
-                    .font_weight(FontWeight(500.))
+                    .font_weight(FontWeight(label_style.weight.map_or(500., f32::from)))
                     .text_color(color("--channels-default"))
                     // 282006: the role's icon, 16px with 4px after it (`roleIcon_86es0b`), before the group name.
                     .children(
@@ -7797,7 +8630,7 @@ impl Root {
                     .relative()
                     .child(plugin_hooks::role_colored_label(
                         self.role_color_everywhere_role(id),
-                        format!("{} \u{2014} {count}", group_label(id, roles)),
+                        theme_label(format!("{} \u{2014} {count}", group_label(id, roles)), label_style),
                     ))
                     .children(
                         (row_index == 0)
@@ -7895,6 +8728,16 @@ impl Root {
                     );
                     let density = self.ui_density();
                     let height = density.member_row_height(activity.is_some()) - 2.;
+                    // Not in the pinned client: LastOnline (`plugin_hooks/last_online.rs`). Its line fits the plain
+                    // row's height.
+                    let activity = self.or_last_online(
+                        activity,
+                        user,
+                        status,
+                        plugin_hooks::last_online::List::Members,
+                        "--channels-default",
+                        cx,
+                    );
                     let row_w = density.member_row_width();
                     let has_nameplate =
                         self.local_plate(user).is_some() && !plugin_hooks::declutter::hides_nameplate();
@@ -8250,9 +9093,12 @@ impl Root {
             .w(px(self.member_list_width()))
             .h_full()
             // A colour theme's chat layer behind it is the member list's own (the official repaints one layer).
-            .when(
-                settings::client_theme::active().is_none() && theme_layout().is_none(),
-                |panel| panel.bg(color("--background-base-lower")),
+            .when_some(
+                theme_members_bg().or_else(|| {
+                    (settings::client_theme::active().is_none() && theme_layout().is_none())
+                        .then(|| color("--background-base-lower"))
+                }),
+                |panel, fill| panel.bg(fill),
             )
             .relative()
             .flex()
@@ -8296,20 +9142,12 @@ impl Root {
             .items_center()
             .gap(px(12.))
             .opacity(0.6)
-            .child(
-                div()
-                    .flex_none()
-                    .size(px(32.))
-                    .rounded_full()
-                    .bg(color("--background-base-low")),
-            )
-            .child(
-                div()
-                    .w(px(width))
-                    .h(px(14.))
-                    .rounded(px(8.))
-                    .bg(color("--background-base-low")),
-            )
+            .child(div().flex_none().size(px(32.)).rounded_full().bg(
+                crate::ui::settings::client_theme::solid("--background-base-low"),
+            ))
+            .child(div().w(px(width)).h(px(14.)).rounded(px(8.)).bg(
+                crate::ui::settings::client_theme::solid("--background-base-low"),
+            ))
             .into_any_element()
     }
 
@@ -8330,7 +9168,9 @@ impl Root {
             Row::SkeletonAfter(flat) => Some(RowKey::SkeletonAfter(*flat)),
             Row::Welcome => Some(RowKey::Welcome),
             Row::Divider(date) => Some(RowKey::Divider(date.clone())),
-            Row::NewDivider => Some(RowKey::NewDivider),
+            Row::NewDivider { mid_group } => Some(RowKey::NewDivider {
+                mid_group: *mid_group,
+            }),
             Row::PostIntro => Some(RowKey::PostIntro),
             Row::PostActions => Some(RowKey::PostActions),
             Row::Spacer => Some(RowKey::Spacer),
@@ -8348,6 +9188,23 @@ impl Root {
                 count: *count,
             }),
         }
+    }
+
+    pub(in crate::ui) fn active_translation_channels(&self) -> Option<[Option<Id>; 3]> {
+        if self.side_view_rendering.get() {
+            return None;
+        }
+        Some([
+            self.channel,
+            self.thread_side.as_ref().map(|view| view.channel),
+            self.popout_chat.as_ref().map(|view| view.channel),
+        ])
+    }
+
+    pub(in crate::ui) fn invalidate_message_row_height(&mut self, id: Id) {
+        self.row_heights.remove(&RowKey::Message { id, head: true });
+        self.row_heights
+            .remove(&RowKey::Message { id, head: false });
     }
 
     fn snapshot_row_heights(&mut self) {
@@ -8372,7 +9229,11 @@ impl Root {
         let height = match row {
             Row::SkeletonBefore(flat) | Row::SkeletonAfter(flat) => self.skeleton_row_height(*flat),
             Row::Spacer | Row::PostActions => 40.,
-            Row::Divider(_) | Row::NewDivider | Row::Blocked { .. } => 28.,
+            Row::Divider(_) | Row::Blocked { .. } => 28.,
+            Row::NewDivider { mid_group: false } => 0.,
+            Row::NewDivider { mid_group: true } => {
+                unread::mid_group_divider_height(self.message_group_spacing())
+            }
             Row::Welcome | Row::PostIntro => 120.,
             Row::PluginScheduled(_) => 68.,
             Row::Message { index, head } => self
@@ -8380,14 +9241,20 @@ impl Root {
                 .and_then(|channel| self.stores.messages.get(&channel))
                 .and_then(|messages| messages.get(*index))
                 .map_or(44., |message| {
-                    estimate_message_height(
-                        message,
-                        *head,
-                        self.compact_messages(),
-                        self.message_group_spacing(),
-                        self.chat_font_size(),
-                        self.content_width,
-                    )
+                    let playing = if self.youtube_plays_in(message.id) {
+                        youtube_card::PLAYING_EXTRA
+                    } else {
+                        0.
+                    };
+                    playing
+                        + estimate_message_height(
+                            message,
+                            *head,
+                            self.compact_messages(),
+                            self.message_group_spacing(),
+                            self.chat_font_size(),
+                            self.content_width,
+                        )
                 }),
         };
         px(height.max(20.))
@@ -8537,6 +9404,7 @@ impl Root {
             .messages
             .get(&channel)
             .is_some_and(|list| !list.is_empty());
+        self.forget_failed_jump(channel);
         let window = self.stores.windows.entry(channel).or_default();
         window.clear_jump();
         if !window.has_fetched || !has_messages {
@@ -8544,7 +9412,8 @@ impl Root {
         }
         window.error = false;
         window.loading_more = true;
-        let _ = self.requests.send(Request::LoadMessages { channel });
+        self.load_newest_page(channel);
+        self.watch_first_pages(cx);
         regions::wake_kinds(cx, &[regions::Kind::Messages]);
         cx.notify();
     }
@@ -8651,19 +9520,7 @@ impl Root {
         self.request_invites();
         self.request_coded_links();
         self.request_gift_codes();
-        // A command mention needs the channel's command index to know whether it is a link (module 990474).
-        if self
-            .channel
-            .and_then(|channel| self.stores.messages.get(&channel))
-            .is_some_and(|messages| {
-                messages
-                    .iter()
-                    .any(|message| message.content.contains("</"))
-            })
-        {
-            self.request_command_index();
-        }
-        self.refresh_command_mentions();
+        self.load_command_mentions();
         self.rows.clear();
         // Before the first page, what the gateway brought is not listed: the loading placeholders show instead.
         let gateway_only = self.chat_gateway_only();
@@ -8679,11 +9536,13 @@ impl Root {
             .channel
             .filter(|_| has_messages)
             .and_then(|channel| self.stores.windows.get(&channel))
-            .filter(|window| window.has_fetched && !window.error)
+            .filter(|window| window.has_fetched)
             .map_or((false, false), |window| {
+                // Module 891522 `Z = g.hasMoreBefore && null == q`: the top placeholder stays while a page failed,
+                // so scrolling into it asks for the page again.
                 (
                     window.has_more_before && history_cutoff.is_none(),
-                    window.has_more_after,
+                    window.has_more_after && !window.error,
                 )
             });
         let skeleton_lines = if (has_more_before || has_more_after)
@@ -8769,6 +9628,9 @@ impl Root {
         // Not in the pinned client: MessageLogger folds deleted messages (`collapseDeleted`).
         let collapse_deleted = self.message_logger_collapses();
         let mut stretch: [Option<Id>; blocked::FOLDS] = [None; blocked::FOLDS];
+        // Module 730276's builder tests a message against the first message of the group the previous one is in, and
+        // starts a group after anything that is not a message (`ei.l`).
+        let mut group_start: Option<usize> = None;
         // Not in the pinned client: NoBlockedMessages' `filterStream` (`plugin_hooks/no_blocked_messages.rs`).
         let no_blocked = plugin_hooks::no_blocked_messages_on();
         for (index, message) in messages.iter().enumerate() {
@@ -8852,19 +9714,43 @@ impl Root {
                         open
                     }
                 };
+                // Module 891522: the first unread message in a fold puts the unread divider in the fold's content
+                // (`hasUnread`), drawn above the folded row while it is closed and before the message once open,
+                // except for a forum post's first message (`isFirstMessageInForumPost`).
+                if !divided
+                    && divider.is_some_and(|acked| message.id > acked)
+                    && !(in_post && Some(message.id) == self.channel)
+                    && let Some((first, _, _)) = run
+                {
+                    divided = true;
+                    let folded_at = self.rows.iter().rposition(
+                        |row| matches!(row, Row::Blocked { first: known, .. } if *known == first),
+                    );
+                    match folded_at {
+                        Some(at) if first == message.id || !open => {
+                            self.rows.insert(at, Row::NewDivider { mid_group: true });
+                        }
+                        _ => self.rows.push(Row::NewDivider { mid_group: false }),
+                    }
+                }
                 if open {
                     self.rows.push(Row::Message { index, head: true });
                 }
+                group_start = None;
                 continue;
             }
             run = None;
             stretch = [None; blocked::FOLDS];
-            let mut head = new_day || index == 0 || starts_group(&messages[index - 1], message);
+            let head =
+                new_day || group_start.is_none_or(|start| starts_group(&messages[start], message));
+            if head {
+                group_start = Some(index);
+            }
             if !divided && divider.is_some_and(|acked| message.id > acked) {
-                // The divider starts a new group, as the official list breaks one there.
-                self.rows.push(Row::NewDivider);
+                // Module 891522 reads the previous item before it pushes the unread divider, so the divider does not
+                // break a group: inside one it is its own short row (`.divider_SY_P2T` without `beforeGroup`).
+                self.rows.push(Row::NewDivider { mid_group: !head });
                 divided = true;
-                head = true;
             }
             self.rows.push(Row::Message { index, head });
             if show_post_actions && Some(message.id) == self.channel {
@@ -8873,7 +9759,10 @@ impl Root {
         }
         // NoBlockedMessages / ClientSideBlock: a date or "new" divider left last lost the messages it separated.
         while (no_blocked || self.client_side_block_hides_messages_on(self.guild))
-            && matches!(self.rows.last(), Some(Row::Divider(_) | Row::NewDivider))
+            && matches!(
+                self.rows.last(),
+                Some(Row::Divider(_) | Row::NewDivider { .. })
+            )
         {
             self.rows.pop();
         }
@@ -8948,6 +9837,16 @@ impl Root {
             .map(|user| user.id.to_string())
     }
 
+    /// Harness only: the open channel's message request fails (`LOAD_MESSAGES_FAILURE`). A loaded window is first
+    /// given a request on its way, as only one it waits for can fail it.
+    #[cfg(feature = "capture")]
+    pub(crate) fn script_messages_failed(&mut self, cx: &mut Context<Self>) {
+        if let Some(channel) = self.channel {
+            self.stores.windows.entry(channel).or_default().loading_more = true;
+            self.update(crate::net::Update::MessagesFailed { channel }, cx);
+        }
+    }
+
     fn current_dm(&self) -> Option<&dc_state::PrivateChannel> {
         let channel = self.channel?;
         self.stores
@@ -8974,13 +9873,20 @@ impl Root {
             .find(|known| known.id == channel)
     }
 
-    fn selectable_timestamp(&self, id: Id, label: String, size: f32, line: f32) -> Inline {
+    fn selectable_timestamp(
+        &self,
+        id: Id,
+        label: String,
+        size: f32,
+        line: f32,
+        color: gpui::Rgba,
+    ) -> Inline {
         let span = Span {
             text: label,
             kind: Default::default(),
             style: Default::default(),
         };
-        let piece = self.piece(&span, hsla("--channels-default"), size, 500., size);
+        let piece = self.piece(&span, color.into(), size, 500., size);
         inline(vec![piece], px(line)).selectable(
             (
                 id,
@@ -9062,6 +9968,9 @@ impl Root {
         use crate::inline::{AUTHOR_BLOCK, COMPACT_TIMESTAMP_BLOCK, TIMESTAMP_BLOCK, block_scope};
         if let Some(text) = self.file_selected_text() {
             return text;
+        }
+        if self.closed_profile_selection() {
+            return String::new();
         }
         let selection = self.selection.borrow();
         if let Some(stamp) = selection.selected_timestamp() {
@@ -9216,6 +10125,18 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> bool {
         if self.autocomplete_key(keys, window, cx) {
+            return true;
+        }
+        // Ctrl+V in the form of a new forum post: pictures and files join the post.
+        if keys.key == "v"
+            && keys.modifiers.control
+            && !keys.modifiers.alt
+            && !keys.modifiers.shift
+            && !is_held
+            && let Some(field) = self.focused_post_field(window, cx)
+            && let Some(item) = cx.read_from_clipboard()
+            && self.paste_into_post(&field, &item, cx)
+        {
             return true;
         }
         if !self.composer.read(cx).focus_handle(cx).is_focused(window) || self.composer_disabled() {
@@ -9436,11 +10357,21 @@ impl Root {
         let mut users = tweaks
             .clone()
             .unwrap_or_else(|| self.stores.typing_users(channel, Instant::now()));
+        // The popout of someone's indicator keeps them in the row (module 405651).
+        let viewed = self.typing_viewed(channel);
+        if let Some((user, _)) = &viewed {
+            users = vec![*user];
+        }
         // Not in the pinned client: SilentTyping's `hideChatBoxTypingIndicators` leaves the line empty.
         if plugin_hooks::silent_typing_hides_chat_bar() {
             users.clear();
         }
         users.retain(|uid| !self.is_blocked(*uid) && !self.stores.is_ignored(*uid));
+        let style = match viewed {
+            Some((_, style)) => Some(style),
+            None => self.typing_row_style(channel, &users),
+        };
+        let style = motion::typing::row_style(channel, !users.is_empty(), style);
         // Not in the pinned client: the row fades in and out (`motion/typing.rs`), keeping its names while it goes.
         let (users, opacity) = motion::typing::row(channel, users)?;
         // TypingTweaks draws its line from the same people, the remembered ones while the row fades out.
@@ -9461,14 +10392,63 @@ impl Root {
         // Module 620014 `X`: one, two and three names, else "Several people"; the names in bold. The full sentence is
         // measured against the row and one to three names that do not fit read "Multiple people".
         let full = slowmode::typing_runs(&names, false)?;
-        let runs = if tweaks.is_none() && slowmode::typing_overflow() {
+        // One person's custom indicator has its own sentence, which is cut where it does not fit.
+        let runs = if let Some(style) = &style {
+            custom_typing::sentence(style.text, &names[0])
+        } else if tweaks.is_none() && slowmode::typing_overflow() {
             slowmode::typing_runs(&names, true)?
         } else {
             full.clone()
         };
         // `.inTextChannel_U9Tvvz.base_U9Tvvz`: `--space-md` (16) in, `--text-subtle`; `typingDots_U9Tvvz` 8px in; the
         // dots are module 128539's CSS dots under the experiment, else module 863610's (`typing_avatar`); the text
-        // `--space-md + --space-8` after them (the capture `pt-activities` computes it to 24px).
+        // `--space-md + --space-8` after them (the capture `pt-activities` computes it to 24px). The emoji of a custom
+        // indicator lie in a 40px box from the edge, the text 16px after it (module 654006).
+        let emojis = style
+            .as_ref()
+            .and_then(|style| self.typing_row_emojis(channel, style));
+        let text_gap = if emojis.is_some() { 16. } else { 24. };
+        let glyph = match emojis {
+            Some(emojis) => div().flex_none().child(emojis),
+            None => div().flex_none().ml(px(8.)).child(typing_avatar::chat_dots(
+                typing_avatar::css_dots(&self.stores.experiments),
+            )),
+        };
+        let has_tweaks = tweaks.is_some();
+        let text = div()
+            .ml(px(text_gap))
+            // `.base_U9Tvvz .text_U9Tvvz`: `min-width: 0; overflow: hidden; text-overflow: ellipsis;
+            // white-space: nowrap`: a long line of names is cut, never pushed past the row.
+            .min_w(px(0.))
+            .overflow_hidden()
+            .text_ellipsis()
+            .whitespace_nowrap()
+            .map(|this| match tweaks {
+                Some(users) => this
+                    .flex()
+                    .children(self.typing_tweaks_line(&users, runs, cx)),
+                None => this.child(slowmode::typing_text(runs)),
+            });
+        // A click on a custom indicator opens its popout. The names of TypingTweaks' line have clicks of their own.
+        let parts = match &style {
+            None => [glyph.into_any_element(), text.into_any_element()],
+            Some(style) if has_tweaks => [
+                self.typing_viewer_opener(channel, &users, &names[0], style, glyph, cx),
+                text.into_any_element(),
+            ],
+            Some(style) => {
+                let whole = div()
+                    .flex()
+                    .items_center()
+                    .min_w(px(0.))
+                    .child(glyph)
+                    .child(text);
+                [
+                    self.typing_viewer_opener(channel, &users, &names[0], style, whole, cx),
+                    gpui::Empty.into_any_element(),
+                ]
+            }
+        };
         Some(
             div()
                 .opacity(opacity)
@@ -9479,34 +10459,17 @@ impl Root {
                 .flex()
                 .flex_1()
                 .min_w(px(0.))
-                .overflow_hidden()
+                // A moving emoji may leave the row's box.
+                .when(style.is_none(), |row| row.overflow_hidden())
                 .items_center()
                 .text_size(px(12.))
                 .line_height(px(16.))
                 .font_weight(FontWeight(500.))
                 .text_color(color("--text-subtle"))
-                .when(tweaks.is_none(), |row| {
+                .when(!has_tweaks && style.is_none(), |row| {
                     row.child(slowmode::typing_measure(full))
                 })
-                .child(div().flex_none().ml(px(8.)).child(typing_avatar::chat_dots(
-                    typing_avatar::css_dots(&self.stores.experiments),
-                )))
-                .child(
-                    div()
-                        .ml(px(24.))
-                        // `.base_U9Tvvz .text_U9Tvvz`: `min-width: 0; overflow: hidden; text-overflow: ellipsis;
-                        // white-space: nowrap`: a long line of names is cut, never pushed past the row.
-                        .min_w(px(0.))
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .map(|this| match tweaks {
-                            Some(users) => this
-                                .flex()
-                                .children(self.typing_tweaks_line(&users, runs, cx)),
-                            None => this.child(slowmode::typing_text(runs)),
-                        }),
-                )
+                .children(parts)
                 .into_any_element(),
         )
     }
@@ -9666,19 +10629,32 @@ impl Root {
         }
     }
 
+    /// A reply that pings its author unless NoReplyMention, which is not in the pinned client, says otherwise.
     pub(crate) fn begin_reply(
         &mut self,
         message: Message,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let ping = self.no_reply_mention(&message, false).unwrap_or(true);
+        self.begin_reply_with(message, ping, window, cx);
+    }
+
+    /// A reply to `message`, in the composer of the view it is in, with the mention on or off.
+    fn begin_reply_with(
+        &mut self,
+        message: Message,
+        ping: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // A reply to a message of the open thread panel is written in the panel's composer.
-        if self.begin_thread_reply(&message, window, cx) {
+        if self.begin_thread_reply(&message, ping, window, cx) {
             return;
         }
         self.sync_channel_reply();
         self.replying = Some(message);
-        self.reply_ping = true;
+        self.reply_ping = ping;
         window.focus(&self.composer.read(cx).focus_handle(cx), cx);
         cx.notify();
     }
@@ -9805,6 +10781,8 @@ impl Root {
     /// `mention`: the reply pings the author it answers (module 697474: the reply's `mentions` hold that author), so
     /// the name reads `@name` (module 315934 `withMentionPrefix`: `"@" + nick` in the same span).
     /// `stamp`: ReplyTimestamp's time of the replied message, first after the spine (not in the pinned client).
+    /// `press`: the avatar and the name open the author's profile, and their menu on a right click (`onClickAvatar`,
+    /// `onClickUsername` and `onContextMenu` of module 448368).
     fn reply_preview(
         &self,
         row_id: Id,
@@ -9812,6 +10790,7 @@ impl Root {
         mention: bool,
         compact: bool,
         stamp: Option<String>,
+        mut press: Option<&mut Context<Self>>,
     ) -> impl IntoElement {
         let (margin_left, spine_left, spine_width) = self.reply_spine_geometry(compact);
         let avatar = self
@@ -9876,16 +10855,35 @@ impl Root {
                     .flex_none()
                     .child(icon("system_polls", 20., "--interactive-icon-default"))
             } else {
-                div()
+                let avatar = div()
                     .size(px(16.))
                     .flex_none()
                     .children(avatar.map(|image| {
                         img(image)
                             .size(px(16.))
                             .rounded(px(theme_radii().avatar_or(8.)))
-                    }))
+                    }));
+                match press.as_deref_mut() {
+                    Some(cx) => div().flex_none().child(self.message_author_trigger(
+                        format!("reply-avatar-{row_id}"),
+                        referenced,
+                        avatar,
+                        cx,
+                    )),
+                    None => avatar,
+                }
             })
             .when(!poll_result, |row| {
+                let name = self.author_name(format!("reply-{row_id}"), &referenced.author);
+                let name = match press {
+                    Some(cx) => self.message_author_trigger(
+                        format!("reply-name-{row_id}"),
+                        referenced,
+                        name,
+                        cx,
+                    ),
+                    None => name,
+                };
                 row.child(
                     div()
                         .ml(px(4.))
@@ -9903,7 +10901,7 @@ impl Root {
                         .when(mention && !self.smyn_hide_reply_at(), |name| {
                             name.child("@")
                         })
-                        .child(self.author_name(format!("reply-{row_id}"), &referenced.author)),
+                        .child(name),
                 )
             })
             .child(
@@ -10042,6 +11040,7 @@ impl Root {
                 .map(|game| game.search.clone()),
         );
         list.extend(self.inventory_reply_editor());
+        list.extend(self.mfa_steps.editor());
         list.extend(settings::client_theme::editor_fields());
         list.extend(self.themes_field());
         if self.channel_browser_open {
@@ -10053,6 +11052,12 @@ impl Root {
         }
         list.extend(self.forum_editors());
         list.extend(self.group_dm.as_ref().map(|picker| picker.search.clone()));
+        list.extend(
+            self.mod_view
+                .as_ref()
+                .and_then(|open| open.permission_search.as_ref())
+                .map(|search| search.editor.clone()),
+        );
         list.extend(self.discover_editors());
         list.extend(
             self.quick_switcher
@@ -10140,8 +11145,9 @@ impl Root {
             );
             list.extend(
                 settings
-                    .delete_name
+                    .deleting
                     .as_ref()
+                    .and_then(|dialog| dialog.name.as_ref())
                     .map(|(field, _)| field.clone()),
             );
         }
@@ -10222,27 +11228,15 @@ impl Root {
         }
     }
 
-    /// A floating theme can dock the Inbox and window controls next to
-    /// search. Keep the regular bar for calls, special routes and narrow panes.
-    fn chat_title_gap(&self) -> Option<f32> {
+    /// The height of the bare strip a floating-panel theme leaves of the title bar when it moves the bar's buttons
+    /// over the page (`--top-bar-button-position: titlebar`: `.trailing_3zSH5d` is absolute at the page's top right).
+    /// `None` keeps the regular bar, as with the tab strip in it.
+    pub(super) fn chat_title_gap(&self) -> Option<f32> {
         let layout = theme_layout()?;
         if !layout.shell.chat_header_bar
             || (self.desktop_tabs_enabled && self.channel_tabs.tabs.len() > 1)
             || plugin_hooks::collapsible_ui::title_bar_collapsed()
-            || !self.composer_reachable()
-            || self.library_active()
-            || self.message_requests_active()
-            || self.onboarding_flow_active()
-            || self.onboarding_blocked()
-            || self.forum_post_in_split_viewport()
-            || self.new_thread.is_some()
-            || self.thread_side_docked()
-            || self.call.is_some()
-            || (self.guild.is_none()
-                && self
-                    .channel
-                    .is_some_and(|id| !self.dm_call_people(id).is_empty()))
-            || self.viewport.0 - self.combined_sidebar_width() - self.theme_layout_inset() < 700.
+            || (self.vv.fullscreen && self.call.is_some())
         {
             return None;
         }
@@ -10254,9 +11248,164 @@ impl Root {
         )
     }
 
-    /// Keep popouts 4px below either the 49px chat header or the 32px title bar.
+    /// A page header with the title bar's buttons at its end, while they are over the page.
+    fn docked_title_buttons(&self, header: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        if self.chat_title_gap().is_none() {
+            return header;
+        }
+        self.title_docked.set(true);
+        div()
+            .flex()
+            .items_center()
+            .w_full()
+            .pr(px(4.))
+            .child(div().flex_1().min_w(px(0.)).child(header))
+            .child(self.titlebar_actions(true, cx))
+            .into_any_element()
+    }
+
+    /// The title bar's buttons laid over the top right corner of a page whose header does not hold them. Their
+    /// `opacity` and 8px `translateY` follow the call's controls while it is idle, as
+    /// `.idle_rTsZa_ … .trailing_3zSH5d` has them; the pointer on them holds the idle off.
+    fn floating_title_buttons(&self, cx: &mut Context<Self>) -> AnyElement {
+        let in_call = self
+            .call
+            .as_ref()
+            .is_some_and(|call| Some(call.channel) == self.channel)
+            && !self.call_popped_out();
+        let idles = in_call
+            && !self.voice_chat_docked()
+            && (self.voice_view_open() || (self.dm_call_shown() && self.dmc.video));
+        let shown = if idles {
+            self.call_idle_t(self.controls_shown())
+        } else {
+            1.
+        };
+        div()
+            .parity("floating-title-buttons")
+            .id("floating-title-buttons")
+            .absolute()
+            .top(px(-8. * (1. - shown)))
+            .right(px(4.))
+            .h(px(channel_header_height()))
+            .opacity(shown)
+            .flex()
+            .items_center()
+            .on_hover(cx.listener(|this, inside: &bool, _, cx| {
+                this.set_control_hover("title-buttons", *inside, cx);
+            }))
+            .child(self.titlebar_actions(true, cx))
+            .into_any_element()
+    }
+
+    /// A page whose header bar is a panel of its own under a floating-panel theme, with the page's body in a second
+    /// panel a gap below it (midnight's `.shop_Mqg79R > div > .container_ybUK7Z` over `.shopViewWrapper_Mqg79R`). The
+    /// header takes the Inbox and the window buttons while the title bar is folded away.
+    pub(super) fn theme_page_panels(
+        &self,
+        layout: dc_themes::ThemeLayout,
+        header: AnyElement,
+        body: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.theme_page_panels_with(layout, header, body, None, cx)
+    }
+
+    /// [`Self::theme_page_panels`] with `aside` (a member list in its own panel) at the end of the body's row.
+    pub(super) fn theme_page_panels_with(
+        &self,
+        layout: dc_themes::ThemeLayout,
+        header: AnyElement,
+        body: AnyElement,
+        aside: Option<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        // With a chat open beside the page the buttons are over that chat's header.
+        let beside = if self.message_requests_active() {
+            self.message_requests_panel_open()
+        } else if self.channel_browser_open {
+            self.channel.is_some()
+        } else {
+            self.forum_post_in_split_viewport()
+        };
+        let header = if beside {
+            header
+        } else {
+            self.docked_title_buttons(header, cx)
+        };
+        div()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(
+                theme_panel("panel-frame-page-header", layout, header)
+                    .parity("page-header-panel")
+                    .flex_none()
+                    .mb(px(layout.gap)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .flex()
+                    .child(
+                        theme_panel("panel-frame-page", layout, body)
+                            .parity("page-body-panel")
+                            .flex_1()
+                            .min_w(px(0.))
+                            .flex()
+                            .flex_col()
+                            .overflow_hidden(),
+                    )
+                    .children(aside),
+            )
+            .into_any_element()
+    }
+
+    /// The width the Inbox and the window buttons take at the end of a page header ([`Self::titlebar_actions`]): 24px
+    /// and its 12px for each button before the divider, the 9px of the divider, the three window buttons, and the
+    /// header's own 4px. 0 while they are in the title bar, and in a window of the call's own.
+    pub(super) fn docked_title_width(&self) -> f32 {
+        if self.vv.popout_render || self.chat_title_gap().is_none() {
+            return 0.;
+        }
+        let window_buttons = if crate::window_frame::own_window_controls() {
+            match theme_layout().and_then(|layout| layout.shell.control_size) {
+                Some(size) => 6. * size + 4.,
+                None => 3. * window_button_size(),
+            }
+        } else {
+            0.
+        };
+        let friends = self.stores.experiments.variant("2026-02-friends-list") == Some(1);
+        let buttons = 1
+            + usize::from(friends)
+            + usize::from(plugin_hooks::message_logger_enhanced::show_logs_button())
+            + usize::from(plugin_hooks::passcode_lock::enabled());
+        // `update_button`: 24px and 16px.
+        let update = match update_button::presentation(&crate::updater::state()) {
+            Some(_) => 40.,
+            None => 0.,
+        };
+        36. * buttons as f32 + update + 9. + window_buttons + 4.
+    }
+
+    /// The right padding of a header that ends `outside` px before the page's right edge: its own `base`, more where
+    /// the title bar's buttons are over the page (`--top-bar-right-margin`), 8px clear of them.
+    pub(super) fn title_clearance(&self, base: f32, outside: f32) -> f32 {
+        match self.docked_title_width() {
+            0. => base,
+            width => (width + 8. - outside).max(base),
+        }
+    }
+
+    /// Keep popouts 4px below either the page header or the title bar.
     fn title_popout_top(&self) -> f32 {
-        self.chat_title_gap().map_or(36., |gap| gap + 49. + 4.)
+        self.chat_title_gap().map_or(top_bar_height() + 4., |gap| {
+            gap + channel_header_height() + 4.
+        })
     }
 
     fn theme_chat_header(
@@ -10265,17 +11414,12 @@ impl Root {
         header: AnyElement,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let content = if self.chat_title_gap().is_some() {
-            div()
-                .flex()
-                .items_center()
-                .w_full()
-                .pr(px(4.))
-                .child(div().flex_1().min_w(px(0.)).overflow_hidden().child(header))
-                .child(self.titlebar_actions(true, cx))
-                .into_any_element()
-        } else {
+        // `.chat_z_gUBg.threadSidebarOpen_z_gUBg .toolbar_ybUK7Z`: no room is kept with a chat open beside this one.
+        let content = if self.new_thread.is_some() || self.thread_side.is_some() {
             header
+        } else {
+            let header = div().w_full().overflow_hidden().child(header);
+            self.docked_title_buttons(header.into_any_element(), cx)
         };
         theme_panel("panel-frame-header", layout, content)
             .flex_none()
@@ -10319,7 +11463,9 @@ impl Root {
                     .size(px(16.))
                     .rounded(px(4.))
                     .overflow_hidden()
-                    .bg(color("--background-base-lower"))
+                    .bg(crate::ui::settings::client_theme::solid(
+                        "--background-base-lower",
+                    ))
                     .flex()
                     .justify_center()
                     .text_size(px(8.))
@@ -10399,8 +11545,9 @@ impl Root {
             .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
             .relative()
             .flex_none()
-            .h(px(32.))
+            .h(px(top_bar_height()))
             .w_full()
+            .when_some(theme_title_bar_bg(), |bar, fill| bar.bg(fill))
             .flex()
             .justify_end()
             .items_center()
@@ -10416,7 +11563,11 @@ impl Root {
             .child(self.titlebar_actions(false, cx))
     }
 
-    fn titlebar_actions(&self, embedded: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn titlebar_actions(
+        &self,
+        embedded: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let update_button = self.update_button(cx);
         div()
             .occlude()
@@ -10482,6 +11633,8 @@ impl Root {
             // Not in the pinned client: MessageLoggerEnhanced's Open Logs
             // (`plugin_hooks/message_logger_enhanced.rs`).
             .children(self.message_logger_enhanced_button(cx))
+            // Not in the pinned client: PasscodeLock's lock (`plugin_hooks/passcode_lock.rs`).
+            .children(self.passcode_lock_button(cx))
             .child({
                 let inbox_open = self.inbox.is_some();
                 let overdue = self.has_overdue_reminder();
@@ -10557,12 +11710,22 @@ impl Root {
             .child(
                 div()
                     .w(px(1.))
-                    .h(px(20.))
+                    // `.winButtonsWithDivider_3zSH5d:before` (`300559`): `1px solid var(--border-subtle)`,
+                    // `calc(var(--custom-app-top-bar-height) - var(--space-12))` tall.
+                    // midnight's `.winButtons_3zSH5d::before` in a page header: 16px.
+                    .h(px(if embedded {
+                        16.
+                    } else {
+                        (top_bar_height() - 12.).max(0.)
+                    }))
                     .mr(px(8.))
-                    // `.winButtonsWithDivider_3zSH5d:before` (`300559`): `1px solid var(--border-subtle)`.
                     .bg(color("--border-subtle")),
             )
-            .child(window_controls())
+            .child(window_controls_sized(if embedded {
+                window_button_size()
+            } else {
+                top_bar_height()
+            }))
     }
 
     fn rail_item(&self, guild: &Guild, cx: &mut Context<Self>) -> impl IntoElement {
@@ -10681,15 +11844,20 @@ impl Root {
             ))
             // Guild rail activity badge (GuildMediaStateStore 34162 / 771640): green when connected,
             // dark overlay when active elsewhere (gated on server mute unless MutedServersActivityBadge is on).
-            .children(
+            // A server in an outage shows the unavailable badge instead (`hP`).
+            .children(if self.guild_unavailable(Some(id)) {
+                Some(unread_dms::render_rail_unavailable_badge(
+                    self.ui_density().rail_padding() - 2.,
+                ))
+            } else {
                 unread_dms::guild_media_badge(self.guild_media_state(id)).map(|(glyph, bg)| {
                     unread_dms::render_rail_upper_badge(
                         glyph,
                         bg,
                         self.ui_density().rail_padding() - 2.,
                     )
-                }),
-            )
+                })
+            })
     }
 
     fn rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -10722,7 +11890,7 @@ impl Root {
             .track_scroll(&self.rail_scroll)
             .on_scroll(cx.listener(|this, _, _, cx| {
                 this.rail_scroll_spring.borrow_mut().abort();
-                if !regions::wake_kinds(cx, &[regions::Kind::Rail]) {
+                if !regions::move_kinds(cx, &[regions::Kind::Rail]) {
                     cx.notify();
                 }
             }));
@@ -10791,16 +11959,20 @@ impl Root {
             .children(self.favorites_tile(cx))
             .children(self.checkpoint_rail_tile(cx))
             .children(self.unread_dm_rail(cx))
-            .child(
-                div()
-                    .relative()
-                    .flex_none()
-                    .when(bar.is_some(), |line| line.w(px(1.)).h(px(32.)))
-                    .when(bar.is_none(), |line| line.w(px(32.)).h(px(1.)))
-                    // `.guildSeparator_3WHVfy` (`504129`): `background-color: var(--app-frame-border)`.
-                    .bg(color("--app-frame-border"))
-                    .child(self.rail_entries_probe()),
-            )
+            .child({
+                let (divider_color, divider_hidden) = theme_rail_divider();
+                let sep = div().relative().flex_none();
+                if divider_hidden {
+                    sep.size_0().child(self.rail_entries_probe())
+                } else {
+                    sep.when(bar.is_some(), |line| line.w(px(1.)).h(px(32.)))
+                        .when(bar.is_none(), |line| line.w(px(32.)).h(px(1.)))
+                        .when(divider_color.is_some(), |line| line.parity("rail-divider"))
+                        // `.guildSeparator_3WHVfy` (`504129`): `background-color: var(--app-frame-border)`.
+                        .bg(divider_color.unwrap_or_else(|| color("--app-frame-border")))
+                        .child(self.rail_entries_probe())
+                }
+            })
             .on_drag_move::<rail_folders::RailDrag>(cx.listener(
                 |this, event: &gpui::DragMoveEvent<rail_folders::RailDrag>, _, cx| {
                     this.rail_drag_moved(event, cx)
@@ -10845,15 +12017,48 @@ impl Root {
                     .when(bar.is_none(), |space| space.h(px(16.))),
             );
         if let Some(view) = horizontal {
+            if let Some(dock) = account_pill_in_rail() {
+                return div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .flex_none()
+                    .w_full()
+                    .h(px(rail_w))
+                    .when_some(theme_title_bar_bg(), |bar, fill| bar.bg(fill))
+                    .child(view.flex_1().min_w(px(0.)).child(list))
+                    .child(self.rail_account_pill(dock, cx))
+                    .into_any_element();
+            }
             return view.child(list).into_any_element();
         }
         // wrapper_5dqHTG reserves the observed panel border-box height + var(--space-xs) - 16px.
-        let reserved =
-            (self.user_panel_height.unwrap_or(px(58.)) + px(density.space_xs() - 16.)).max(px(0.));
+        // A floating-panel theme's margin on the list (`.guilds_pog62O`, the same element) replaces it: the panel around
+        // the list already ends where the theme wants it.
+        let reserved = if layout.is_some() {
+            px(0.)
+        } else {
+            (self.user_panel_height.unwrap_or(px(58.)) + px(density.space_xs() - 16.)).max(px(0.))
+        };
+        // `.guilds_pog62O` (795186): the fill, corners and border a theme gives the server list.
+        let frame = theme_frame().guilds;
         div()
             .flex_none()
             .w(px(rail_w))
             .h_full()
+            .when_some(frame.background, |rail, fill| rail.bg(rgba(fill)))
+            .when_some(frame.radius, |rail, radius| rail.rounded(px(radius)))
+            .when_some(
+                frame.border_width.filter(|width| *width > 0.),
+                |rail, width| {
+                    rail.border(px(width)).border_color(
+                        frame
+                            .border_color
+                            .map(rgba)
+                            .unwrap_or_else(|| color("--app-frame-border")),
+                    )
+                },
+            )
             .flex()
             .flex_col()
             .child(
@@ -10915,6 +12120,112 @@ impl Root {
     }
 
     /// `--custom-guild-list-width` (stylesheet 419070): 64 / 72 / 80, or the theme's override.
+    /// Account pill placed at the trailing end of the horizontal server rail when a theme fixes
+    /// `.accountPopoutButtonWrapper_*` into the top bar alongside a floating user-controls dock.
+    fn rail_account_pill(
+        &self,
+        dock: dc_themes::UserDock,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let user = self.stores.current_user.clone().unwrap_or_default();
+        let pill_bg = dock
+            .account_pill_bg
+            .map(rgba)
+            .unwrap_or_else(|| color("--background-mod-subtle"));
+        let pill_border = dock
+            .account_pill_border
+            .map(rgba)
+            .unwrap_or_else(|| color("--border-subtle"));
+        let hover_bg = color("--background-mod-normal");
+        div()
+            .parity_with_border("rail-account-pill", 1.)
+            .id("rail-account-pill")
+            .flex_none()
+            .mr(px(12.))
+            .ml(px(8.))
+            .h(px(dock.account_pill_height))
+            .max_w(px(196.))
+            .pl(px(3.))
+            .pr(px(12.))
+            .rounded(px(dock.account_pill_radius))
+            .bg(pill_bg)
+            .border_1()
+            .border_color(pill_border)
+            .hover(move |style| style.bg(hover_bg))
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| this.account_panel_clicked(cx)))
+            .when(self.account_panel_menu_on(), |this| {
+                this.child(self.anchor_probe(plugin_hooks::ACCOUNT_PANEL_ANCHOR))
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                            this.open_context_menu(
+                                context_menu::Target::AccountPanel,
+                                event.position,
+                                cx,
+                            );
+                        }),
+                    )
+            })
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .size(px(32.))
+                    .child(self.decorated_avatar_custom(
+                        &user,
+                        member_avatars::AvatarOptions {
+                            guild: None,
+                            status: &self.stores.status,
+                            size: member_avatars::Size::Member,
+                            probe: false,
+                            hovered: false,
+                            only_animate_decoration_on_hover: true,
+                            typing: false,
+                            avatar_override: None,
+                            decoration_override: None,
+                            speaking_ring: None,
+                            tile_scope: "rail-account",
+                        },
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(14.))
+                            .line_height(px(17.))
+                            .font_weight(FontWeight(500.))
+                            .text_color(color("--text-strong"))
+                            .child(user.display_name().to_owned()),
+                    )
+                    .when(!dock.account_hide_status, |col| {
+                        col.child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(11.))
+                                .line_height(px(13.))
+                                .text_color(color("--interactive-text-default"))
+                                .child(status_label(&self.stores.status)),
+                        )
+                    }),
+            )
+            .child(icon("chevron_down", 12., "--interactive-text-default"))
+    }
+
+    /// The horizontal width of the guild rail: zero when hidden by a horizontal bar or collapsible UI.
     pub(in crate::ui) fn rail_width(&self) -> f32 {
         theme_layout()
             .and_then(|layout| layout.shell.rail_width)
@@ -10925,6 +12236,20 @@ impl Root {
     /// by default and 268px at Spacious (`--custom-member-list-width`, stylesheet 419070).
     fn member_list_width(&self) -> f32 {
         self.ui_density().member_list_width()
+    }
+
+    /// Whether a server's member list stands beside the chat: a thread, the New Thread panel and search results take
+    /// its place.
+    fn member_list_shown(&self) -> bool {
+        self.show_members
+            && self.guild.is_some()
+            && !plugin_hooks::collapsible_ui::members_list_collapsed()
+            && self.new_thread.is_none()
+            && self.thread_side.is_none()
+            && self
+                .search
+                .as_ref()
+                .is_none_or(|search| search.shown.is_none())
     }
 
     /// `--custom-category-channel-space-before-category`: 16px, `--space-8` at Compact.
@@ -10951,6 +12276,7 @@ impl Root {
                     .collapsed
             });
             let (guild, category) = (self.guild, channel.id);
+            let label_style = theme_text_surfaces().category_label;
             return self
                 .group_stop_hollow(
                     div().id(SharedString::from(format!("category-{}", channel.id))),
@@ -10995,9 +12321,9 @@ impl Root {
                         .flex()
                         .items_center()
                         .gap(px(4.))
-                        .text_size(px(14.))
+                        .text_size(px(label_style.size.unwrap_or(14.)))
                         .line_height(px(18.))
-                        .font_weight(FontWeight(500.))
+                        .font_weight(FontWeight(label_style.weight.map_or(500., f32::from)))
                         .text_color(color("--channels-default"))
                         // `.wrapper_yOdhm_:hover .icon_yOdhm_, .wrapper_yOdhm_:hover .name_yOdhm_` (ed1ab6525c3040).
                         .group_hover(
@@ -11009,7 +12335,10 @@ impl Root {
                             div()
                                 .min_w(px(0.))
                                 .truncate()
-                                .child(self.clean_channel_display_name(channel)),
+                                .child(crate::emoji_font::text(theme_label(
+                                    self.clean_channel_display_name(channel),
+                                    label_style,
+                                ))),
                         )
                         .child(
                             svg()
@@ -11074,7 +12403,8 @@ impl Root {
         }
         let selected = self.channel == Some(channel.id)
             && self.member_view.is_none()
-            && !self.channel_browser_open;
+            && !self.channel_browser_open
+            && !self.guild_space_open;
         // The voice channel this client is in reads like a selected one, with a green speaker and a status line.
         let in_call = channel.kind == ChannelKind::Voice
             && self
@@ -11111,6 +12441,20 @@ impl Root {
         } else {
             "--channels-default"
         };
+        // A theme's `.name_TNyK-N` and `.modeSelected_TNyK-N .name_TNyK-N` are as strong as official's rules for a
+        // name at rest and selected (f4b2f93f), and lose to its unread, muted and connected ones; its
+        // `.wrapper_TNyK-N:hover .name_TNyK-N` wins on every hovered row.
+        let names = theme_text_surfaces();
+        let name_color = if selected {
+            names.channel_name_selected_color
+        } else if tint == "--channels-default" {
+            names.channel_name_color
+        } else {
+            None
+        }
+        .map(rgba)
+        .unwrap_or_else(|| color(tint));
+        let name_hover = names.channel_name_hover_color.map(rgba);
         let rules = self
             .current_guild()
             .and_then(|guild| guild.rules_channel_id)
@@ -11119,6 +12463,7 @@ impl Root {
         let name = channel_icon::name(&facts);
         let group = SharedString::from(format!("channel-{}", channel.id));
         let voice = channel.kind == ChannelKind::Voice;
+        let stage = channel.kind == ChannelKind::Other(13);
         // The status line under the name (`linkBottom_TNyK-N`) makes the row 50 tall.
         let two_line = self.voice_row_has_line(channel);
         let actions: &[&str] = if voice || in_stage {
@@ -11131,28 +12476,9 @@ impl Root {
         } else {
             "--interactive-icon-default"
         };
-        let action_group = group.clone();
         let name_group = group.clone();
-        let pill_group = group.clone();
         let glyph_hover_group = group.clone();
         let name_dim_group = group.clone();
-        // `channelInfo_Wx6SnQ` (module 616740 `sg`): after the mention and NEW badges, the green timer of the channel's
-        // call (`VoiceChannelStartTimeStore.getStartTime`, module 725613 through hook 475889; module 693879 `z`) for any
-        // voice channel with one, in or out of it. It takes the action icons' place until the row is hovered.
-        let timer = (voice && mentions == 0 && !self.is_new_channel(channel))
-            .then(|| self.voice_call_start(channel))
-            .flatten()
-            .map(|start| {
-                self.elapsed_timer(start, cx)
-                    .absolute()
-                    .right(px(0.))
-                    .when(self.vv.row_focus && in_call, |this| this.opacity(0.))
-                    .group_hover(group.clone(), |style| style.opacity(0.))
-            });
-        let has_channel_info = mentions > 0
-            || self.is_new_channel(channel)
-            || forum_count.is_some()
-            || timer.is_some();
         let primary_badge = unread_badges::animated_number(
             motion::key(&("channel-badge", channel.id)),
             mentions,
@@ -11169,6 +12495,144 @@ impl Root {
             )
         });
         let has_primary_badge = primary_badge.is_some();
+        // `channelInfo_Wx6SnQ` (module 338965 `lQ`, stylesheet f4b2f93f): priority order is mention badge,
+        // NEW pill, forum counts, user-limit pill (`n0`, stylesheet 15d563c1 `.wrapper_QQRrAh`), then
+        // the green voice call timer (`VoiceChannelStartTimeStore.getStartTime`, module 725613).
+        // `channelInfo_Wx6SnQ` sits in `.children_TNyK-N`, a flex item of `linkTop` (`gap: var(--space-xs)`), and
+        // adds `margin-inline-start: 12px` on top of that gap. It is hidden on row hover/focus while the action
+        // icons take its place.
+        let voice_start = (voice && mentions == 0 && !self.is_new_channel(channel))
+            .then(|| self.voice_call_start(channel))
+            .flatten();
+        let (voice_user_count, voice_has_video) = if voice || stage {
+            self.guild
+                .map(|guild| {
+                    let states = self.stores.voice_members(guild, channel.id);
+                    // `VideoStore.hasVideo`, and for a Stage also a speaker's stream (`qT` of module 96566).
+                    (
+                        states.len() as u64,
+                        states.iter().any(|state| {
+                            state.self_video || (stage && state.self_stream && !state.suppress)
+                        }),
+                    )
+                })
+                .unwrap_or((0, false))
+        } else {
+            (0, false)
+        };
+        // `nZ` of module 182637: `maxStageVideoChannelUsers` for a Stage, `maxVideoChannelUsers` otherwise.
+        let guild_video_limit = self.current_guild().map_or(0, |guild| {
+            if stage {
+                guild.max_stage_video_channel_users
+            } else {
+                guild.max_video_channel_users
+            }
+        });
+        let user_limit_pill =
+            (mentions == 0 && !has_primary_badge && !self.is_new_channel(channel))
+                .then(|| {
+                    voice_user_limit_pill_spec(VoiceUserLimitQuery {
+                        is_voice: voice,
+                        is_stage: stage,
+                        user_limit: channel.user_limit,
+                        user_count: voice_user_count,
+                        has_video: voice_has_video,
+                        guild_video_limit,
+                        has_start_time: voice_start.is_some(),
+                        locked: facts.locked,
+                        // The Stage row passes `isChannelSelected: !1` to `sg`.
+                        selected: selected && !stage,
+                    })
+                })
+                .flatten()
+                .map(|pill| render_voice_user_limit_pill(channel.id, pill));
+        let has_user_limit = user_limit_pill.is_some();
+        let timer = (!has_user_limit)
+            .then_some(voice_start)
+            .flatten()
+            .map(|start| {
+                div()
+                    .id(SharedString::from(format!("channel-timer-{}", channel.id)))
+                    .parity("voice-channel-timer")
+                    .flex_none()
+                    .child(self.elapsed_timer(start, cx))
+            });
+        let has_timer = timer.is_some();
+        let has_channel_info = mentions > 0
+            || self.is_new_channel(channel)
+            || forum_count.is_some()
+            || has_user_limit
+            || has_timer;
+        let permitted_actions: Vec<&str> = actions
+            .iter()
+            .copied()
+            .filter(|name| {
+                // The Favorites list shows the invite icon alone (frame menus2/favorites-view).
+                if *name == "settings_small" && self.in_favorites() {
+                    return false;
+                }
+                // The gear needs Manage Channels, the invite Create Invite (`can` in module 336541).
+                let needed = match *name {
+                    "settings_small" | "voice_action_3" => dc_state::permissions::MANAGE_CHANNELS,
+                    "invite_small" | "voice_action_2" => {
+                        dc_state::permissions::CREATE_INSTANT_INVITE
+                    }
+                    _ => 0,
+                };
+                needed == 0 || self.can_in_channel(channel, needed)
+            })
+            .collect();
+        // `f4b2f93f`: `.iconItem_Wx6SnQ { display: none }`, shown on hover/focus or on the selected channel
+        // when it has no `channelInfo` (`.selected_Wx6SnQ .iconNoChannelInfo_Wx6SnQ { display: block }`).
+        // Outside those cases the icons and `channelInfo` swap on the row's group hover, which stays set while a
+        // button is held, so a press on an icon that drifts a pixel still lands on the icon.
+        // A connected Stage keeps its icons only while it has no `channelInfo` (`forceShowButtons: connected &&
+        // null == channelInfo`, module 338965 `l3`).
+        let force_actions = (in_call && self.vv.row_focus)
+            || (in_stage && !has_channel_info)
+            || (selected && !has_channel_info && !voice);
+        let show_channel_info = !(in_call && self.vv.row_focus);
+        let has_actions = !permitted_actions.is_empty();
+        let info_hover_group = group.clone();
+        let actions_hover_group = group.clone();
+        let is_new = self.is_new_channel(channel);
+        let mut channel_info: Vec<AnyElement> = Vec::new();
+        channel_info.extend(primary_badge.map(IntoElement::into_any_element));
+        // Module 616740 `sg` after the NEW badge: a forum's "N New" posts (`GkAbqY`) in `text-brand`, else its unread
+        // posts in `text-muted`; `body-xs/semibold`, uppercase (`newPostCount_NegOwU`).
+        channel_info.extend(
+            forum_count
+                .filter(|_| !has_primary_badge && mentions == 0 && !is_new)
+                .map(|(text, tint)| {
+                    div()
+                        .flex_none()
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .font_weight(FontWeight(600.))
+                        .text_color(color(tint))
+                        .child(text)
+                        .into_any_element()
+                }),
+        );
+        if mentions == 0 && is_new {
+            channel_info.push(
+                div()
+                    .flex_none()
+                    .h(px(16.))
+                    .px(px(8.))
+                    .rounded(px(8.))
+                    .bg(color("--brand-500"))
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .font_weight(FontWeight(600.))
+                    .text_color(color("--white"))
+                    .child(dc_intl::tr("NEW"))
+                    .into_any_element(),
+            );
+        }
+        channel_info.extend(user_limit_pill.map(IntoElement::into_any_element));
+        channel_info.extend(timer.map(IntoElement::into_any_element));
+        let show_info = show_channel_info && !channel_info.is_empty();
         let target = channel.id;
         let occupied_voice = voice
             && !facts.locked
@@ -11218,6 +12682,17 @@ impl Root {
         let name_extra = density.channel_name_line_extra();
         let row_h = density.channel_row_height();
         let link_w = self.sidebar_row_width() + 8. - space_xs;
+        // `getTooltipText` of both row classes in module 338965: a full voice or Stage channel this client is not in
+        // shows "This channel is full." (`rZfiNq`).
+        let connected = self
+            .call
+            .as_ref()
+            .is_some_and(|call| call.channel == target);
+        let voice_full = !connected
+            && self.guild.is_some_and(|guild| {
+                (voice && self.voice_channel_is_full(guild, target))
+                    || (stage && self.stage_channel_is_full(guild, target))
+            });
         div()
             .flex_none()
             .relative()
@@ -11261,6 +12736,9 @@ impl Root {
                 )
                 .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
                     this.hover_channel(Some(target), *inside, cx);
+                    // Lays the row out again with the hover state its icons and `channelInfo` last painted, which a
+                    // row that moved under a still pointer has not had yet.
+                    cx.notify();
                 }))
                 .on_mouse_down(
                     gpui::MouseButton::Left,
@@ -11323,6 +12801,8 @@ impl Root {
                     this.parity("channel-selected")
                         .bg(color("--interactive-background-selected"))
                 })
+                .when(!selected && !voice, |this| this.parity("channel-row"))
+                .when(!selected && voice, |this| this.parity("voice-channel-row"))
                 .when(!selected, |this| {
                     this.hover(|style| style.bg(color("--interactive-background-hover")))
                 })
@@ -11346,6 +12826,11 @@ impl Root {
                             // keep the row's hover state, so the text is laid out in the hovered colour.
                             div()
                                 .id(("channel-name", channel.id))
+                                .when(has_timer, |this| this.parity("voice-channel-name"))
+                                .when(has_user_limit, |this| this.parity("voice-channel-limited-name"))
+                                .parity("channel-name")
+                                .when(selected, |this| this.parity("channel-selected-name"))
+                                .when(!selected && !voice, |this| this.parity("channel-row-name"))
                                 .flex_1()
                                 .min_w(px(0.))
                                 .truncate()
@@ -11366,207 +12851,161 @@ impl Root {
                                         500.
                                     },
                                 ))
-                                .text_color(color(tint))
+                                .text_color(name_color)
                                 .group_hover(name_group, |style| {
-                                    style.text_color(color(if selected {
-                                        "--text-strong"
-                                    } else {
-                                        "--interactive-text-hover"
+                                    style.text_color(name_hover.unwrap_or_else(|| {
+                                        color(if selected {
+                                            "--text-strong"
+                                        } else {
+                                            "--interactive-text-hover"
+                                        })
                                     }))
                                 })
-                                .child(self.clean_channel_display_name(channel)),
+                                .child(crate::emoji_font::text(
+                                    self.clean_channel_display_name(channel),
+                                )),
                         )
                         // Not in the pinned client: TypingIndicator (`plugin_hooks/typing_indicator.rs`).
                         .children(self.typing_indicator(channel.id, self.guild, cx))
                         .children(self.channel_badges_for_channel(channel, cx))
-                        .children(
-                            (voice
-                                && channel.user_limit > 0
-                                && !has_channel_info
-                                && !has_primary_badge)
-                                .then(|| {
-                                    let count = self
-                                        .guild
-                                        .and_then(|g| self.stores.voice_states.get(&g))
-                                        .map_or(0, |states| {
-                                            states.iter().filter(|s| s.channel_id == target).count()
-                                        });
-                                    voice_limit::pill(count, channel.user_limit)
-                                        .group_hover(pill_group.clone(), |style| style.opacity(0.))
-                                }),
-                        )
-                        // `channelInfo_Wx6SnQ` with the primary badge (module 616740 `isNewChannel` or mention count): right edge of the
-                        // row's content, hidden while the row is hovered for the action icons (stage-ann/ann-view).
-                        .children(primary_badge.map(|badge| {
-                            div()
-                                .absolute()
-                                .right(px(0.))
-                                .group_hover(pill_group.clone(), |style| style.opacity(0.))
-                                .child(badge)
-                        }))
-                        // Module 616740 `sg` after the NEW badge: a forum's "N New" posts (`GkAbqY`) in `text-brand`,
-                        // else its unread posts in `text-muted`; `body-xs/semibold`, uppercase (`newPostCount_NegOwU`).
-                        .children(
-                            forum_count
-                                .filter(|_| {
-                                    !has_primary_badge
-                                        && mentions == 0
-                                        && !self.is_new_channel(channel)
-                                })
-                                .map(|(text, tint)| {
-                                    div()
-                                        .absolute()
-                                        .right(px(0.))
-                                        .text_size(px(12.))
-                                        .line_height(px(16.))
-                                        .font_weight(FontWeight(600.))
-                                        .text_color(color(tint))
-                                        .group_hover(pill_group.clone(), |style| style.opacity(0.))
-                                        .child(text)
-                                }),
-                        )
-                        .when(mentions == 0 && self.is_new_channel(channel), |row| {
+                        // `.children_TNyK-N`: one flex item after the name holding `channelInfo` and the icons, so
+                        // the row's `--space-xs` gap comes once; `:empty` removes it when neither is rendered.
+                        .when(show_info || has_actions, |row| {
                             row.child(
                                 div()
-                                    .absolute()
-                                    .right(px(0.))
-                                    .h(px(16.))
-                                    .px(px(8.))
-                                    .rounded(px(8.))
-                                    .bg(color("--brand-500"))
-                                    .text_size(px(12.))
-                                    .line_height(px(16.))
-                                    .font_weight(FontWeight(600.))
-                                    .text_color(color("--white"))
-                                    .group_hover(pill_group, |style| style.opacity(0.))
-                                    .child(dc_intl::tr("NEW")),
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    // `channelInfo_Wx6SnQ` (module 338965 `lQ`, stylesheet f4b2f93f): in-flow, so
+                                    // the name ellipsizes before the badge, forum count, NEW pill, pill or timer.
+                                    .when(show_info, |row| {
+                                        row.child(
+                                            div()
+                                                .id(("channel-info", target))
+                                                .flex_none()
+                                                .flex()
+                                                .items_center()
+                                                .ml(px(12.))
+                                                // `.iconVisibility_Wx6SnQ:hover .channelInfo_Wx6SnQ { display: none }`,
+                                                // collapsed in place and transparent rather than hidden: a hidden
+                                                // element stops tracking the group hover its next layout reads.
+                                                .group_hover(info_hover_group, |style| {
+                                                    style.w(px(0.)).ml(px(0.)).overflow_hidden().opacity(0.)
+                                                })
+                                                .children(channel_info),
+                                        )
+                                    })
+                                    .when(has_actions, |row| {
+                                        row.child(
+                                            div()
+                                                .id(("channel-actions", target))
+                                                .parity("channel-actions")
+                                                .flex_none()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(4.))
+                                                // `.iconItem_Wx6SnQ { margin-inline-start: 4px }` on the first icon.
+                                                // Hidden icons take no width and no pointer (the zero-width clip),
+                                                // and stay painted at zero opacity so the hover that shows them is
+                                                // laid out in the frame it starts.
+                                                .when(force_actions, |this| this.ml(px(4.)))
+                                                .when(!force_actions, |this| {
+                                                    this.w(px(0.))
+                                                        .overflow_hidden()
+                                                        .opacity(0.)
+                                                        .group_hover(actions_hover_group, |style| {
+                                                            style.w_auto().ml(px(4.)).opacity(1.)
+                                                        })
+                                                })
+                                                .children(permitted_actions.into_iter().map(|name| {
+                                                    // "Create Invite" opens the invite dialog for this channel;
+                                                    // the gear opens its settings.
+                                                    let invite =
+                                                        matches!(name, "invite_small" | "voice_action_2");
+                                                    let open_chat = name == "voice_action_1";
+                                                    // A voice row's third icon is the same gear (`voice_action_3`).
+                                                    let gear =
+                                                        matches!(name, "settings_small" | "voice_action_3");
+                                                    let button = div()
+                                                        .id(SharedString::from(format!(
+                                                            "channel-action-{target}-{name}"
+                                                        )))
+                                                        .when(gear, |this| {
+                                                            this.cursor_pointer().on_click(cx.listener(
+                                                                move |this, _, window, cx| {
+                                                                    cx.stop_propagation();
+                                                                    this.open_channel_settings(
+                                                                        target, window, cx,
+                                                                    );
+                                                                },
+                                                            ))
+                                                        })
+                                                        .when(open_chat, |this| {
+                                                            this.cursor_pointer().on_click(cx.listener(
+                                                                move |this, _, window, cx| {
+                                                                    cx.stop_propagation();
+                                                                    if let Some(guild) = this.guild {
+                                                                        this.vv.chat_open.insert(target);
+                                                                        this.select(guild, Some(target));
+                                                                        if this.composer_reachable() {
+                                                                            this.focus_composer(window, cx);
+                                                                        }
+                                                                        if !this
+                                                                            .stores
+                                                                            .messages
+                                                                            .contains_key(&target)
+                                                                        {
+                                                                            let _ = this.requests.send(
+                                                                                Request::LoadMessages {
+                                                                                    channel: target,
+                                                                                },
+                                                                            );
+                                                                        }
+                                                                        cx.notify();
+                                                                    }
+                                                                },
+                                                            ))
+                                                        })
+                                                        .when(invite, |this| {
+                                                            this.cursor_pointer().on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    cx.stop_propagation();
+                                                                    if let Some(guild) = this.guild {
+                                                                        this.select(guild, Some(target));
+                                                                    }
+                                                                    this.open_invite(cx);
+                                                                },
+                                                            ))
+                                                        })
+                                                        .child(icon(name, 16., action_tint).when_some(
+                                                            theme_icon_tint(dc_themes::IconBox::ChannelAction),
+                                                            |icon, tint| icon.text_color(tint),
+                                                        ));
+                                                    // Module 338965 wraps each action in its tooltip: Open Chat,
+                                                    // Invite to Voice / Invite to Channel, Edit Channel.
+                                                    let tip = match name {
+                                                        "voice_action_1" => Some("ZXxLQg"),
+                                                        "voice_action_2" => Some("EE+P0H"),
+                                                        "invite_small" => Some("0jeAXt"),
+                                                        "settings_small" | "voice_action_3" => Some("3gUsJb"),
+                                                        _ => None,
+                                                    };
+                                                    match tip {
+                                                        Some(key) => self
+                                                            .with_tip(
+                                                                format!("channel-action-{target}-{name}"),
+                                                                Tip::text(dc_intl::t(key), Side::Top),
+                                                                button,
+                                                                cx,
+                                                            )
+                                                            .into_any_element(),
+                                                        None => button.into_any_element(),
+                                                    }
+                                                })),
+                                        )
+                                    }),
                             )
                         })
-                        .children(timer)
-                        .child(
-                            div()
-                                .flex()
-                                .gap(px(4.))
-                                .when(
-                                    !selected || has_channel_info || in_call || voice || in_stage,
-                                    |this| {
-                                        if (in_call && self.vv.row_focus) || in_stage {
-                                            this
-                                        } else {
-                                            this.opacity(0.).group_hover(action_group, |style| {
-                                                style.opacity(1.)
-                                            })
-                                        }
-                                    },
-                                )
-                                .children(
-                                    actions
-                                        .iter()
-                                        .filter(|name| {
-                                            // The Favorites list shows the invite icon alone (frame menus2/favorites-view).
-                                            if **name == "settings_small" && self.in_favorites() {
-                                                return false;
-                                            }
-                                            // The gear needs Manage Channels, the invite Create Invite (`can` in module 336541).
-                                            let needed = match **name {
-                                                "settings_small" | "voice_action_3" => {
-                                                    dc_state::permissions::MANAGE_CHANNELS
-                                                }
-                                                "invite_small" | "voice_action_2" => {
-                                                    dc_state::permissions::CREATE_INSTANT_INVITE
-                                                }
-                                                _ => 0,
-                                            };
-                                            needed == 0 || self.can_in_channel(channel, needed)
-                                        })
-                                        .map(|name| {
-                                            // "Create Invite" opens the invite dialog for this channel; the gear opens its
-                                            // settings.
-                                            let invite =
-                                                matches!(*name, "invite_small" | "voice_action_2");
-                                            let open_chat = *name == "voice_action_1";
-                                            // A voice row's third icon is the same gear (`voice_action_3`).
-                                            let gear = matches!(
-                                                *name,
-                                                "settings_small" | "voice_action_3"
-                                            );
-                                            let button = div()
-                                                .id(SharedString::from(format!(
-                                                    "channel-action-{target}-{name}"
-                                                )))
-                                                .when(gear, |this| {
-                                                    this.cursor_pointer().on_click(cx.listener(
-                                                        move |this, _, window, cx| {
-                                                            cx.stop_propagation();
-                                                            this.open_channel_settings(
-                                                                target, window, cx,
-                                                            );
-                                                        },
-                                                    ))
-                                                })
-                                                .when(open_chat, |this| {
-                                                    this.cursor_pointer().on_click(cx.listener(
-                                                        move |this, _, window, cx| {
-                                                            cx.stop_propagation();
-                                                            if let Some(guild) = this.guild {
-                                                                this.vv.chat_open.insert(target);
-                                                                this.select(guild, Some(target));
-                                                                if this.composer_reachable() {
-                                                                    this.focus_composer(window, cx);
-                                                                }
-                                                                if !this
-                                                                    .stores
-                                                                    .messages
-                                                                    .contains_key(&target)
-                                                                {
-                                                                    let _ = this.requests.send(
-                                                                        Request::LoadMessages {
-                                                                            channel: target,
-                                                                        },
-                                                                    );
-                                                                }
-                                                                cx.notify();
-                                                            }
-                                                        },
-                                                    ))
-                                                })
-                                                .when(invite, |this| {
-                                                    this.cursor_pointer().on_click(cx.listener(
-                                                        move |this, _, _, cx| {
-                                                            cx.stop_propagation();
-                                                            if let Some(guild) = this.guild {
-                                                                this.select(guild, Some(target));
-                                                            }
-                                                            this.open_invite(cx);
-                                                        },
-                                                    ))
-                                                })
-                                                .child(icon(name, 16., action_tint));
-                                            // Module 616740 wraps each action in its tooltip: Open Chat, Invite to
-                                            // Voice / Invite to Channel, Edit Channel.
-                                            let tip = match *name {
-                                                "voice_action_1" => Some("ZXxLQg"),
-                                                "voice_action_2" => Some("EE+P0H"),
-                                                "invite_small" => Some("0jeAXt"),
-                                                "settings_small" | "voice_action_3" => {
-                                                    Some("3gUsJb")
-                                                }
-                                                _ => None,
-                                            };
-                                            match tip {
-                                                Some(key) => self
-                                                    .with_tip(
-                                                        format!("channel-action-{target}-{name}"),
-                                                        Tip::text(dc_intl::t(key), Side::Top),
-                                                        button,
-                                                        cx,
-                                                    )
-                                                    .into_any_element(),
-                                                None => button.into_any_element(),
-                                            }
-                                        }),
-                                ),
-                        )
                         .children(self.fast_delete_channel_button(
                             target,
                             self.can_in_channel(channel, dc_state::permissions::MANAGE_CHANNELS),
@@ -11577,12 +13016,187 @@ impl Root {
                     two_line
                         .then(|| self.voice_status_line(channel, cx))
                         .flatten(),
-                ),
+                )
+                .map(|link| {
+                    if voice_full {
+                        self.with_tip(
+                            format!("channel-full-{target}"),
+                            Tip::text(dc_intl::t("rZfiNq"), Side::Top),
+                            link,
+                            cx,
+                        )
+                        .into_any_element()
+                    } else {
+                        link.into_any_element()
+                    }
+                }),
             )
             // The voice channels tip (`tutorial_tips`).
             .children(self.tutorial_channel_tip(channel, cx))
             .into_any_element()
     }
+}
+
+/// Inputs for [`voice_user_limit_pill_spec`] (module 616740 `sg` + `n3` + `r5` + `sp`, module 182637 `nZ`).
+#[derive(Clone, Copy, Debug)]
+struct VoiceUserLimitQuery {
+    is_voice: bool,
+    is_stage: bool,
+    user_limit: u64,
+    user_count: u64,
+    has_video: bool,
+    guild_video_limit: u64,
+    has_start_time: bool,
+    locked: bool,
+    selected: bool,
+}
+
+/// Official voice/stage channel user-limit pill (`n1`/`n3`/`sg` of module 616740, stylesheet 93372 `.wrapper_QQRrAh`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct VoiceUserLimitPill {
+    users: u64,
+    total: u64,
+    video_limit: bool,
+}
+
+/// Module 616740 (`sg` + `n3` + `r5` + `sp`) and 182637 (`nZ`): decides whether a voice or stage row shows the
+/// `users / total` pill inside `channelInfo_Wx6SnQ`, and whether the guild's video-user cap overrides `user_limit`.
+fn voice_user_limit_pill_spec(query: VoiceUserLimitQuery) -> Option<VoiceUserLimitPill> {
+    // `1e4`: the default Stage limit, which reads as no limit (`considerMaxStageVoiceUserLimit`).
+    const MAX_STAGE_VOICE_USER_LIMIT: u64 = 10_000;
+    // `enableConnectedUserLimit`: always for a voice row; for a Stage row when it shows video or has a limit below
+    // the default.
+    let enabled = query.is_voice
+        || (query.is_stage
+            && (query.has_video
+                || (query.user_limit > 0 && query.user_limit < MAX_STAGE_VOICE_USER_LIMIT)));
+    if !enabled || query.locked || query.selected {
+        return None;
+    }
+    // The visibility check counts video only while the channel has no call start time.
+    let show_video = query.has_video && !query.has_start_time;
+    let mut show_limit = query.user_limit;
+    if show_video && query.guild_video_limit > 0 {
+        show_limit = if show_limit > 0 {
+            show_limit.min(query.guild_video_limit)
+        } else {
+            query.guild_video_limit
+        };
+    }
+    if show_limit == 0 || show_limit == MAX_STAGE_VOICE_USER_LIMIT {
+        return None;
+    }
+    // `n3`: the shown total counts video whether or not a start time exists.
+    let mut total = (query.user_limit > 0).then_some(query.user_limit);
+    let mut video_limit = false;
+    if query.has_video && query.guild_video_limit > 0 {
+        video_limit = total.is_none_or(|t| query.guild_video_limit < t);
+        total = Some(total.map_or(query.guild_video_limit, |t| t.min(query.guild_video_limit)));
+    }
+    let total = total.filter(|&t| t > 0)?;
+    Some(VoiceUserLimitPill {
+        users: query.user_count,
+        total,
+        video_limit,
+    })
+}
+
+fn render_voice_user_limit_pill(
+    channel_id: Id,
+    pill: VoiceUserLimitPill,
+) -> gpui::Stateful<gpui::Div> {
+    let users_label = format!("{:02}", pill.users);
+    let total_label = format!("{:02}", pill.total);
+    // The browser clips both fills to the wrapper's rounded box (`overflow: hidden`); gpui clips to a rectangle, so
+    // each fill rounds its outer corners itself: the wrapper radius inside its 1px border, at most half the 18px
+    // inner height.
+    let outer_radius = theme_radii().md_or(12.);
+    let inner_radius = (outer_radius.min(10.) - 1.).max(0.);
+    let users_box = div()
+        .h_full()
+        .rounded_l(px(inner_radius))
+        .when(pill.video_limit && pill.users >= 100, |d| d.w(px(56.)))
+        .when(pill.video_limit && pill.users < 100, |d| d.w(px(48.)))
+        .when(!pill.video_limit && pill.users < 100, |d| d.w(px(28.)))
+        .flex_none()
+        .px(px(4.))
+        .bg(crate::ui::settings::client_theme::solid(
+            "--background-base-low",
+        ))
+        .flex()
+        .items_center()
+        .font_features(voice_message::tnum())
+        .text_size(px(12.))
+        .line_height(px(16.))
+        .font_weight(FontWeight(500.))
+        .text_color(color("--text-subtle"))
+        .when(pill.video_limit, |d| {
+            d.child(
+                icon("voice_member_camera", 16., "--text-subtle")
+                    .flex_none()
+                    .mr(px(4.)),
+            )
+        })
+        .child(users_label);
+
+    // `.total_QQRrAh:after` (stylesheet 93372): 6x20 right triangle painted in `--background-mod-strong`
+    // immediately left of the total section to produce the slanted split between `users` and `total`.
+    let slant = gpui::canvas(
+        |_, _, _| {},
+        |bounds, _, window, _| {
+            let mut path = gpui::PathBuilder::fill();
+            path.move_to(gpui::point(bounds.right(), bounds.top()));
+            path.line_to(gpui::point(bounds.right(), bounds.bottom()));
+            path.line_to(gpui::point(bounds.left(), bounds.bottom()));
+            path.close();
+            if let Ok(built) = path.build() {
+                window.paint_path(built, color("--background-mod-strong"));
+            }
+        },
+    )
+    .absolute()
+    .left(px(-6.))
+    .top_0()
+    .w(px(6.))
+    .h(px(20.));
+
+    let total_box = div()
+        .relative()
+        .h_full()
+        .rounded_r(px(inner_radius))
+        .when(pill.total < 100, |d| d.w(px(20.)))
+        .flex_none()
+        .pl(px(2.))
+        .pr(px(4.))
+        .bg(color("--background-mod-strong"))
+        .flex()
+        .items_center()
+        .font_features(voice_message::tnum())
+        .text_size(px(12.))
+        .line_height(px(16.))
+        .font_weight(FontWeight(500.))
+        .text_color(color("--text-subtle"))
+        .child(slant)
+        .child(total_label);
+
+    div()
+        .id(SharedString::from(format!(
+            "channel-user-limit-{channel_id}"
+        )))
+        .parity_with_border("voice-channel-user-limit", 1.)
+        .flex_none()
+        .h(px(20.))
+        .rounded(px(outer_radius))
+        .bg(crate::ui::settings::client_theme::solid(
+            "--background-base-low",
+        ))
+        .border_1()
+        .border_color(color("--border-normal"))
+        .overflow_hidden()
+        .flex()
+        .items_stretch()
+        .child(users_box)
+        .child(total_box)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -11627,6 +13241,7 @@ impl Root {
         let guild = self.current_guild();
         let name = guild.map(|guild| guild.name.clone()).unwrap_or_default();
         let has_banner = guild.is_some_and(|known| known.banner.is_some());
+        let unavailable = self.guild_unavailable(self.guild);
         let guild_banner = guild.and_then(|known| {
             let hash = known.banner.as_deref()?;
             let key = format!("guild-banner:{}", known.id);
@@ -11637,13 +13252,37 @@ impl Root {
                 None
             }
         });
-        let raw_scroll_y = (-f32::from(self.sidebar_scroll.handle.offset().y)).max(0.);
+        let mut raw_scroll_y = (-f32::from(self.sidebar_scroll.handle.offset().y)).max(0.);
+        if let Some(known) = guild {
+            let arrival = self
+                .sidebar_places
+                .borrow_mut()
+                .show(known.id, raw_scroll_y);
+            let place = match arrival {
+                sidebar_scroll::Arrival::Stay => None,
+                sidebar_scroll::Arrival::Back(place) => Some(place),
+                sidebar_scroll::Arrival::First => {
+                    if self.pending_sidebar_scroll_channel.get().is_none() {
+                        self.pending_sidebar_scroll_channel.set(self.channel);
+                    }
+                    Some(0.)
+                }
+            };
+            if let Some(place) = place {
+                self.sidebar_anchor.set(None);
+                raw_scroll_y = place;
+                self.sidebar_scroll
+                    .handle
+                    .set_offset(gpui::point(px(0.), px(-place)));
+            }
+        }
         let banner_state = guild_banner_scroll_state(raw_scroll_y);
         let channel_notice = self.channel_notice(cx);
         let live_now = self.live_now_card(cx);
         let guide_rows = self.guild_guide_rows(cx);
         let hub_rows = self.hub_sidebar_action_rows(cx);
         let boost_row = self.boost_progress_row(cx);
+        let server_hub_row = self.server_hub_row(cx);
         let has_events = self.sidebar_has_events();
         let browser_row = self.channel_browser_row(cx);
         let safety_row = self.member_safety_row(cx);
@@ -11656,7 +13295,12 @@ impl Root {
         let section_divider_h = density.section_divider_height();
         let plain_link_w = self.sidebar_row_width() + 8. - space_xs;
         let has_boosts = self.sidebar_has_boosts();
-        let mut top_content_height = if has_banner { 81. } else { 0. } + 12. + section_divider_h;
+        let mut top_content_height = if has_banner {
+            130. - channel_header_height()
+        } else {
+            0.
+        } + 12.
+            + section_divider_h;
         if channel_notice.is_some() {
             top_content_height += 56.;
         }
@@ -11669,6 +13313,9 @@ impl Root {
         top_content_height += channel_row_h * (hub_rows.len() as f32);
         if boost_row.is_some() {
             top_content_height += 57.;
+        }
+        if server_hub_row.is_some() {
+            top_content_height += channel_row_h;
         }
         if has_events {
             top_content_height += channel_row_h;
@@ -11699,17 +13346,21 @@ impl Root {
                         .group(group.clone())
                         .h(px(channel_row_h - 2.))
                         .w(px(plain_link_w))
-                        .pl(px(space_xs))
+                        .px(px(space_xs))
+                        .overflow_hidden()
                         .rounded(px(theme_radii().sm_or(8.)))
                         .flex()
                         .items_center()
                         .gap(px(space_xs))
                         .hover(|style| style.bg(color("--interactive-background-hover")))
                         .active(|style| style.bg(color("--interactive-background-active")))
-                        .child(icon(icon_name, 20., "--channels-default"))
+                        .child(icon(icon_name, 20., "--channels-default").flex_none())
                         .child(
                             div()
                                 .id(SharedString::from(format!("{group}-name")))
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
                                 .text_size(px(16.))
                                 .line_height(px(density.channel_name_line_height()))
                                 .font_weight(FontWeight(500.))
@@ -11741,6 +13392,7 @@ impl Root {
             0.
         };
         let boost_bar_closes_top = boost_row.is_some()
+            && server_hub_row.is_none()
             && !has_events
             && browser_row.is_none()
             && safety_row.is_none()
@@ -11786,6 +13438,7 @@ impl Root {
             crate::perf::tally("sidebar_off");
         }
         let mut rows_height = 0.;
+        let mut row_tops: Vec<(Id, f32)> = Vec::new();
         let rows: Vec<AnyElement> = guild
             .map(|guild| {
                 let collapsed = |category: Option<Id>| {
@@ -11856,6 +13509,7 @@ impl Root {
                             )
                     })
                 {
+                    row_tops.push((row.id, y));
                     let is_vocal = voice_drag::is_vocal_channel(row.kind);
                     let threaded = matches!(row.kind, ChannelKind::Text | ChannelKind::Other(5))
                         || row.is_forum();
@@ -11967,8 +13621,14 @@ impl Root {
                                     extra_h += strip_h;
                                 }
                             } else {
-                                let members = self.voice_members(guild.id, row.id, cx);
-                                extra_h += 32. * (members.len() as f32);
+                                // The rows start under the channel's own: `y` is past it here.
+                                let (members, members_h) = self.voice_member_rows(
+                                    guild.id,
+                                    row.id,
+                                    near.map(|(from, to)| (from - y, to - y)),
+                                    cx,
+                                );
+                                extra_h += members_h;
                                 children.extend(members);
                             }
                             let activity_rows = self.voice_activity_rows(row.id, cx);
@@ -12014,6 +13674,21 @@ impl Root {
             } else {
                 "sidebar_all_rows"
             });
+        }
+        if let Some(guild) = guild.map(|guild| guild.id) {
+            let moved = self
+                .sidebar_anchor
+                .get()
+                .filter(|_| raw_scroll_y > 0. && self.channel_drag.drag.is_none())
+                .map_or(0., |anchor| anchor.moved(guild, &row_tops));
+            if moved.abs() > 0.01 {
+                raw_scroll_y = (raw_scroll_y + moved).max(0.);
+                self.sidebar_scroll
+                    .handle
+                    .set_offset(gpui::point(px(0.), px(-raw_scroll_y)));
+            }
+            self.sidebar_anchor
+                .set(sidebar_scroll::Anchor::pick(guild, raw_scroll_y, &row_tops));
         }
         if view_h > 1. {
             if let Some((row_top, row_bottom)) = pending_scroll_span {
@@ -12101,15 +13776,8 @@ impl Root {
             .flex_col()
             // A floating-panel theme draws the channel list's border round its panel (`crate::ui::theme_panel`).
             .when(theme_layout().is_none(), |sidebar| {
-                sidebar.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .border_l_1()
-                        .when(!has_top_notice, |d| d.border_t_1().rounded_tl(px(12.)))
-                        // `.sidebarList_pog62O`: start and top borders in `--app-frame-border` (`sidebarListRounded` drops under a top notice).
-                        .border_color(color("--app-frame-border")),
-                )
+                // `sidebarListRounded` drops under a top notice.
+                sidebar.child(sidebar_list_edge(!has_top_notice, "--app-frame-border"))
             })
             .when(!has_top_notice, |sidebar| {
                 sidebar.child(div().flex_none().h(px(1.)))
@@ -12168,7 +13836,7 @@ impl Root {
                     .parity_below("guild-header", 1.)
                     .relative()
                     .flex_none()
-                    .h(px(49.))
+                    .h(px(channel_header_height()))
                     .when(show_header_border, |header| {
                         // `.header_XH4OpX`: `border-bottom: 1px solid var(--border-subtle)`.
                         header
@@ -12285,172 +13953,182 @@ impl Root {
                     .overflow_hidden()
                     .flex()
                     .flex_col()
-                    .child(
-                        div()
-                            .id("sidebar-rows")
-                            .track_scroll(&self.sidebar_scroll.handle)
-                            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
-                            .flex_1()
-                            .min_h(px(0.))
-                            .mb(px(4.))
-                            .flex()
-                            .flex_col()
-                            .overflow_y_scroll()
-                            .when(has_banner, |list| list.child(div().flex_none().h(px(81.))))
-                            .child(
-                                div()
-                                    .relative()
-                                    .flex_none()
-                                    .flex()
-                                    .flex_col()
-                                    .when(
-                                        has_banner && settings::client_theme::active().is_none(),
-                                        |content| {
+                    // Module 232210 `renderChannelList`: a server in an outage has module 846930's placeholder in
+                    // place of its channels.
+                    .when(unavailable, |list| {
+                        list.child(outage::channel_list_placeholder(has_banner))
+                    })
+                    .when(!unavailable, |list| {
+                        list.child(
+                            div()
+                                .id("sidebar-rows")
+                                .track_scroll(&self.sidebar_scroll.handle)
+                                .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
+                                .flex_1()
+                                .min_h(px(0.))
+                                .mb(px(4.))
+                                .flex()
+                                .flex_col()
+                                .overflow_y_scroll()
+                                .when(has_banner, |list| list.child(div().flex_none().h(px(130. - channel_header_height()))))
+                                .child(
+                                    div()
+                                        .relative()
+                                        .flex_none()
+                                        .flex()
+                                        .flex_col()
+                                        .when(
+                                            has_banner && settings::client_theme::active().is_none(),
+                                            |content| {
+                                                content.child(
+                                                    div()
+                                                        .absolute()
+                                                        .top_0()
+                                                        .left(px(1.))
+                                                        .right_0()
+                                                        .bottom_0()
+                                                        .bg(color("--background-base-lowest")),
+                                                )
+                                            },
+                                        )
+                                        .children(channel_notice)
+                                        .children(live_now)
+                                        .child(div().flex_none().h(px(12.)))
+                                        .children(guide_rows)
+                                        .children(hub_rows)
+                                        .children(boost_row)
+                                        .children(server_hub_row)
+                                        .when(has_events, |content| {
+                                            content.child(self.guild_events_row(cx))
+                                        })
+                                        .children(browser_row)
+                                        .children(safety_row)
+                                        .children(game_shop_row)
+                                        .when(has_boosts, |content| {
                                             content.child(
-                                                div()
-                                                    .absolute()
-                                                    .top_0()
-                                                    .left(px(1.))
-                                                    .right_0()
-                                                    .bottom_0()
-                                                    .bg(color("--background-base-lowest")),
-                                            )
-                                        },
-                                    )
-                                    .children(channel_notice)
-                                    .children(live_now)
-                                    .child(div().flex_none().h(px(12.)))
-                                    .children(guide_rows)
-                                    .children(hub_rows)
-                                    .children(boost_row)
-                                    .when(has_events, |content| {
-                                        content.child(self.guild_events_row(cx))
-                                    })
-                                    .children(browser_row)
-                                    .children(safety_row)
-                                    .children(game_shop_row)
-                                    .when(has_boosts, |content| {
-                                        content.child(
-                                            plain_row("boosts", dc_intl::tr("Server Boosts"))
-                                                .id("sidebar-boosts")
-                                                .cursor_pointer()
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.open_settings_section(
-                                                        dc_intl::tr("Server Boost"),
-                                                        cx,
-                                                    );
-                                                })),
-                                        )
-                                    })
-                                    .when(section_divider, |content| {
-                                        content.child(
-                                            div()
-                                                .flex_none()
-                                                .mt(px(section_divider_h - 1.))
-                                                .mx(px(space_md))
-                                                .h(px(1.))
-                                                // `.sectionDivider_ysO7Gy` (`ed1ab652`): `background-color: var(--border-subtle)`.
-                                                .bg(color("--border-subtle")),
-                                        )
-                                    })
-                                    .child(
-                                        div()
-                                            .id("sidebar-channel-list")
-                                            .flex_none()
-                                            .flex()
-                                            .flex_col()
-                                            .pt(px(rows_pt))
-                                            .on_mouse_up(
-                                                MouseButton::Right,
-                                                cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
-                                                    if let Some(guild) = this.guild {
-                                                        this.open_channel_list_menu(
-                                                            guild,
-                                                            event.position,
+                                                plain_row("boosts", dc_intl::tr("Server Boosts"))
+                                                    .id("sidebar-boosts")
+                                                    .cursor_pointer()
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.open_settings_section(
+                                                            dc_intl::tr("Server Boost"),
                                                             cx,
                                                         );
-                                                        cx.stop_propagation();
-                                                    }
-                                                }),
+                                                    })),
                                             )
-                                            .on_drag_move::<channel_drag::ChannelDrag>(
-                                                cx.listener(
-                                                    |this,
-                                                     event: &gpui::DragMoveEvent<channel_drag::ChannelDrag>,
-                                                     _,
-                                                     cx| {
-                                                        this.channel_drag_moved(event, cx)
+                                        })
+                                        .when(section_divider, |content| {
+                                            content.child(
+                                                div()
+                                                    .flex_none()
+                                                    .mt(px(section_divider_h - 1.))
+                                                    .mx(px(space_md))
+                                                    .h(px(1.))
+                                                    // `.sectionDivider_ysO7Gy` (`ed1ab652`): `background-color: var(--border-subtle)`.
+                                                    .bg(color("--border-subtle")),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .id("sidebar-channel-list")
+                                                .flex_none()
+                                                .flex()
+                                                .flex_col()
+                                                .pt(px(rows_pt))
+                                                .on_mouse_up(
+                                                    MouseButton::Right,
+                                                    cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
+                                                        if let Some(guild) = this.guild {
+                                                            this.open_channel_list_menu(
+                                                                guild,
+                                                                event.position,
+                                                                cx,
+                                                            );
+                                                            cx.stop_propagation();
+                                                        }
+                                                    }),
+                                                )
+                                                .on_drag_move::<channel_drag::ChannelDrag>(
+                                                    cx.listener(
+                                                        |this,
+                                                         event: &gpui::DragMoveEvent<channel_drag::ChannelDrag>,
+                                                         _,
+                                                         cx| {
+                                                            this.channel_drag_moved(event, cx)
+                                                        },
+                                                    ),
+                                                )
+                                                .on_drop(cx.listener(
+                                                    |this, drag: &channel_drag::ChannelDrag, _, cx| {
+                                                        this.channel_dropped(drag, cx)
                                                     },
-                                                ),
-                                            )
-                                            .on_drop(cx.listener(
-                                                |this, drag: &channel_drag::ChannelDrag, _, cx| {
-                                                    this.channel_dropped(drag, cx)
-                                                },
-                                            ))
-                                            .on_drag_move::<voice_drag::VoiceUserDrag>(
-                                                cx.listener(
-                                                    |this,
-                                                     event: &gpui::DragMoveEvent<
-                                                        voice_drag::VoiceUserDrag,
-                                                    >,
-                                                     _,
-                                                     cx| {
-                                                        this.voice_drag_moved(event, cx)
+                                                ))
+                                                .on_drag_move::<voice_drag::VoiceUserDrag>(
+                                                    cx.listener(
+                                                        |this,
+                                                         event: &gpui::DragMoveEvent<
+                                                            voice_drag::VoiceUserDrag,
+                                                        >,
+                                                         _,
+                                                         cx| {
+                                                            this.voice_drag_moved(event, cx)
+                                                        },
+                                                    ),
+                                                )
+                                                .on_drop(cx.listener(
+                                                    |this, drag: &voice_drag::VoiceUserDrag, _, cx| {
+                                                        this.voice_user_dropped(drag, cx)
                                                     },
-                                                ),
-                                            )
-                                            .on_drop(cx.listener(
-                                                |this, drag: &voice_drag::VoiceUserDrag, _, cx| {
-                                                    this.voice_user_dropped(drag, cx)
-                                                },
-                                            ))
-                                            .children(rows)
-                                            .child(div().flex_none().h(px(16.))),
-                                    ),
-                            ),
-                    )
-                    // `.scroller_ysO7Gy` (`ed1ab6525c3040dd.css`): 4px bottom margin + 16px scrollbar-track
-                    // bottom margin keeps the thumb cleanly above the floating `user_panel`.
-                    .children(self.voice_viewport_probe(cx))
+                                                ))
+                                                .children(rows)
+                                                .child(div().flex_none().h(px(16.))),
+                                        ),
+                                ),
+                        )
+                        // `.scroller_ysO7Gy` (`ed1ab6525c3040dd.css`): 4px bottom margin + 16px scrollbar-track
+                        // bottom margin keeps the thumb cleanly above the floating `user_panel`.
+                        .children(self.voice_viewport_probe(cx))
                     .child(self.sidebar_scroll.bar_notifying_with_bottom(weak_root, 20.))
-                    .children(self.sidebar_unread_pill(
-                        "sidebar-unread-top",
-                        self.guild.unwrap_or(0),
-                        top_bar.map(|(mentions, target)| motion::unread_bar::PillData {
-                            mentions,
-                            target,
-                        }),
-                        true,
-                        cx,
-                    ))
-                    .children(self.sidebar_unread_pill(
-                        "sidebar-unread-bottom",
-                        self.guild.unwrap_or(0),
-                        bottom_bar.map(|(mentions, target)| motion::unread_bar::PillData {
-                            mentions,
-                            target,
-                        }),
-                        false,
-                        cx,
-                    )),
+                        .children(self.sidebar_unread_pill(
+                            "sidebar-unread-top",
+                            self.guild.unwrap_or(0),
+                            top_bar.map(|(mentions, target)| motion::unread_bar::PillData {
+                                mentions,
+                                target,
+                            }),
+                            true,
+                            cx,
+                        ))
+                        .children(self.sidebar_unread_pill(
+                            "sidebar-unread-bottom",
+                            self.guild.unwrap_or(0),
+                            bottom_bar.map(|(mentions, target)| motion::unread_bar::PillData {
+                                mentions,
+                                target,
+                            }),
+                            false,
+                            cx,
+                        ))
+                    }),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .h(self.user_panel_height.unwrap_or(px(58.)) - px(8.)),
-            )
-            // `sidebar_pog62O::after`: 8px of `--background-base-lowest` along the bottom, from the left edge to 1px
-            // short of the right, above the list's border; `.custom-theme-background .sidebar_pog62O:after{display:none}`.
-            .children(settings::client_theme::active().is_none().then(|| {
-                div()
-                    .absolute()
-                    .left_0()
-                    .right(px(1.))
-                    .bottom_0()
-                    .h(px(8.))
-                    .bg(color("--background-base-lowest"))
-            }))
+            .when(theme_layout().is_none(), |list| {
+                list.child(
+                    div()
+                        .flex_none()
+                        .h(self.user_panel_height.unwrap_or(px(58.)) - px(8.)),
+                )
+                // `sidebar_pog62O::after`: 8px of `--background-base-lowest` along the bottom, from the left edge to 1px
+                // short of the right, above the list's border; `.custom-theme-background .sidebar_pog62O:after{display:none}`.
+                .children(settings::client_theme::active().is_none().then(|| {
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right(px(1.))
+                        .bottom_0()
+                        .h(px(8.))
+                        .bg(color("--background-base-lowest"))
+                }))
+            })
     }
 
     fn sidebar_unread_pill(
@@ -12464,12 +14142,13 @@ impl Root {
         let frame = motion::unread_bar::frame(id, scope, top, current)?;
         let mentions = frame.data.mentions;
         let target = frame.data.target;
+        let bottom_inset = if theme_layout().is_some() { 8. } else { 24. };
         Some(
             div()
                 .absolute()
                 .when(top, |d| d.top(px(8. + frame.offset_y)))
-                // The floating user panel overlaps the last 16px of the list.
-                .when(!top, |d| d.bottom(px(24. - frame.offset_y)))
+                // The floating user panel overlaps the last 16px of the list unless panels are separated.
+                .when(!top, |d| d.bottom(px(bottom_inset - frame.offset_y)))
                 .left_0()
                 .right_0()
                 .flex()
@@ -12480,7 +14159,7 @@ impl Root {
                         .block_mouse_except_scroll()
                         .h(px(24.))
                         .px(px(8.))
-                        .rounded_full()
+                        .rounded(px(theme_radii().round_or(12.)))
                         .bg(color(if mentions {
                             "--background-feedback-notification"
                         } else {
@@ -12604,11 +14283,13 @@ impl Root {
         };
         // `button_Y-8oZW.enabled:hover`: `--control-secondary-background-hover` and the hovered text colour, over
         // `background-color .2s ease` (718878).
-        let settings_tint = if lottie_icon::hovered("user-panel-settings") {
-            color("--interactive-text-hover")
-        } else {
-            button_idle_icon
-        };
+        let account_tint = theme_icon_tint(dc_themes::IconBox::AccountButton);
+        let settings_tint =
+            account_tint.unwrap_or(if lottie_icon::hovered("user-panel-settings") {
+                color("--interactive-text-hover")
+            } else {
+                button_idle_icon
+            });
         let settings_button = div()
             .id("settings-button")
             .size(px(32.))
@@ -12701,7 +14382,7 @@ impl Root {
             )
             .size(px(32.))
             .relative()
-            .rounded_l(px(8.))
+            .rounded_l(px(theme_radius(8.)))
             .flex()
             .items_center()
             .justify_center()
@@ -12710,11 +14391,11 @@ impl Root {
                 anim,
                 Some(state),
                 20.,
-                match (muted, hovered) {
+                account_tint.unwrap_or(match (muted, hovered) {
                     (true, _) => color("--icon-voice-muted"),
                     (false, true) => color("--interactive-text-hover"),
                     (false, false) => panel_icon_tint,
-                },
+                }),
                 anim == lottie_icon::Anim::Microphone && ptt_indicator,
             ))
             .when(
@@ -12749,8 +14430,10 @@ impl Root {
                 color("--icon-voice-muted")
             } else if open {
                 color("--interactive-text-hover")
-            } else {
+            } else if has_panel_nameplate {
                 panel_icon_tint
+            } else {
+                theme_icon_box_color(dc_themes::IconBox::AccountButton).unwrap_or(panel_icon_tint)
             };
             audio_look(div().id(probe), muted, parent, open, true)
                 .relative()
@@ -12760,7 +14443,7 @@ impl Root {
                 .w(px(16.))
                 .h(px(32.))
                 .ml(px(1.))
-                .rounded_r(px(8.))
+                .rounded_r(px(theme_radius(8.)))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -12801,8 +14484,8 @@ impl Root {
             .id("user-panel-row")
             .relative()
             .h(px(56.))
-            .rounded_b(px(7.))
-            .when(top_rounded, |this| this.rounded_t(px(7.)))
+            .rounded_b(px(theme_radius(7.)))
+            .when(top_rounded, |this| this.rounded_t(px(theme_radius(7.))))
             .overflow_hidden()
             .on_hover(cx.listener(|this, inside: &bool, _, cx| {
                 this.account_panel_hover(*inside, cx);
@@ -13140,7 +14823,226 @@ impl Root {
                     )),
             );
         let layout = theme_layout();
-        let account_border = if layout.is_some() { 0. } else { 1. };
+        let dock = theme_user_dock();
+        let dock_controls_only = dock.filter(|_| account_pill_in_rail().is_some());
+        let frame = theme_frame().panels;
+        let account_border = if layout.is_some() || dock.is_some() {
+            0.
+        } else {
+            frame.border_width.unwrap_or(1.)
+        };
+        let dock_row = dock_controls_only.map(|dock| {
+            let mut pill_fill = rgba(dock.pill_bg);
+            // Keep the floating dock legible over scrolling channel rows when backdrop blur is absent.
+            if pill_fill.a < 0.92 {
+                pill_fill.a = 0.92;
+            }
+            let pill_border = dock
+                .pill_border_color
+                .map(rgba)
+                .unwrap_or_else(|| color("--border-subtle"));
+            let dock_toggle = |anim: lottie_icon::Anim,
+                               state: &'static str,
+                               muted: bool,
+                               parent: &'static str,
+                               open: bool| {
+                let lottie = format!("user-panel-{parent}");
+                let hovered = lottie_icon::hovered(&lottie);
+                audio_look(
+                    div().id(SharedString::from(format!("{parent}-button"))),
+                    muted,
+                    parent,
+                    open,
+                    false,
+                )
+                .size(px(32.))
+                .relative()
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(lottie_icon::icon_with_panel_mask(
+                    &lottie,
+                    anim,
+                    Some(state),
+                    20.,
+                    account_tint.unwrap_or(match (muted, hovered) {
+                        (true, _) => color("--icon-voice-muted"),
+                        (false, true) => color("--interactive-text-hover"),
+                        (false, false) => panel_icon_tint,
+                    }),
+                    anim == lottie_icon::Anim::Microphone && ptt_indicator,
+                ))
+            };
+            let dock_settings = div()
+                .id("settings-button")
+                .size(px(32.))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .hover(move |style| style.bg(button_hover))
+                .transition(
+                    motion::Props::BACKGROUND,
+                    motion::css(200., motion::Ease::Ease),
+                )
+                .on_hover(voice_view::lottie_hover(
+                    "user-panel-settings".to_owned(),
+                    cx,
+                ))
+                .child(lottie_icon::icon(
+                    "user-panel-settings",
+                    lottie_icon::Anim::Settings,
+                    None,
+                    20.,
+                    settings_tint,
+                ));
+            div()
+                .id("user-panel-row")
+                .w_full()
+                .py(px(4.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .parity_with_border("user-controls-dock", 1.)
+                        .id("user-controls-dock")
+                        .h(px(dock.pill_height))
+                        .px(px(6.))
+                        .gap(px(4.))
+                        .rounded(px(dock.pill_radius))
+                        .bg(pill_fill)
+                        .border_1()
+                        .border_color(pill_border)
+                        .when(dock.pill_has_shadow, |pill| {
+                            pill.shadow(vec![shadow_medium()])
+                        })
+                        .flex()
+                        .items_center()
+                        .children(self.random_voice_button(cx))
+                        .children(self.mic_loopback_panel_button(cx))
+                        .children(self.game_activity_toggle(cx))
+                        .child(
+                            div()
+                                .id("mic-pair")
+                                .group("mic-pair")
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .id("toggle-mute")
+                                        .cursor_pointer()
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| this.toggle_self_mute(cx)),
+                                        )
+                                        .on_mouse_up(
+                                            MouseButton::Right,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.toggle_audio_menu(audio_menu::Side::Input, cx);
+                                                cx.stop_propagation();
+                                            }),
+                                        )
+                                        .child(
+                                            self.with_tip(
+                                                "mic",
+                                                Tip::text(
+                                                    dc_intl::tr(if mic_muted {
+                                                        dc_intl::tr("Unmute")
+                                                    } else {
+                                                        dc_intl::tr("Mute")
+                                                    }),
+                                                    Side::Top,
+                                                ),
+                                                dock_toggle(
+                                                    lottie_icon::Anim::Microphone,
+                                                    if mic_muted { "unmute" } else { "mute" },
+                                                    mic_muted,
+                                                    "mic-pair",
+                                                    audio_menu_side
+                                                        == Some(audio_menu::Side::Input),
+                                                )
+                                                .on_hover(voice_view::lottie_hover(
+                                                    "user-panel-mic-pair".to_owned(),
+                                                    cx,
+                                                )),
+                                                cx,
+                                            ),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("headphones-pair")
+                                .group("headphones-pair")
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .id("toggle-deafen")
+                                        .cursor_pointer()
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| this.toggle_self_deaf(cx)),
+                                        )
+                                        .on_mouse_up(
+                                            MouseButton::Right,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.toggle_audio_menu(
+                                                    audio_menu::Side::Output,
+                                                    cx,
+                                                );
+                                                cx.stop_propagation();
+                                            }),
+                                        )
+                                        .child(
+                                            self.with_tip(
+                                                "deafen",
+                                                Tip::text(
+                                                    dc_intl::tr(if self.self_deaf {
+                                                        "Undeafen"
+                                                    } else {
+                                                        "Deafen"
+                                                    }),
+                                                    Side::Top,
+                                                ),
+                                                dock_toggle(
+                                                    lottie_icon::Anim::Deafen,
+                                                    if self.self_deaf {
+                                                        "undeafen"
+                                                    } else {
+                                                        "deafen"
+                                                    },
+                                                    self.self_deaf,
+                                                    "headphones-pair",
+                                                    audio_menu_side
+                                                        == Some(audio_menu::Side::Output),
+                                                )
+                                                .on_hover(voice_view::lottie_hover(
+                                                    "user-panel-headphones-pair".to_owned(),
+                                                    cx,
+                                                )),
+                                                cx,
+                                            ),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("open-settings")
+                                .flex_none()
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)))
+                                .child(self.with_tip(
+                                    "user-settings",
+                                    Tip::text(dc_intl::tr("User Settings"), Side::Top),
+                                    dock_settings,
+                                    cx,
+                                )),
+                        ),
+                )
+        });
         let measured = self.user_panel_height;
         let root = self.weak.clone();
         let measure = gpui::canvas(
@@ -13172,13 +15074,30 @@ impl Root {
             // The channel list runs behind this box: presses here must not reach its rows.
             .occlude()
             .left(px(panels_spacing))
-            .bottom(px(panels_spacing + rail_inset(true)))
+            .bottom(px(
+                dock.map_or(panels_spacing, |d| d.bottom) + rail_inset(true)
+            ))
             // Not in the pinned client: BetterFolders' column widens it (`plugin_hooks/better_folders.rs`).
             .w(px(self.user_panel_width()))
-            .rounded(px(theme_radii().sm_or(8.)))
-            .bg(color("--background-base-low"))
-            .border_1()
-            .border_color(color(settings::client_theme::panels_border()))
+            .rounded(px(if dock.is_some() {
+                0.
+            } else {
+                frame.radius.unwrap_or_else(|| theme_radii().sm_or(8.))
+            }))
+            .when(dock.is_none(), |panel| {
+                panel
+                    .bg(frame
+                        .background
+                        .map(rgba)
+                        .unwrap_or_else(user_panel_card_bg))
+                    .border(px(account_border))
+                    .border_color(
+                        frame
+                            .border_color
+                            .map(rgba)
+                            .unwrap_or_else(|| color(settings::client_theme::panels_border())),
+                    )
+            })
             // A floating-panel theme: a gap from the window's edges, under the server list and the channel list (the
             // channel list only when the server list runs the full height), the theme's corners and border.
             .when_some(layout, |panel, layout| {
@@ -13205,7 +15124,11 @@ impl Root {
             })
             .flex()
             .flex_col()
-            .children(settings::client_theme::panels_cover())
+            .children(
+                (dock.is_none() && frame.background.is_none())
+                    .then(settings::client_theme::panels_cover)
+                    .flatten(),
+            )
             .child(measure)
             .children(quest_bar)
             .children(activity_panel)
@@ -13213,7 +15136,10 @@ impl Root {
             .children(listen_along_bar)
             .children(music_panels)
             .children(voice_panel)
-            .child(row)
+            .child(match dock_row {
+                Some(dock_row) => dock_row.into_any_element(),
+                None => row.into_any_element(),
+            })
             .children(
                 layout.and_then(|layout| theme_panel_border("panel-frame-account-frame", layout)),
             )
@@ -13488,7 +15414,12 @@ impl Root {
         let pins_unread = self
             .channel
             .is_some_and(|channel| self.stores.has_unread_pins(channel));
-        let header_fill = color("--background-base-lower");
+        let header_fill = settings::client_theme::header_bar_background();
+        let members_title = (!in_call_area && self.member_list_shown())
+            .then(theme_members_title)
+            .flatten();
+        let header_tint = theme_icon_tint(dc_themes::IconBox::HeaderBar);
+        let header_box_tint = theme_icon_box_color(dc_themes::IconBox::HeaderBar);
         let tool = |name: &str| {
             let group = SharedString::from(format!("header-{name}"));
             let active = open_popout(name);
@@ -13505,13 +15436,17 @@ impl Root {
                         .path(format!("icons/{name}.svg"))
                         .size(px(20.))
                         .flex_none()
-                        .text_color(if active {
-                            color("--interactive-text-active")
-                        } else {
-                            color("--text-muted")
-                        })
-                        .group_hover(group, |style| {
-                            style.text_color(color("--interactive-text-default"))
+                        .text_color(header_tint.unwrap_or_else(|| {
+                            if active {
+                                color("--interactive-text-active")
+                            } else {
+                                header_box_tint.unwrap_or_else(|| color("--text-muted"))
+                            }
+                        }))
+                        .when(header_tint.is_none(), |icon| {
+                            icon.group_hover(group, |style| {
+                                style.text_color(color("--interactive-text-default"))
+                            })
                         }),
                 )
                 .when(badge, |this| {
@@ -13543,19 +15478,44 @@ impl Root {
             && post_forum.is_none()
             && dm_user.is_none()
             && group_channel.is_none();
+        let right = if in_call_area {
+            self.title_clearance(8., 0.)
+        } else if members_title.is_some() {
+            8. + self.member_list_width()
+        } else {
+            8.
+        };
         div()
             .parity_below("chat-header", 1.)
             .flex_none()
-            .h(px(49.))
+            .h(px(channel_header_height()))
             // A floating-panel theme's header is a panel of its own (`crate::ui::theme_panel`): no fill, no border.
             .when(!in_call_area && theme_layout().is_none(), |this| {
                 // `.container_ybUK7Z`: `border-bottom: 1px solid var(--border-subtle)`.
-                this.border_b_1()
-                    .border_color(color("--border-subtle"))
-                    .bg(settings::client_theme::header_bar_background())
+                this.when(!theme_chat_header_border_none(), |this| {
+                    this.border_b_1().border_color(color("--border-subtle"))
+                })
+                .bg(settings::client_theme::header_bar_background())
             })
             .pl(px(if in_call_area { 16. } else { 15. }))
-            .pr(px(8.))
+            .pr(px(right))
+            .relative()
+            .children(members_title.map(|(title, style)| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .bottom_0()
+                    .w(px(self.member_list_width()))
+                    .pl(px(16.))
+                    .flex()
+                    .items_center()
+                    .text_size(px(style.size.unwrap_or(16.)))
+                    .line_height(px(24.))
+                    .font_weight(FontWeight(style.weight.unwrap_or(400) as f32))
+                    .text_color(color("--text-strong"))
+                    .child(div().truncate().child(title))
+            }))
             .flex()
             .items_center()
             .children(self.favorites_breadcrumb())
@@ -13582,11 +15542,10 @@ impl Root {
                 // The icon sits inside the title wrapper of the official header, so it clips with the title.
                 let mut lead = div();
                 lead.style().flex_shrink = Some(0.001);
-                let lead = lead.min_w(px(0.)).overflow_hidden().child(icon(
-                    name,
-                    20.,
-                    "--channels-default",
-                ));
+                let lead = lead.min_w(px(0.)).overflow_hidden().child(
+                    icon(name, 20., "--channels-default")
+                        .when_some(header_tint, |icon, tint| icon.text_color(tint)),
+                );
                 if one_box {
                     // Icon, 9px, then the nowrap title, all inside the box that clips (`children_ybUK7Z`).
                     let mut boxed = div().id("header-title-box");
@@ -13642,9 +15601,10 @@ impl Root {
                             .flex()
                             .items_center()
                             .child(
-                                div()
-                                    .flex_none()
-                                    .child(icon(name, 20., "--channels-default")),
+                                div().flex_none().child(
+                                    icon(name, 20., "--channels-default")
+                                        .when_some(header_tint, |icon, tint| icon.text_color(tint)),
+                                ),
                             )
                             .child(
                                 div()
@@ -13656,15 +15616,7 @@ impl Root {
                                     .line_height(px(20.))
                                     .font_weight(FontWeight(500.))
                                     .text_color(color("--text-strong"))
-                                    .child(
-                                        name_styles::name(
-                                            "dm-title",
-                                            self.channel_title(),
-                                            None,
-                                            name_styles::Display::FontOnHover,
-                                        )
-                                        .bold_opacity(0.9),
-                                    )
+                                    .child(crate::emoji_font::text(self.channel_title()))
                                     .child(title_clip_probe(self.header_title_clip.clone(), false)),
                             )
                             .child(title_clip_probe(self.header_title_clip.clone(), true))
@@ -13719,15 +15671,17 @@ impl Root {
                 )
             })
             .when_some(dm_user.clone().filter(|_| !system_dm), |this, user| {
-                // `avatar_z_gUBg`: 20px with the status cut into its corner (`svg-mask-avatar-status-round-20`).
+                // `avatar_z_gUBg` (module 849205): 20px with the status, or the phone of `isMobileOnline`, cut into
+                // its corner.
                 let presence = self.stores.status(user.id).to_owned();
-                let picture = self.images.get(&avatar_source(&user).0).cloned();
                 let user_id = user.id;
-                let avatar = div()
-                    .relative()
-                    .size(px(20.))
-                    .children(picture.map(|picture| img(picture).size(px(20.)).rounded_full()))
-                    .child(status_dot_small(&presence, "--background-base-lower"));
+                let avatar = self.status_avatar(
+                    &user,
+                    &presence,
+                    member_avatars::Size::Small20,
+                    "dm-header",
+                    cx,
+                );
                 this.child(
                     self.with_tip(
                         "dm-header-avatar",
@@ -14305,7 +16259,7 @@ impl Root {
                     // captures new-thread and thread-view).
                     .w(px(if self.side_panel_open() {
                         72.
-                    } else if self.mod_view.is_some() {
+                    } else if self.mod_view_here() {
                         // The Mod View panel leaves 80px (menus2/mod-view-self: the box at x 711 to 791).
                         80.
                     } else {
@@ -14316,7 +16270,9 @@ impl Root {
                     }))
                     .min_w(px(64.))
                     .h(px(self.ui_density().search_bar_height()))
-                    .rounded(px(theme_radii().sm_or(8.)))
+                    .rounded(px(
+                        theme_search_bar_radius().unwrap_or_else(|| theme_radii().sm_or(8.))
+                    ))
                     .bg(color("--input-background-default"))
                     .border_1()
                     // `.searchBar_i16Ad0` (`599618`): `border: 1px solid var(--input-border-default)`.
@@ -14506,7 +16462,7 @@ impl Root {
                                         .justify_center()
                                         .text_size(px(14.))
                                         .font_weight(FontWeight(600.))
-                                        .text_color(color("--white"))
+                                        .text_color(color("--control-primary-text-default"))
                                         .child(dc_intl::t("BddRzS"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.game_not_found_modal = false;
@@ -14624,6 +16580,7 @@ impl Root {
             ui_font()
         });
         run_font.features = kerning();
+        run_font.letter_spacing = ui_letter_spacing();
         run_font.fallbacks = Some(crate::intl::font_fallbacks());
         run_font.weight = match (style.bold, mention, url_hl.is_some_and(|(_, bold)| bold)) {
             (true, _, _) | (_, _, true) => FontWeight(700.),
@@ -14694,7 +16651,7 @@ impl Root {
             Some(pill(0., 4., "--spoiler-hidden-background"))
         } else if let Some((icon, _)) = channel_pill {
             // Module 232042: the icon of the channel's type (`QG`, module 147036) before its name.
-            let mut channel = pill(2., 3., "--mention-background");
+            let mut channel = pill(2., mention_radius(), "--mention-background");
             channel.icon = Some((icon.into(), px(16.), px(20.)));
             Some(channel)
         } else if matches!(span.kind, Kind::Game(_)) {
@@ -14703,7 +16660,7 @@ impl Root {
             game.icon = Some(("icons/activity_game.svg".into(), px(size), px(size + 3.)));
             Some(game)
         } else if mention {
-            let mut mention_box = pill(2., 3., "--mention-background");
+            let mut mention_box = pill(2., mention_radius(), "--mention-background");
             if let Some((color, _)) = role_look {
                 mention_box.background = role_tint(color, 0.1);
             }
@@ -15148,6 +17105,8 @@ impl Root {
             })
             .collect();
         hovers.extend(extra_hovers.iter().cloned());
+        // An event description keeps a click on what acts (`embed::in_event_text`).
+        let event = embed::in_event_text();
         // Not in the pinned client: ValidUser fetches an unknown mentioned user under the pointer
         // (`plugin_hooks/valid_user.rs`); `None` while it is off.
         let unknown = self.valid_user_unknown(spans);
@@ -15224,6 +17183,13 @@ impl Root {
             // ends. Capture the role's server here, before the actual click.
             let role_guild = self.mention_guild().map(|guild| guild.id);
             element = element.on_piece_click_at(move |piece, bounds, _, cx| {
+                let acts = emoji.get(piece).is_some_and(Option::is_some)
+                    || user_mentions.get(piece).is_some_and(Option::is_some)
+                    || role_mentions.get(piece).is_some_and(Option::is_some)
+                    || games_click.get(piece).is_some_and(Option::is_some);
+                if event && acts {
+                    cx.stop_propagation();
+                }
                 if let Some(Some(kind)) = emoji.get(piece).cloned() {
                     let _ = root.update(cx, |this, cx| this.open_emoji_popout(kind, bounds, cx));
                 } else if let Some(Some(user)) = user_mentions.get(piece).copied() {
@@ -15335,7 +17301,13 @@ impl Root {
                 .collect();
             element = element.on_link_aux_click(marks, move |piece, _, cx| {
                 if let Some(Some((url, label))) = links.get(piece).cloned() {
-                    let _ = root.update(cx, |this, cx| this.follow_link(&url, &label, cx));
+                    let _ = root.update(cx, |this, cx| {
+                        if event {
+                            this.follow_untrusted_link(&url, cx);
+                        } else {
+                            this.follow_link(&url, &label, cx);
+                        }
+                    });
                 }
             });
         }
@@ -15353,9 +17325,28 @@ impl Root {
             || commands.iter().any(Option::is_some)
             || static_routes.iter().any(Option::is_some)
         {
+            // A spoiler still covered takes the click (module 302031 `removeObscurity` stops it).
+            let covered: Vec<bool> = spoilers
+                .iter()
+                .map(|spoiler| {
+                    spoiler.is_some_and(|start| {
+                        !(self.spoilers_shown()
+                            || self.revealed.contains(&(key.0, key.1, start))
+                            || plugin_hooks::all_spoilers_revealed(&self.revealed, key.0))
+                    })
+                })
+                .collect();
             let spoilers = spoilers.to_vec();
             let root = self.weak.clone();
             element = element.on_piece_click(move |piece, window, cx| {
+                let acts = covered.get(piece).copied().unwrap_or(false)
+                    || links.get(piece).is_some_and(Option::is_some)
+                    || channels.get(piece).is_some_and(Option::is_some)
+                    || commands.get(piece).is_some_and(Option::is_some)
+                    || static_routes.get(piece).is_some_and(Option::is_some);
+                if event && acts {
+                    cx.stop_propagation();
+                }
                 let modifiers = window.modifiers();
                 let _ = root.update(cx, |this, cx| {
                     // A hidden spoiler takes the first click; a link inside it follows on the next.
@@ -15378,7 +17369,11 @@ impl Root {
                         return;
                     }
                     if let Some(Some((url, label))) = links.get(piece).cloned() {
-                        this.follow_link(&url, &label, cx);
+                        if event {
+                            this.follow_untrusted_link(&url, cx);
+                        } else {
+                            this.follow_link(&url, &label, cx);
+                        }
                     }
                     if let Some(Some(channel)) = channels.get(piece).copied() {
                         if (modifiers.control || modifiers.platform)
@@ -15422,6 +17417,9 @@ impl Root {
             let root = self.weak.clone();
             element = element.also_on_piece_click(move |piece, _, cx| {
                 if let Some(Some(sound)) = sounds.get(piece) {
+                    if event {
+                        cx.stop_propagation();
+                    }
                     let _ = root.update(cx, |this, cx| {
                         this.play_soundmoji(sound);
                         cx.notify();
@@ -16844,7 +18842,14 @@ impl Root {
             Row::SkeletonBefore(flat) | Row::SkeletonAfter(flat) => self.skeleton_row(*flat),
             Row::Spacer => div().h(px(40.)).into_any_element(),
             Row::PluginScheduled(item) => self.scheduled_phantom_row(item, cx),
-            Row::NewDivider => self.new_divider(),
+            // `.isUnread_4TfzT5`: where the day changes at the first unread message the date divider itself turns
+            // red and carries the NEW pill.
+            Row::NewDivider { .. }
+                if row_ix > 0 && matches!(self.rows.get(row_ix - 1), Some(Row::Divider(_))) =>
+            {
+                div().into_any_element()
+            }
+            Row::NewDivider { mid_group } => self.new_divider(*mid_group),
             Row::PostIntro => self.forum_post_intro(),
             Row::PostActions => self.forum_post_actions(cx),
             Row::Blocked { first, count, kind } => self.blocked_row(*first, *count, *kind, cx),
@@ -16866,28 +18871,50 @@ impl Root {
                 let width = theme_layout()
                     .and_then(|layout| layout.shell.divider_thickness)
                     .unwrap_or(1.);
-                // Keep the existing row height when widening the date separator.
+                let unread = matches!(self.rows.get(row_ix + 1), Some(Row::NewDivider { .. }));
+                let red = self.new_line_color();
+                // Keep the existing row height when widening the date separator. `margin-inline: 1rem .875rem` sits
+                // inside the scroller's content, which leaves out its 16px scrollbar: 16px in, 30px from the right.
                 div()
-                    .pt(px(25. - width))
+                    .pt(px(jump::DATE_DIVIDER_PADDING - width))
                     .pl(px(16.))
                     .pr(px(30.))
                     .child(
                         div()
+                            .relative()
                             .h(px(width))
                             .when(width > 1., |line| line.rounded(px(width)))
                             .flex()
                             .items_center()
                             .justify_center()
-                            // `.divider_4TfzT5` (`560338`): `border-top: thin solid var(--border-subtle)`.
-                            .bg(color("--border-subtle"))
+                            // `.divider_4TfzT5` (`560338`): `border-top: thin solid var(--border-subtle)`, in
+                            // `--divider-color` with `.isUnread_4TfzT5`.
+                            .bg(if unread {
+                                red
+                            } else {
+                                color("--border-subtle")
+                            })
+                            .when(unread, |line| {
+                                line.child(Self::new_pill((width - 1.) * 0.5, red))
+                            })
                             .child(
                                 div()
+                                    .relative()
                                     .px(px(4.))
-                                    .bg(color("--background-base-lower"))
+                                    // `.content_4TfzT5`: the chat's surface, opaque. Its 8px radius does not show on
+                                    // that same surface, and rounded corners would leave a lighter edge.
+                                    .when_some(
+                                        settings::client_theme::over_chat_fill(),
+                                        |pill, fill| pill.bg(fill),
+                                    )
+                                    .children(settings::client_theme::token_cover(
+                                        "--background-base-lower",
+                                        0.,
+                                    ))
                                     .text_size(px(12.))
                                     .line_height(px(13.))
                                     .font_weight(FontWeight(600.))
-                                    .text_color(color("--text-muted"))
+                                    .text_color(if unread { red } else { color("--text-muted") })
                                     .child(date.clone()),
                             ),
                     )
@@ -16970,6 +18997,7 @@ impl Root {
                 // warning tint with a 2px warning bar. The hover tints differ per state.
                 let replying = self.replying.as_ref().is_some_and(|reply| reply.id == id);
                 let mentioned = !replying && self.mentions_me(message);
+                let mention_look = mentioned.then(theme_mention_look).flatten();
                 let ephemeral =
                     !replying && message.flags & dc_state::components::FLAG_EPHEMERAL != 0;
                 // `.guildOfficialMessage_SY_P2T` (official_messages): its own hover tint, its text colour.
@@ -16983,7 +19011,10 @@ impl Root {
                 } else if mentioned {
                     (
                         Some("--message-mentioned-background-default"),
-                        message_background("--message-mentioned-background-hover"),
+                        mention_look.map_or_else(
+                            || message_background("--message-mentioned-background-hover"),
+                            |look| rgba(look.hover).into(),
+                        ),
                         Some("--icon-feedback-warning"),
                     )
                 } else if let Some(look) = official {
@@ -17017,7 +19048,12 @@ impl Root {
                     .relative()
                     .rounded_r(px(4.))
                     .children(self.flash_layers(id))
-                    .when_some(rest, |this, token| this.bg(message_background(token)))
+                    .when_some(rest, |this, token| {
+                        this.bg(match mention_look {
+                            Some(look) => rgba(look.background).into(),
+                            None => message_background(token),
+                        })
+                    })
                     .when(ephemeral && !mentioned, |this| {
                         this.bg(gpui::Rgba {
                             a: 0.05,
@@ -17025,7 +19061,10 @@ impl Root {
                         })
                     })
                     .when(selected, |this| this.bg(over))
-                    .children(bar.map(|token| message_marker(token, replying)))
+                    .children(match mention_look {
+                        Some(look) => theme_mention_mark(look),
+                        None => bar.map(|token| message_marker(token, replying)),
+                    })
                     .pl(px(72.))
                     .pr(px(24.))
                     .pt(px(2.))
@@ -17062,13 +19101,13 @@ impl Root {
                         if this.message_hover_locked() {
                             return;
                         }
-                        this.hovered = hover_bar::hover_after(
+                        let hovered = hover_bar::hover_after(
                             id,
                             *inside,
                             this.hovered,
                             window.mouse_position(),
                         );
-                        cx.notify();
+                        this.hover_row(hovered, cx);
                     }))
                     .when(!is_starter, |this| {
                         this.on_mouse_up(
@@ -17090,6 +19129,7 @@ impl Root {
                         },
                     )
                     .when(hovered, |this| this.child(hover_bar::probe(id, false)))
+                    .children((!compact).then(|| self.thread_spine(message)).flatten())
                     .child(hover_bar::pointer_probe(id, cx.weak_entity()));
                 // `.buttonContainer_2i8Bfm` is the last child of `.wrapper_2i8Bfm` (module 491182), after the avatar,
                 // header and content, so `.container_V_VY9Q` (`z-index: 1`) paints and hit-tests above them.
@@ -17168,15 +19208,34 @@ impl Root {
                                 self.compact_lead.set(None);
                                 self.failed_tint.set(false);
                                 self.official_text.set(None);
-                                this.children(earlier).child(
-                                    div()
-                                        .when(
-                                            state == Some(send_state::SendState::Sending)
-                                                && !matches!(message.kind, 20 | 23),
-                                            |this| this.opacity(0.5),
+                                let text = div()
+                                    .parity("message-text")
+                                    .when(
+                                        state == Some(send_state::SendState::Sending)
+                                            && !matches!(message.kind, 20 | 23),
+                                        |this| this.opacity(0.5),
+                                    )
+                                    .child(content);
+                                // A theme's card (Dark+): the text on a box as wide as it needs, up to its widest.
+                                let text = match theme_message_card() {
+                                    Some(card) => div()
+                                        .flex()
+                                        .child(
+                                            text.min_w_0()
+                                                .when_some(card.max_width, |text, width| {
+                                                    text.max_w(px(width))
+                                                })
+                                                .bg(rgba(card.background))
+                                                .rounded(px(card.radius))
+                                                .pt(px(card.padding[0]))
+                                                .pr(px(card.padding[1]))
+                                                .pb(px(card.padding[2]))
+                                                .pl(px(card.padding[3])),
                                         )
-                                        .child(content),
-                                )
+                                        .into_any_element(),
+                                    None => text.into_any_element(),
+                                };
+                                this.children(earlier).child(text)
                             },
                         )
                         // Module 469759 draws AutoMod's notice inside the content's own block, before the
@@ -17204,10 +19263,33 @@ impl Root {
                         .children(self.unit_converter_accessory(message, cx))
                         .into_any_element(),
                 };
+                let header_time_color = theme_timestamps()
+                    .timestamp_color
+                    .map(rgba)
+                    .or_else(|| theme_declared("--chat-text-muted"))
+                    .unwrap_or_else(|| color("--channels-default"));
+                let compact_time_color = theme_timestamps()
+                    .timestamp_compact_color
+                    .map(rgba)
+                    .unwrap_or_else(|| color("--text-muted"));
+                let time_shown = pointer || !theme_timestamps().timestamps_on_hover;
+                let [header_time_color, compact_time_color] =
+                    [header_time_color, compact_time_color].map(|tint| {
+                        if time_shown {
+                            tint
+                        } else {
+                            gpui::Rgba { a: 0., ..tint }
+                        }
+                    });
                 let row = div().pr(px(16.));
                 if !*head && !compact {
                     // `.timestamp.alt` with `timestampVisibleOnHover` (stylesheet 738015): the short time in the
-                    // 56px gutter, right-aligned, 11px `--text-muted`, shown while the pointer is on the message.
+                    // 56px gutter, right-aligned, 11px `--text-muted` or a theme's colour for it, shown while the
+                    // pointer is on the message.
+                    let alt_color = theme_timestamps()
+                        .timestamp_alt_color
+                        .map(rgba)
+                        .unwrap_or_else(|| color("--text-muted"));
                     let time = pointer.then(|| {
                         self.with_tip(
                             format!("message-alt-time-{id}"),
@@ -17231,12 +19313,13 @@ impl Root {
                                 .text_size(px(11.))
                                 .line_height(px(22.))
                                 .font_weight(FontWeight(500.))
-                                .text_color(color("--text-muted"))
+                                .text_color(alt_color)
                                 .child(self.selectable_timestamp(
                                     id,
                                     settings::prefs::clock(&message.local_time()),
                                     11.,
                                     22.,
+                                    alt_color,
                                 )),
                             cx,
                         )
@@ -17295,7 +19378,7 @@ impl Root {
                             message.local_time(),
                         );
                         let preview = self
-                            .reply_preview(id, &target, mention, compact, stamp)
+                            .reply_preview(id, &target, mention, compact, stamp, Some(cx))
                             .into_any_element();
                         let reply_id = message.id;
                         let reply_tip = self.reply_tooltip_for_message(&target);
@@ -17426,7 +19509,7 @@ impl Root {
                                                         .line_height(px(22.))
                                                         // `.timestamp_2i8Bfm`: `--font-weight-medium`.
                                                         .font_weight(FontWeight(500.))
-                                                        .text_color(color("--text-muted"))
+                                                        .text_color(compact_time_color)
                                                         .child(
                                                             self.selectable_timestamp(
                                                                 id,
@@ -17442,6 +19525,7 @@ impl Root {
                                                                 }),
                                                                 11.,
                                                                 22.,
+                                                                compact_time_color,
                                                             ),
                                                         ),
                                                 )
@@ -17558,7 +19642,7 @@ impl Root {
                                                     }),
                                                 )
                                                 .children(self.chat_avatar_decoration(
-                                                    &message.author,
+                                                    message,
                                                     playing,
                                                     format!("chat-deco-{id}"),
                                                     cx,
@@ -17645,11 +19729,15 @@ impl Root {
                                                 Side::Top,
                                             )
                                             .after(timestamps::DELAY_MS),
+                                            // `.cozy_2i8Bfm .timestamp_2i8Bfm`: the colour a theme's rule as
+                                            // strong gives it, else `--chat-text-muted` (738015) when a theme
+                                            // sets it; without one the stock colour stays.
                                             div()
+                                                .parity("message-timestamp")
                                                 .text_size(px(12.))
                                                 .line_height(px(22.))
                                                 .font_weight(FontWeight(500.))
-                                                .text_color(color("--channels-default"))
+                                                .text_color(header_time_color)
                                                 .child(
                                                     self.selectable_timestamp(
                                                         id,
@@ -17666,6 +19754,7 @@ impl Root {
                                                         }),
                                                         12.,
                                                         22.,
+                                                        header_time_color,
                                                     ),
                                                 ),
                                             cx,
@@ -17749,13 +19838,13 @@ impl Root {
                         if this.message_hover_locked() {
                             return;
                         }
-                        this.hovered = hover_bar::hover_after(
+                        let hovered = hover_bar::hover_after(
                             id,
                             *inside,
                             this.hovered,
                             window.mouse_position(),
                         );
-                        cx.notify();
+                        this.hover_row(hovered, cx);
                     }))
                     .on_mouse_up(
                         MouseButton::Right,
@@ -17863,7 +19952,13 @@ impl Root {
                 .hover(|style| style.bg(color("--interactive-background-hover")))
                 // `.hoverBarButton:active:not([aria-disabled=true])` (28636).
                 .active(|style| style.bg(color("--interactive-background-active")))
-                .child(motion::messages::icon_box(name, icon(name, 20., tint)))
+                .child(motion::messages::icon_box(
+                    name,
+                    icon(name, 20., tint).when_some(
+                        theme_icon_tint(dc_themes::IconBox::MessageToolbar),
+                        |icon, tint| icon.text_color(tint),
+                    ),
+                ))
                 .child(motion::hover_probe(motion::messages::hover_key(name)))
                 .child(motion::messages::press_probe(name))
         };
@@ -18010,14 +20105,16 @@ impl Root {
                 }
                 Button::Reply => {
                     let found = message.clone();
-                    bar.child(tipped(cx).on_click(cx.listener(move |this, _, window, cx| {
-                        this.tip = None;
-                        this.begin_reply(found.clone(), window, cx);
-                        // `$b` of module 519222: a Shift click replies without the mention. Not in the pinned
-                        // client: NoReplyMention decides (`plugin_hooks/no_reply_mention.rs`).
-                        let shift = hover_bar::shift_held();
-                        this.reply_ping = this.no_reply_mention(&found, shift).unwrap_or(!shift);
-                    })))
+                    bar.child(tipped(cx).on_click(cx.listener(
+                        move |this, event: &gpui::ClickEvent, window, cx| {
+                            this.tip = None;
+                            // `$b` of module 519222: a Shift click replies without the mention. Not in the pinned
+                            // client: NoReplyMention decides (`plugin_hooks/no_reply_mention.rs`).
+                            let shift = event.modifiers().shift;
+                            let ping = this.no_reply_mention(&found, shift).unwrap_or(!shift);
+                            this.begin_reply_with(found.clone(), ping, window, cx);
+                        },
+                    )))
                 }
                 Button::Forward => {
                     let found = message.clone();
@@ -18102,18 +20199,19 @@ impl Root {
                         cx.notify();
                     })))
                 }
-                // Not in the pinned client: Translate+ (`plugin_hooks/translate_plus.rs`).
+                // Not in the pinned client: Translate+ / Translate (`plugin_hooks/translate_plus.rs`, `translate.rs`).
                 Button::Translate => {
+                    let channel = message.channel_id;
                     let content = message.content.clone();
                     bar.child(tipped(cx).on_click(cx.listener(move |this, _, _, cx| {
                         this.tip = None;
                         let used_plugin = super::ui::plugin_hooks::translate_plus(&content)
                             || super::ui::plugin_hooks::translate::offers_translate(&content);
                         if super::ui::plugin_hooks::translate_plus(&content) {
-                            this.translate_plus_start(id, content.clone());
+                            this.translate_plus_start(channel, id, content.clone());
                         }
                         if super::ui::plugin_hooks::translate::offers_translate(&content) {
-                            this.translate_start_message(id, content.clone());
+                            this.translate_start_message(channel, id, content.clone());
                         }
                         if !used_plugin {
                             this.start_inline_translate(id, content.clone(), cx);
@@ -18283,13 +20381,12 @@ impl Root {
                 // The bar reaches above its row, so it has to keep the row's hover alive; leaving it for somewhere outside
                 // its message ends it.
                 if *inside {
-                    this.hovered = Some(id);
+                    this.hover_row(Some(id), cx);
                 } else if this.hovered == Some(id)
                     && !hover_bar::row_contains(id, window.mouse_position())
                 {
-                    this.hovered = None;
+                    this.hover_row(None, cx);
                 }
-                cx.notify();
             }))
             .absolute()
             .top(px(top))
@@ -18628,6 +20725,18 @@ impl Root {
     }
 
     fn composer_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        self.composer_bar_in(false, cx)
+    }
+
+    /// The composer; `overlay` for the one the overlay's Chat widget draws in its own window. That one measures its
+    /// box under its own anchor, so each condenses its buttons by its own width (each `ChannelTextAreaContainer`
+    /// observes its own text area, module 255397 in live-1204), and leaves the main view's composer region alone.
+    fn composer_bar_in(&self, overlay: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let anchor = if overlay {
+            "overlay-composer-box"
+        } else {
+            "composer-box"
+        };
         // A thread's composer quotes its name: Message "name".
         // Module 480870: "Message {channel}" (`8lzR/R`, a DM's `4c+CAx`) with the channel's name as module 47167
         // writes it (`#name`, `@name`, `"thread"`).
@@ -18690,8 +20799,9 @@ impl Root {
             let jump_target = message.clone();
             div()
                 .h(px(36.))
+                .relative()
                 .rounded_t(px(8.))
-                .bg(color("--background-surface-higher"))
+                .map(thread_side::reply_bar_fill)
                 .flex()
                 .items_center()
                 .pl(px(16.))
@@ -18715,6 +20825,7 @@ impl Root {
                         .child(thread_side::reply_label(
                             author_name.as_str(),
                             Some(author_color.into()),
+                            self.name_font(&message.author),
                         )),
                 )
                 .children((!own).then(|| {
@@ -18841,7 +20952,10 @@ impl Root {
                 // `.button_hfM7yP:not(.noHover_hfM7yP):hover`: 8px corners, `--interactive-background-selected` and the
                 // hovered text colour over `.2s`; `.buttonWrapper_hfM7yP:hover` and `:active` the active text colour.
                 .rounded(px(theme_radii().sm_or(8.)))
-                .text_color(color("--interactive-text-default"))
+                .text_color(
+                    theme_icon_box_color(dc_themes::IconBox::ComposerButton)
+                        .unwrap_or_else(|| color("--interactive-text-default")),
+                )
                 .hover(|style| {
                     style
                         .text_color(color("--interactive-text-active"))
@@ -18849,10 +20963,20 @@ impl Root {
                 })
                 .rule(motion::Rule::ComposerButton)
                 .child(
-                    svg()
-                        .path(format!("icons/{name}.svg"))
+                    div()
                         .size(px(size))
-                        .flex_none(),
+                        .flex_none()
+                        .when(name == "attach", |icon| icon.parity("composer-attach-icon"))
+                        .when_some(
+                            theme_icon_tint(dc_themes::IconBox::ComposerButton),
+                            |icon, tint| icon.text_color(tint),
+                        )
+                        .child(
+                            svg()
+                                .path(format!("icons/{name}.svg"))
+                                .size(px(size))
+                                .flex_none(),
+                        ),
                 )
         };
         let tool = |name: &'static str, cx: &mut Context<Self>| tool_sized(name, 20., cx);
@@ -18861,10 +20985,14 @@ impl Root {
                            anim: lottie_icon::Anim,
                            size: f32,
                            cx: &mut Context<Self>| {
-            let tint = color(if lottie_icon::hovered(lottie_id) {
-                "--interactive-text-active"
-            } else {
-                "--interactive-text-default"
+            // Gift, GIF, sticker and apps are icons of `.buttonWrapper_hfM7yP`, as is the attach "+" (`tool_sized`).
+            let tint = theme_icon_tint(dc_themes::IconBox::ComposerButton).unwrap_or_else(|| {
+                if lottie_icon::hovered(lottie_id) {
+                    color("--interactive-text-active")
+                } else {
+                    theme_icon_box_color(dc_themes::IconBox::ComposerButton)
+                        .unwrap_or_else(|| color("--interactive-text-default"))
+                }
             });
             self.header_stop(div().id(name), name, cx)
                 .size(px(32.))
@@ -18915,7 +21043,7 @@ impl Root {
         let measured = self
             .tip_anchors
             .borrow()
-            .get("composer-box")
+            .get(anchor)
             .map(|bounds| f32::from(bounds.size.width) + composer_border * 2.);
         let condensed = composer_buttons_condensed(bot_dm, measured);
         // Module 307069 (`ChannelPremiumGiftButton`) + Module 620301/990820 unified Gift options popover:
@@ -19376,14 +21504,44 @@ impl Root {
             }))
             .children(self.find_reply_navigator_bar(cx))
             .children(self.guide_channel_action_bar(false, cx))
-            .child(self.regions.composer_probe())
+            .when(!overlay, |this| this.child(self.regions.composer_probe()))
             .child({
                 let composer_border = if detached.is_some() { 0. } else { 1. };
+                let (composer_fill, text_area_fill) = theme_composer_fills();
+                let (composer_radius, composer_border_override) = theme_composer_style();
+                let button_style = theme_text_surfaces();
+                let upload_area = self.upload_area(cx).filter(|_| !disabled);
+                let schedule_bar = self.schedule_bar(cx);
+                let voice_bar = self.voice_bar(cx);
+                // A theme that gives the attach button, the text and the other buttons a backdrop each; a reply bar or
+                // an attachment brings the one box back.
+                let bubbles = theme_page_surfaces()
+                    .and_then(|surfaces| surfaces.composer_bubbles)
+                    .filter(|_| {
+                        detached.is_none()
+                            && !disabled
+                            && reply_bar.is_none()
+                            && upload_area.is_none()
+                            && schedule_bar.is_none()
+                            && voice_bar.is_none()
+                    });
+                let risen = if plus_shown {
+                    attach_rise(&self.composer_scroll, button_margin)
+                } else {
+                    0.
+                };
+                let bubble_border = bubbles
+                    .and_then(|look| look.border_color)
+                    .map_or_else(|| rgba(0), rgba);
                 let composer_box = div()
                     .parity_with_border("composer", composer_border)
                     .relative()
-                    .children(settings::client_theme::cover(8.))
-                    .child(self.composer_box_probe(composer_border))
+                    .children(
+                        (composer_fill.is_none() && bubbles.is_none())
+                            .then(|| settings::client_theme::cover(8., composer_border))
+                            .flatten(),
+                    )
+                    .child(self.composer_box_probe(composer_border, anchor))
                     .children(self.autocomplete_popup(cx))
                     .children(self.slash_popup(cx))
                     .children(self.option_popup(cx))
@@ -19396,18 +21554,36 @@ impl Root {
                             .children(self.character_counter(cx))
                     })
                     .min_h(px(inner_height + 2.))
-                    .rounded(px(theme_radii().sm_or(8.)))
-                    .when(settings::client_theme::active().is_none(), |composer| {
-                        composer.bg(color("--chat-background-default"))
-                    })
+                    .rounded(px(
+                        composer_radius.unwrap_or_else(|| theme_radii().sm_or(8.))
+                    ))
+                    .when_some(
+                        composer_fill.or_else(|| {
+                            settings::client_theme::active()
+                                .is_none()
+                                .then(|| color("--chat-background-default"))
+                        }),
+                        |composer, fill| {
+                            composer.when(bubbles.is_none(), |composer| composer.bg(fill))
+                        },
+                    )
                     // `.channelTextArea_2x8-Qn`: `--border-muted`, `--border-subtle` while the text area has focus
                     // (`:focus-within`, measured in the channel DOM dumps); a disabled one never takes it.
                     .border_1()
-                    .border_color(color(if self.composer_focus.get() && !disabled {
-                        "--border-subtle"
-                    } else {
-                        "--border-muted"
-                    }))
+                    .border_color(
+                        composer_border_override
+                            .filter(|_| bubbles.is_none())
+                            .unwrap_or_else(|| {
+                                if bubbles.is_some() {
+                                    return rgba(0);
+                                }
+                                color(if self.composer_focus.get() && !disabled {
+                                    "--border-subtle"
+                                } else {
+                                    "--border-muted"
+                                })
+                            }),
+                    )
                     .when_some(detached, |input, layout| {
                         input
                             .bg(theme_panel_fill(layout))
@@ -19419,16 +21595,19 @@ impl Root {
                     .flex_col()
                     .children(self.file_upload_progress_bar(cx))
                     // `canAttachFiles` (module 102077): attachments need Send Messages and Attach Files.
-                    .children(self.upload_area(cx).filter(|_| !disabled))
+                    .children(upload_area)
                     .children(reply_bar)
-                    .children(self.schedule_bar(cx))
-                    .child(match self.voice_bar(cx) {
+                    .children(schedule_bar)
+                    .child(match voice_bar {
                         Some(bar) => bar,
                         None => div()
+                            .parity("composer-text-area")
+                            // `.scrollableContainer_2x8-Qn`: 8px corners (962953).
+                            .when_some(text_area_fill, |area, fill| area.bg(fill).rounded(px(8.)))
                             .flex()
                             .items_start()
                             .pl(px(11.))
-                            .pr(px(12.))
+                            .pr(px(if bubbles.is_some() { 0. } else { 12. }))
                             .cursor(text_cursor)
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -19445,6 +21624,22 @@ impl Root {
                                 div()
                                     .id("attach")
                                     .mt(px(button_margin))
+                                    .relative()
+                                    .top(px(-risen))
+                                    .when_some(bubbles, |this, look| {
+                                        this.child(
+                                            div()
+                                                .parity("composer-attach-bubble")
+                                                .absolute()
+                                                .top(px(-button_margin))
+                                                .left(px(-12.))
+                                                .size(px(inner_height))
+                                                .rounded_full()
+                                                .bg(rgba(look.background))
+                                                .border_1()
+                                                .border_color(bubble_border),
+                                        )
+                                    })
                                     .cursor_pointer()
                                     .on_mouse_down(MouseButton::Left, |_, window, _| {
                                         window.prevent_default();
@@ -19461,7 +21656,9 @@ impl Root {
                                     })
                                     .child(tool("attach", cx).on_click(cx.listener(
                                         |this, _, _, cx| {
-                                            if plugin_hooks::better_upload_button() {
+                                            if plugin_hooks::better_upload_button()
+                                                && this.can_pick_files()
+                                            {
                                                 this.pick_files(cx);
                                             } else {
                                                 this.toggle_plus_menu(cx);
@@ -19476,6 +21673,20 @@ impl Root {
                                     .flex_1()
                                     .min_w(px(0.))
                                     .py(px((inner_height - crate::editor::LINE_HEIGHT) / 2.))
+                                    .when_some(bubbles, |text, look| {
+                                        text.py(px((inner_height - crate::editor::LINE_HEIGHT)
+                                            / 2.
+                                            - 1.))
+                                            .pl(px(14.))
+                                            .mr(px(8.))
+                                            .rounded(px(composer_radius.unwrap_or(8.)))
+                                            .bg(composer_fill
+                                                .unwrap_or_else(|| rgba(look.background)))
+                                            .border_1()
+                                            .border_color(
+                                                composer_border_override.unwrap_or(bubble_border),
+                                            )
+                                    })
                                     .parity("composer-text")
                                     // `scrollableContainer_2x8-Qn`: at most `50vh`
                                     // (`--custom-channel-textarea-text-area-max-height`), then the text scrolls and
@@ -19502,6 +21713,8 @@ impl Root {
                                     .child(
                                         div()
                                             .flex_1()
+                                            // `.slateTextArea_q99V_-`: `inset-inline: 0 10px`.
+                                            .pr(px(10.))
                                             // The text area has no minimum of its own (`.textArea_2x8-Qn` fills the
                                             // scroller): a narrow window clips the hint under the buttons instead of
                                             // pushing it over them. After a command's chip the editor keeps 80px so
@@ -19551,11 +21764,39 @@ impl Root {
                                         self.composer_caret_seen.clone(),
                                     )),
                             )
+                            .children(plus_shown.then(|| {
+                                let scroll = self.composer_scroll.clone();
+                                canvas(
+                                    move |_, window, _| {
+                                        if attach_rise(&scroll, button_margin) != risen {
+                                            regions::notify_root_next_frame(window);
+                                        }
+                                    },
+                                    |_, _, _, _| {},
+                                )
+                                .absolute()
+                                .size_0()
+                            }))
                             .child(
                                 div()
                                     .mt(px(button_margin))
                                     .flex()
                                     .gap(px(8.))
+                                    .when_some(
+                                        bubbles.filter(|_| show_chat_buttons),
+                                        |buttons, look| {
+                                            buttons
+                                                .parity("composer-buttons-bubble")
+                                                .mt_0()
+                                                .h(px(inner_height))
+                                                .items_center()
+                                                .px(px(11.))
+                                                .rounded(px(inner_height / 2.))
+                                                .bg(rgba(look.background))
+                                                .border_1()
+                                                .border_color(bubble_border)
+                                        },
+                                    )
                                     .cursor_default()
                                     .on_mouse_down(MouseButton::Left, |_, window, _| {
                                         window.prevent_default();
@@ -19580,15 +21821,32 @@ impl Root {
                                             .children(self.sekai_stickers_button(cx))
                                             .when(
                                                 !docked
+                                                    && !button_style.composer_gift_hidden
                                                     && !plugin_hooks::declutter::hides_gift_button(
                                                     ),
                                                 |this| this.child(gift_button),
                                             )
                                             .when(!docked && !condensed, |this| {
-                                                this.child(gif_button).child(sticker_button)
+                                                this.when(
+                                                    !plugin_hooks::declutter::hides_gif_button(),
+                                                    |this| this.child(gif_button),
+                                                )
+                                                .when(
+                                                    !plugin_hooks::declutter::hides_sticker_button(
+                                                    ),
+                                                    |this| this.child(sticker_button),
+                                                )
                                             })
-                                            .child(emoji_button)
-                                            .child(apps_button)
+                                            .when(
+                                                !plugin_hooks::declutter::hides_emoji_button(),
+                                                |this| this.child(emoji_button),
+                                            )
+                                            .when(
+                                                !button_style.composer_apps_hidden
+                                                    && !plugin_hooks::declutter::hides_apps_button(
+                                                    ),
+                                                |this| this.child(apps_button),
+                                            )
                                     })
                                     .children(self.message_fetch_timer_badge(cx))
                                     .children(hide_chat_button)
@@ -19642,6 +21900,12 @@ fn title_clipped(text_right: f32, box_right: f32) -> bool {
 /// `children_ybUK7Z` (`flex: 1 1 0`), so the toolbar keeps its width until they are gone.
 const TITLE_SHRINK: f32 = 10_000.;
 
+/// How far the attach button moves up once the text scrolls: `.attachButton_7TM4SO` sticks to the top of the text area
+/// (`position: sticky; top: 0`), so the `padding` over it scrolls away with the text and the button stops there.
+fn attach_rise(scroll: &gpui::ScrollHandle, padding: f32) -> f32 {
+    (-f32::from(scroll.offset().y)).clamp(0., padding.max(0.))
+}
+
 /// The composer's text row is at most `--custom-channel-textarea-text-area-max-height: 50vh` of a window `height` tall,
 /// inside the composer's 1px border (design/dom/channel/text: the 360px `scrollableContainer_2x8-Qn` at 384,655 in the
 /// border box at 383,654).
@@ -19657,10 +21921,10 @@ fn composer_buttons_condensed(bot_dm: bool, border_box_width: Option<f32>) -> bo
 }
 
 impl Root {
-    /// The composer box's `composer-box` anchor, inside its border (`1px` normally, `0px` when a
-    /// detached theme panel paints an overlay border). Like the official resize observer it redraws
-    /// once more when the measured width crosses the condensing width.
-    fn composer_box_probe(&self, border: f32) -> impl IntoElement {
+    /// The composer box's `anchor` (`composer-box` in the main window), inside its border (`1px` normally, `0px`
+    /// when a detached theme panel paints an overlay border). Like the official resize observer it redraws once more
+    /// when the measured width crosses the condensing width.
+    fn composer_box_probe(&self, border: f32, anchor: &'static str) -> impl IntoElement {
         let anchors = self.tip_anchors.clone();
         canvas(
             move |bounds, window, _| {
@@ -19670,10 +21934,10 @@ impl Root {
                         Some(f32::from(bounds.size.width) + border * 2.),
                     )
                 };
-                let before = anchors.borrow().get("composer-box").is_some_and(condensed);
+                let before = anchors.borrow().get(anchor).is_some_and(condensed);
                 anchors
                     .borrow_mut()
-                    .insert(SharedString::new_static("composer-box"), bounds);
+                    .insert(SharedString::new_static(anchor), bounds);
                 if before != condensed(&bounds) {
                     regions::notify_root_next_frame(window);
                 }
@@ -19841,6 +22105,13 @@ fn message_emoji(span: &Span) -> Option<emoji_popout::Kind> {
 }
 
 /// A rounded box behind inline text: mentions, stamps and spoilers.
+/// A mention's corner radius: 3px (`.wrapper_NDaLCQ`), or the active CSS theme's.
+fn mention_radius() -> f32 {
+    theme_page_surfaces()
+        .and_then(|surfaces| surfaces.mention_radius)
+        .unwrap_or(3.)
+}
+
 pub(crate) fn pill(padding: f32, radius: f32, background: &str) -> BoxStyle {
     BoxStyle {
         picture: None,
@@ -20006,8 +22277,9 @@ impl Root {
             plugin_hooks::font_loader::active_code_font().unwrap_or_else(|| MONO.to_owned());
         let mut code_font: Font = font(code_family);
         code_font.features = kerning();
+        code_font.letter_spacing = ui_letter_spacing();
         let shiki = plugin_hooks::shiki_codeblocks::shiki_code_theme(language);
-        let highlighted = highlight(language, text);
+        let highlighted = highlight_kept(language, text);
         let mut pieces: Vec<Piece> = Vec::new();
         for (line_ix, line) in text.lines().enumerate() {
             if line_ix > 0 {
@@ -20103,8 +22375,21 @@ fn circular_controls(size: f32, colors: [Option<u32>; 3]) -> AnyElement {
         .into_any_element()
 }
 
+/// The side of a standard window button outside the title bar: the size a floating-panel theme gives the buttons it
+/// moves into the page header, else the title bar's height.
+fn window_button_size() -> f32 {
+    theme_layout()
+        .and_then(|layout| layout.shell.button_size)
+        .unwrap_or_else(top_bar_height)
+}
+
 /// Minimize, maximize and close. They sit in the official `systemBar`, above every layer and its scrim.
 fn window_controls() -> AnyElement {
+    window_controls_sized(window_button_size())
+}
+
+/// [`window_controls`] with standard buttons `size` wide and tall.
+fn window_controls_sized(size: f32) -> AnyElement {
     // Under the desktop's own title bar its buttons are the window's; gravecord's would only repeat them.
     if !crate::window_frame::own_window_controls() {
         return div().into_any_element();
@@ -20129,8 +22414,8 @@ fn window_controls() -> AnyElement {
         div()
             .id(id)
             .group(id)
-            .w(px(32.))
-            .h(px(32.))
+            .w(px(size))
+            .h(px(size))
             .cursor_pointer()
             .flex()
             .items_center()
@@ -20156,9 +22441,11 @@ fn window_controls() -> AnyElement {
                     }),
             )
     };
+    let moved = theme_layout().is_some_and(|layout| layout.shell.button_size == Some(size));
     div()
+        .parity("window-controls")
         .flex()
-        .gap(px(4.))
+        .gap(px(if moved { 0. } else { 4. }))
         .child(control("min", "minimize", WindowControlArea::Min))
         .child(control("max", "maximize", WindowControlArea::Max))
         .child(control("close", "close", WindowControlArea::Close))
@@ -20234,6 +22521,14 @@ impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(feature = "capture")]
         crate::perf::RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if plugin_hooks::passcode_lock::locked() {
+            return self.passcode_lock_screen(window, cx);
+        }
+        // Marked again by this frame's draw of the panel (`mod_view_panel`).
+        if let Some(open) = &self.mod_view {
+            open.drawn.set(false);
+        }
+        self.refresh_moderation_role_menu();
         self.note_popout_layers(cx);
         if crate::latency::enabled() {
             crate::latency::frame_begin(
@@ -20274,6 +22569,7 @@ impl Render for Root {
         self.home_link_frame();
         self.customize_frame(cx);
         self.drafts_frame(cx);
+        self.watch_first_pages(cx);
         if std::mem::take(&mut self.chat_extra.back_to_login) {
             self.back_to_login(cx);
         }
@@ -20281,6 +22577,7 @@ impl Render for Root {
         self.av_errors_frame(cx);
         self.unread_notice_frame(cx);
         self.upload_area_frame(cx);
+        self.call_grid_frame();
         #[cfg(feature = "capture")]
         let _build = crate::perf::Timer::build();
         // What the main view reads is its own, never a region's left from an earlier build.
@@ -20300,21 +22597,24 @@ impl Render for Root {
         // Not in the pinned client: VoiceStats follows its own switch (`plugin_hooks/voice_stats.rs`).
         self.voice_stats_observe(cx);
         self.font_loader_ensure_registered(window);
+        note_ui_letter_spacing(window);
         self.themes_sync_runtime(window, cx);
         let frame_background = self.frame_background(window);
         #[cfg(target_os = "windows")]
         self.sync_glass_caption(window, cx);
         self.shiki_ensure_custom_theme();
         self.rich_presence_ensure_poller(cx);
+        self.orbolay_ensure();
         dc_gateway::set_json_encoding(equi_tweaks_json_gateway());
         // Not in the pinned client: MuteChannelMentions keeps the read states' filter current
         // (`plugin_hooks/mute_channel_mentions.rs`).
         self.mute_channel_mentions_sync();
         self.streamer_apply(window);
         self.sync_window_title(window);
+        motion::set_main_view(cx.entity_id());
         motion::begin_view(cx.entity_id());
         motion::side_panel::sync_context((self.guild, self.channel));
-        smooth_scroll::begin_frame();
+        smooth_scroll::begin_frame(self.pref_on(smooth_scroll::SETTING, true));
         self.regions.ensure(&cx.entity(), cx);
         regions::begin_frame(window.window_handle().window_id().as_u64());
         let side_messages = self
@@ -20327,6 +22627,12 @@ impl Render for Root {
         if !regions::is_reused(regions::Kind::Messages) {
             self.selection.borrow_mut().begin_frame();
         }
+        if self.closed_profile_selection() {
+            self.selection.borrow_mut().clear();
+        }
+        self.selection
+            .borrow_mut()
+            .retain_profiles(|user, surface| self.profile_surface_shown(user, surface));
         if !regions::is_cached(regions::Kind::Messages) || self.hovered.is_none() {
             hover_bar::begin_frame();
         }
@@ -20361,6 +22667,7 @@ impl Render for Root {
             top.item_ix + usize::from(top.offset_in_item > px(0.)),
         );
         self.sync_focus(window, cx);
+        self.passcode_frame(window, cx);
         self.composer_focus
             .set(self.composer.read(cx).focus_handle(cx).is_focused(window));
         if self.composer_focus.get() {
@@ -20428,6 +22735,7 @@ impl Render for Root {
         self.prepare_guild_guide();
         self.prepare_sidebar_events();
         self.prepare_channel_browser(cx);
+        self.prepare_server_hub(cx);
         if self.spotify_actions.has_pending() {
             self.spotify_render_lifecycle();
         }
@@ -20528,6 +22836,9 @@ impl Render for Root {
             f32::from(window.viewport_size().width),
             f32::from(window.viewport_size().height),
         );
+        if self.checkpoint_2026.is_some() {
+            self.note_checkpoint_viewport(cx);
+        }
         regions::sync_look(
             motion::key(&(
                 (
@@ -20568,6 +22879,7 @@ impl Render for Root {
         self.activity_host_frame(window, cx);
         self.rest_captcha_frame(window, cx);
         self.provider_player_frame(window, cx);
+        self.youtube_frame(window, cx);
         self.web_frames_frame(window, cx);
         if self
             .picker
@@ -20593,7 +22905,7 @@ impl Render for Root {
         } else {
             0.
         };
-        let members = if self.mod_view.is_some() {
+        let members = if self.mod_view_here() {
             // The Mod View panel (480) opens beside the member list on wide windows; hide members below 1200px so
             // chat never collapses to zero.
             480. + if !members_collapsed
@@ -20695,6 +23007,7 @@ impl Render for Root {
                 }
             }))
             .capture_any_mouse_up(cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
+                this.note_input(cx);
                 let raw_handled = dc_hotkey::raw_mouse_active()
                     && this.mouse_record_tap.is_some()
                     && this.is_recording_shortcut()
@@ -20717,18 +23030,13 @@ impl Render for Root {
             // A scroll moves the content under a pointer that stays put; Chromium then sends the element a
             // mouseleave and its tooltip closes. gpui only rereads hover on a move, so the tooltip closes here.
             .on_scroll(cx.listener(|this, _: &gpui::ScrollEvent, _, cx| {
-                let mut changed = false;
-                if this.hovered.is_some() && !this.message_hover_locked() {
-                    this.hovered = None;
-                    changed = true;
+                this.note_input(cx);
+                if !this.message_hover_locked() {
+                    this.hover_row(None, cx);
                 }
-                if this.tip.is_some() || this.tip_pending.is_some() {
-                    this.tip = None;
-                    this.tip_pending = None;
-                    changed = true;
-                }
-                if changed {
-                    cx.notify();
+                this.tip_pending = None;
+                if this.tip.take().is_some() {
+                    this.wake_tips(cx);
                 }
             }))
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
@@ -20769,6 +23077,15 @@ impl Render for Root {
             ))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let keys = &event.keystroke;
+                // `keypress`: a key that types a character.
+                if keys.key_char.is_some() {
+                    this.note_input(cx);
+                }
+                // The password / 2FA dialog is over everything else.
+                if keys.key == "escape" && this.mfa_step_escape(cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 this.confirm_chat_input(window, cx);
                 this.keyboard_sounds_on_key(keys, event.is_held);
                 this.fast_delete_key_down(keys, cx);
@@ -20836,7 +23153,8 @@ impl Render for Root {
                     return;
                 }
                 if keys.key == "escape"
-                    && (this.draft_navigator_escape(cx)
+                    && (this.passcode_escape(window, cx)
+                        || this.draft_navigator_escape(cx)
                         || this.scheduled_messages_escape(cx)
                         || plugin_hooks::gif_collections::close_modal()
                         || plugin_hooks::decode_base64::close()
@@ -20864,6 +23182,15 @@ impl Render for Root {
                 // takes Escape to leave it before the page sees the key, so it comes before every layer, and the
                 // Escape chain of module 92960 then does nothing (`isElementFullScreen`).
                 if keys.key == "escape" && !event.is_held && this.exit_video_fullscreen(window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
+                if keys.key == "escape" && !event.is_held && this.youtube_key(keys, window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
+                if keys.key == "escape" && !event.is_held && this.vv.fullscreen {
+                    this.toggle_call_fullscreen(window, cx);
                     cx.stop_propagation();
                     return;
                 }
@@ -20943,7 +23270,7 @@ impl Render for Root {
                     cx.stop_propagation();
                     return;
                 }
-                if keys.key == "escape" && this.close_top_overlay_modal() {
+                if keys.key == "escape" && this.close_top_overlay_modal(cx) {
                     cx.notify();
                     cx.stop_propagation();
                     return;
@@ -20996,6 +23323,10 @@ impl Render for Root {
                     return;
                 }
                 if this.video_key(&event.keystroke, window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.youtube_key(&event.keystroke, window, cx) {
                     cx.stop_propagation();
                     return;
                 }
@@ -21378,9 +23709,9 @@ impl Render for Root {
                 if this.server_settings.is_some() && keys.key == "escape" {
                     if this.close_server_settings_layer() {
                     } else if let Some(open) = this.server_settings.as_mut()
-                        && open.delete_name.is_some()
+                        && open.deleting.is_some()
                     {
-                        open.delete_name = None;
+                        open.deleting = None;
                     } else if let Some(open) = this.server_settings.as_mut()
                         && open.sticker_dialog.is_some()
                     {
@@ -21486,6 +23817,10 @@ impl Render for Root {
                         cx.stop_propagation();
                         return;
                     }
+                }
+                if this.checkpoint_key_down(event, cx) {
+                    cx.stop_propagation();
+                    return;
                 }
                 // `NAVIGATE_BACK`/`NAVIGATE_FORWARD`: global combos, so they work from the composer too.
                 let alt_only = keys.modifiers.alt
@@ -21687,6 +24022,9 @@ impl Render for Root {
                 } else if event.keystroke.key == "escape" && this.emoji_popout.is_some() {
                     this.close_emoji_popout(cx);
                     cx.stop_propagation();
+                } else if event.keystroke.key == "escape" && this.typing_viewer.is_some() {
+                    this.close_typing_viewer(cx);
+                    cx.stop_propagation();
                 // Dialogs over the page, top first, under the menus and popouts that open over them.
                 } else if event.keystroke.key == "escape" && this.file_expanded.is_some() {
                     this.close_file_viewer();
@@ -21725,7 +24063,9 @@ impl Render for Root {
                 } else if event.keystroke.key == "escape" && this.settings.is_some() {
                     this.settings_escape(cx);
                     cx.stop_propagation();
-                } else if event.keystroke.key == "escape" && !event.is_held && this.escape_chain(window, cx) {
+                } else if event.keystroke.key == "escape" && !event.is_held
+                    && (this.mod_view_escape(window, cx) || this.escape_chain(window, cx))
+                {
                     cx.stop_propagation();
                 }
             }))
@@ -21737,9 +24077,12 @@ impl Render for Root {
                 MouseButton::Navigate(gpui::NavigationDirection::Forward),
                 cx.listener(|this, _, _, cx| this.go_forward(cx)),
             )
+            .on_drag_move(upload_area::wake_pointer_for_files)
             .on_drop(
                 cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
-                    this.drop_files(paths, window.modifiers().shift, cx);
+                    if !this.drop_files_on_post(paths, window, cx) {
+                        this.drop_files(paths, window.modifiers().shift, cx);
+                    }
                 }),
             )
             // Capture runs before the text under the pointer starts its own selection.
@@ -21763,6 +24106,7 @@ impl Render for Root {
             .flex_col()
             .font_family(ui_font())
             .when_some(ui_font_weight(), |root, weight| root.font_weight(weight))
+            .letter_spacing(ui_letter_spacing())
             // The locale's `--font-primary` after gg sans (`crate::intl`).
             .map(|mut root| {
                 root.text_style().font_fallbacks = Some(crate::intl::font_fallbacks());
@@ -21773,6 +24117,7 @@ impl Render for Root {
             .line_height(px(22.))
             .text_color(color("--text-default"))
             .bg(frame_background)
+            .parity("app-bg")
             .when(settings::client_theme::previewing(), |root| {
                 root.pr(px(settings::client_theme::panel_width()))
             })
@@ -21926,6 +24271,7 @@ impl Render for Root {
             .children(self.stream_report_modal(cx))
             .children(self.stream_report_list(cx))
             .children(self.sticker_dialog_modal(cx))
+            .children(self.emoji_processing_modal_layer(cx))
             .children(self.access_dialog_modal(cx))
             .children(self.onboarding_layer(cx))
             .children(self.screening_layer(window, cx))
@@ -21988,6 +24334,7 @@ impl Render for Root {
             .children(self.permissions_viewer_popout(window, cx))
             .children(self.sticker_popout_layer(cx))
             .children(self.emoji_popout_layer(cx))
+            .children(self.typing_viewer_layer(cx))
             .children(self.shop_modal(window, cx))
             .children(self.shop_game_servers_modal_layer(cx))
             .children(self.discover_layers(window, cx))
@@ -22044,6 +24391,7 @@ impl Render for Root {
                             regions::style_of_sidebar(sidebar_width),
                         )
                     } else if self.discover_active() {
+                        self.voice_hover_rows_done(cx);
                         self.discover_sidebar(cx).into_any_element()
                     } else {
                         self.regions.place(
@@ -22091,51 +24439,72 @@ impl Render for Root {
                         None => (rail, sidebar),
                     };
                     let mut chat_page = false;
+                    self.title_docked.set(false);
                     let content =
                         if self.discover_active() {
                             self.discover_page(window, cx)
                         } else if self.guild.is_none() && self.channel.is_none() && self.nitro_open {
                             self.nitro_page(window, cx)
                         } else if self.quests_active() {
+                            chat_page = layout.is_some();
                             self.quests_page(window, cx)
                         } else if self.shop_active() {
+                            chat_page = layout.is_some();
                             self.shop_page(cx)
                         } else if self.message_requests_active() {
+                            chat_page = layout.is_some();
                             self.message_requests_page(window, rows.into_any_element(), cx)
                         } else if self.library_active() {
                             self.library_view(window, cx)
                         } else if self.in_favorites() && self.channel.is_none() {
                             self.favorites_empty_state(cx)
                         } else if self.guild.is_none() && self.channel.is_none() {
+                            chat_page = self.friends_initialized();
+                            // `home.rs` puts them in the page's header; the page may come from its cache.
+                            self.title_docked.set(chat_page);
                             self.regions.place(
                                 regions::Kind::Friends,
                                 regions::style_of(regions::Kind::Friends),
                             )
+                        } else if self.guild_unavailable(self.guild) {
+                            // Module 408593 shows the outage screen before any channel.
+                            self.guild_unavailable_view()
                         } else if self
                             .member_view
                             .as_ref()
                             .is_some_and(|view| Some(view.guild) == self.guild)
                         {
+                            chat_page = layout.is_some();
                             self.member_safety_view(cx)
                         } else if self.onboarding_flow_active() {
                             self.onboarding_flow_page(window, cx)
                         } else if !self.guild_guide_open
+                            && !self.guild_space_open
                             && !self.channel_browser_open
                             && self.onboarding_blocked()
                         {
                             // Module 140354 in place of the channel, header included (`gk` of 596339).
                             self.onboarding_blocked_page(cx)
                         } else if self.voice_view_open() {
+                            chat_page = layout.is_some();
                             self.voice_view(window, cx)
                         } else if self.stage_view_open() {
+                            chat_page = layout.is_some();
                             self.stage_view(cx)
                         } else if self.guild_guide_open && self.guild.is_some() {
+                            chat_page = layout.is_some();
                             self.guild_guide_view(cx)
+                        } else if self.guild_space_open && self.guild.is_some() {
+                            chat_page = layout.is_some() && self.server_hub_loaded();
+                            self.server_hub_view(window, cx)
                         } else if self.channel_browser_open && self.guild.is_some() {
+                            chat_page = layout.is_some();
                             self.channel_browser_view(window, cx, rows.into_any_element())
                         } else if self.current_channel().is_some_and(Channel::is_forum) {
+                            chat_page = layout.is_some();
                             self.forum_view_in(window, cx)
                         } else if let Some(split) = forum_split {
+                            chat_page = layout.is_some();
                             self.forum_split_view(split, window, cx)
                                 .unwrap_or_else(|| div().into_any_element())
                         } else if self.guild.is_some() && self.channel.is_none() {
@@ -22193,8 +24562,10 @@ impl Render for Root {
                                         // (`resizeHandle_FrbQJp`) before the panel. Under a colour theme the
                                         // borders are drawn over the rows (see `themed_chat_borders`); the
                                         // handle's gap is a sibling showing the window's frame.
-                                        .when(beside_panel && !themed, |chat| {
-                                            chat.border_r_1().rounded_tr(px(12.)).mr(px(8.))
+                                        .when(beside_panel && !themed, |chat| match layout {
+                                            // The panels end in their own borders.
+                                            Some(_) => chat.mr(px(8.)),
+                                            None => chat.border_r_1().rounded_tr(px(12.)).mr(px(8.)),
                                         })
                                         .when(beside_panel && themed, |chat| {
                                             chat.child(
@@ -22229,8 +24600,15 @@ impl Render for Root {
                                                 .flex_col()
                                                 .flex_1()
                                                 .min_h(px(0.))
+                                                .parity("chat-content")
                                                 .when(layout.is_none(), |chat| {
-                                                    chat.bg(color("--background-base-lower"))
+                                                    let bg = theme_chat_card()
+                                                        .and_then(|_| theme_chat_bg())
+                                                        .or_else(theme_chat_content_bg)
+                                                        .unwrap_or_else(|| {
+                                                            color("--background-base-lower")
+                                                        });
+                                                    chat.bg(bg)
                                                 })
                                                 .flex_row()
                                                 // "Hide chat": the call has the whole column (`.wrapper.noChat`).
@@ -22243,6 +24621,7 @@ impl Render for Root {
                                                     this.child(self.spoiler_gate(gating, cx))
                                                 })
                                                 .when(gating.is_none(), |this| {
+                                                    let chat_card = theme_chat_card();
                                                     let messages = div()
                                                         .flex()
                                                         .flex_col()
@@ -22253,9 +24632,29 @@ impl Render for Root {
                                                                 .rounded(px(layout.radius))
                                                                 .bg(theme_panel_fill(layout))
                                                         })
+                                                        // An inset rounded chat card (`chatContent_*::before`).
+                                                        .when_some(chat_card, |chat, card| {
+                                                            chat.parity("chat-card")
+                                                                .overflow_hidden()
+                                                                .rounded_tl(px(card.radii[0]))
+                                                                .rounded_tr(px(card.radii[1]))
+                                                                .rounded_br(px(card.radii[2]))
+                                                                .rounded_bl(px(card.radii[3]))
+                                                                .bg(rgba(card.background))
+                                                                .ml(px(card.inset_left))
+                                                                .mr(px(card.inset_right))
+                                                                .mb(px(card.inset_bottom))
+                                                                .when(card.has_shadow, |chat| {
+                                                                    chat.shadow(vec![
+                                                                        shadow_medium(),
+                                                                    ])
+                                                                })
+                                                        })
                                                         .flex_1()
                                                         .min_w(px(0.))
-                                                        .h_full()
+                                                        .when(chat_card.is_none(), |chat| {
+                                                            chat.h_full()
+                                                        })
                                                         // Module 626977 over the list: a locked thread's bar, or the
                                                         // notice of a channel just marked unread for every message.
                                                         .children(self.thread_lock_notice(cx))
@@ -22359,15 +24758,7 @@ impl Render for Root {
                                                             );
                                                             None
                                                         } else {
-                                                            let shown = self.show_members
-                                                                && self.new_thread.is_none()
-                                                                && self.thread_side.is_none()
-                                                                && self
-                                                                    .search
-                                                                    .as_ref()
-                                                                    .is_none_or(|search| {
-                                                                        search.shown.is_none()
-                                                                    });
+                                                            let shown = self.member_list_shown();
                                                             motion::side_panel::step(
                                                                 motion::side_panel::Slot::Members,
                                                                 shown,
@@ -22394,11 +24785,15 @@ impl Render for Root {
                                                                     .w(px(separation))
                                                                     .h_full()
                                                                     // `.container_86es0b` (`831130`): `border-inline-start: 1px solid var(--border-subtle)`.
-                                                                    .when(layout.is_none(), |border| {
-                                                                        border.bg(color(
-                                                                            "--border-subtle",
-                                                                        ))
-                                                                    }),
+                                                                    .when(
+                                                                        layout.is_none()
+                                                                            && !theme_members_border_none(),
+                                                                        |border| {
+                                                                            border.bg(color(
+                                                                                "--border-subtle",
+                                                                            ))
+                                                                        },
+                                                                    ),
                                                             )
                                                             // A floating-panel theme's member list is a panel.
                                                             .child(match layout {
@@ -22600,14 +24995,14 @@ impl Render for Root {
                                 )
                                 .when_some(
                                     {
-                                        if self.mod_view.is_some() {
+                                        if self.mod_view_here() {
                                             let frame = motion::side_panel::step(
                                                 motion::side_panel::Slot::ModView,
                                                 true,
                                                 480.,
                                             );
                                             frame.and_then(|frame| {
-                                                self.mod_view_panel(cx)
+                                                self.mod_view_panel(window, cx)
                                                     .map(|panel| (frame, panel))
                                             })
                                         } else {
@@ -22634,11 +25029,27 @@ impl Render for Root {
                                 content
                             } else {
                                 theme_panel("panel-frame-page", layout, content)
+                                    .parity("page-panel")
                                     .flex()
                                     .flex_1()
                                     .min_w(px(0.))
                                     .overflow_hidden()
                                     .into_any_element()
+                            };
+                            let content = if self.chat_title_gap().is_some() && !self.title_docked.get() {
+                                div()
+                                    .relative()
+                                    .flex()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .h_full()
+                                    .child(content)
+                                    .child(self.floating_title_buttons(cx))
+                                    .into_any_element()
+                            } else {
+                                // Nothing reports that the pointer left buttons that are gone.
+                                self.set_control_hover("title-buttons", false, cx);
+                                content
                             };
                             div()
                                 .flex()
@@ -22673,6 +25084,7 @@ impl Render for Root {
                 })
             })
             .children(self.forum_layer(cx))
+            .children(self.post_media_popout(cx))
             // A message menu opened in the popped-out call window is drawn there (``call_popout.rs``).
             .children(
                 call_popout::menu_drawn_here(self.message_menu_in_popout(), false)
@@ -22704,6 +25116,7 @@ impl Render for Root {
                     .flatten(),
             )
             .children(self.file_menu_layer(cx))
+            .children(self.youtube_menu_layer(cx))
             .children(self.file_expanded_layer(cx))
             .children(self.view_reactions_modal(cx))
             .children(self.poll_modals(cx))
@@ -22906,7 +25319,6 @@ impl Render for Root {
             .children(self.shop_product_embed_layer(cx))
             .children(self.evolving_tenure_badge_layer(cx))
             .children(self.tenure_level_up_popout_layer(cx))
-            .children(self.guild_space_nux_layer(cx))
             .children(self.stream_privacy_code_layer(cx))
             .children(self.voice_invite_suggestions_layer(cx))
             .children(self.quest_bar_bounty_layer(cx))
@@ -22947,6 +25359,8 @@ impl Render for Root {
             .children(self.notify_mute_submenu(window, cx))
             .children(self.unpin_modal(cx))
             .children(self.forward_modal(window, cx))
+            .children(self.server_hub_modal_layer(window, cx))
+            .children(self.server_hub_players_layer(cx))
             .children(self.full_profile_modal(window, cx))
             .children(self.profile_menu_layer(cx))
             .children(self.profile_submenu_layer(window, cx))
@@ -22960,6 +25374,7 @@ impl Render for Root {
             .children(self.plus_menu_layer(window, cx))
             .children(self.leave_modal(cx))
             .children(self.destructive_modal(cx))
+            .children(self.mfa_step_modal(window, cx))
             .children(self.reorder_hint_modal(cx))
             .children(self.tutorial_layer(cx))
             .children(self.logout_modal(cx))
@@ -23030,7 +25445,6 @@ impl Render for Root {
             .children(self.gift_coachmark_layer(cx))
             .children(self.how_boosting_works_overlay(cx))
             .children(self.premium_announcement_modal_layer(cx))
-            .children(self.guild_space_layer(cx))
             .children(self.guild_room_selector_modal(cx))
             .children(self.game_org_error_modal_layer(cx))
             .children(self.app_channel_preview_layer(cx))
@@ -23055,6 +25469,7 @@ impl Render for Root {
             .children(self.party_mode_overlay())
             .children(self.equicord_toolbox_popout(cx))
             .children(self.better_sessions_modal(cx))
+            .children(self.passcode_dialog(cx))
             .children(self.custom_folder_icon_modal(cx))
             .children(self.new_plugins_modal(cx))
             .children(self.profile_sets_modal(cx))
@@ -23081,8 +25496,21 @@ impl Render for Root {
             // Module 638421: the error page in place of the app when the locale's catalog failed to load.
             .children(locale_error)
             .children(self.splash_layer(window, cx))
+            .when(self.sidebar_resizing.is_some(), |root| {
+                // `.dragging_pog62O` (795186): lock `ew-resize` and suppress pointer/hover hit-testing
+                // across the window while the sidebar edge is dragged.
+                root.child(
+                    div()
+                        .id("sidebar-resize-shield")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .cursor(gpui::CursorStyle::ResizeLeftRight),
+                )
+            })
             // Redraws the main view alone when notified (`regions::wake_main`); draws nothing.
             .child(self.regions.place_pulse())
+            .children(self.youtube_full_layer(cx))
             // Last: ends the frame's record of where the web views' boxes were painted (`web_frames.rs`).
             .child(self.web_frames.sweep(cx.entity_id()));
         // Capture only: the display name style comparison sheet (`name-sheet` step).
@@ -23140,7 +25568,9 @@ pub fn bind_focus(root: &gpui::Entity<Root>, window: &mut Window, cx: &mut App) 
         this.watch_server_shortcuts(window, cx);
         let initial_active = window.is_window_active();
         motion::set_window_visible(memory_release::window_effectively_visible(window));
-        this.notification_focused = initial_active;
+        this.notification_focused = initial_active && !plugin_hooks::passcode_lock::locked();
+        this.window_blurred = !initial_active;
+        this.qos_window_active(initial_active);
         this.start_inventory_idle_timer(cx);
         this.notification_runtime.attach(window);
         this.refresh_notification_badge();
@@ -23151,19 +25581,17 @@ pub fn bind_focus(root: &gpui::Entity<Root>, window: &mut Window, cx: &mut App) 
             motion::set_window_active(active);
             this.web_frames_activation(active, cx);
             this.notification_focus_changed(active, cx);
+            this.qos_window_active(active);
             // `APP_STATE_UPDATE` to active: the gateway and the call reset their backoff.
             if activation.observe(active, Instant::now()) {
                 this.system_event(dc_gateway::SystemEvent::AppActive, cx);
             }
             this.schedule_inventory(cx);
             if active {
-                // Clear occlusion and restore priority class / EcoQoS synchronously before flushing
-                // held updates so the focus-restore frame never runs throttled on efficiency cores.
-                let was_occluded = memory_release::on_window_focused(window);
-                this.update_power_mode(cx);
-                this.sync_gravecord_memory_timer(motion::window_visible(), cx);
-                this.flush_held_updates(cx);
-                if was_occluded {
+                let was_occluded = this.client_in_use(window, cx);
+                if was_occluded || this.checkpoint_2026.is_some() {
+                    // Checkpoint's loops are released while hidden; asking again replays them from the disk cache.
+                    this.request_checkpoint_assets(cx);
                     cx.notify();
                 }
             } else {
@@ -23175,18 +25603,7 @@ pub fn bind_focus(root: &gpui::Entity<Root>, window: &mut Window, cx: &mut App) 
                 this.dismiss_transient_on_blur(cx);
                 // Once focus has settled: it may only have moved to another window of the client.
                 cx.defer_in(window, move |this, window, cx| {
-                    if memory_release::client_unfocused(cx) {
-                        let became_unoccluded =
-                            memory_release::on_window_unfocused(this.weak.clone(), window, cx);
-                        this.update_power_mode(cx);
-                        this.sync_gravecord_memory_timer(motion::window_visible(), cx);
-                        if became_unoccluded {
-                            cx.notify();
-                        }
-                        this.release_memory(memory_release::Reason::Unfocused, cx);
-                    } else {
-                        this.update_power_mode(cx);
-                    }
+                    this.main_window_blurred(window, cx);
                 });
             }
         })
@@ -23228,6 +25645,8 @@ const PICKER_REACTION_OFFSET: f32 = picker::PICKER_WIDTH + 8.;
 /// the titlebar's drag area (`trailing_3zSH5d`: `-webkit-app-region: no-drag`).
 fn bar_button(id: &'static str, name: &'static str, selected: bool) -> gpui::Stateful<gpui::Div> {
     let group = SharedString::from(format!("bar-{id}"));
+    let tint = theme_icon_tint(dc_themes::IconBox::TitleBarButton);
+    let rest = tint.or_else(|| theme_icon_box_color(dc_themes::IconBox::TitleBarButton));
     div()
         .id(id)
         .group(group.clone())
@@ -23248,51 +25667,18 @@ fn bar_button(id: &'static str, name: &'static str, selected: bool) -> gpui::Sta
                 .id(SharedString::from(format!("{id}-icon")))
                 .size(px(18.))
                 .flex_none()
-                .text_color(color(if selected {
-                    "--interactive-icon-active"
+                .text_color(if selected {
+                    tint.unwrap_or_else(|| color("--interactive-icon-active"))
                 } else {
-                    "--icon-muted"
-                }))
-                .when(!selected, |icon| {
+                    rest.unwrap_or_else(|| color("--icon-muted"))
+                })
+                .when(!selected && tint.is_none(), |icon| {
                     icon.group_hover(group.clone(), |style| {
                         style.text_color(color("--interactive-icon-hover"))
                     })
                     .group_active(group, |style| {
                         style.text_color(color("--interactive-icon-active"))
                     })
-                }),
-        )
-}
-
-/// The status of a 20px avatar (`svg-mask-avatar-status-round-20`): a 6px dot at (14, 14) in a 10px hole.
-fn status_dot_small(status: &str, ring: &str) -> impl IntoElement {
-    let square = theme_radii().square_status;
-    let tint = match status {
-        "dnd" => "--red-new-46",
-        "idle" => "--yellow-new-30",
-        "invisible" | "offline" => "--neutral-34",
-        _ => "--green-new-38",
-    };
-    div()
-        .absolute()
-        .left(px(12.))
-        .top(px(12.))
-        .size(px(10.))
-        .rounded(px(if square { 0. } else { 5. }))
-        .bg(color(ring))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            div()
-                .size(px(6.))
-                .rounded(px(if square { 0. } else { 3. }))
-                .bg(color(tint))
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(status == "dnd" && !square, |this| {
-                    this.child(div().w(px(4.)).h(px(1.)).rounded(px(0.5)).bg(color(ring)))
                 }),
         )
 }
@@ -23349,6 +25735,27 @@ pub(super) fn status_dot_40_mobile(status: &str, mobile: bool, ring: &str) -> An
 /// A status dot of `dot` px in a ring-colored hole reaching `out` px past the avatar corner; the dnd bar,
 /// offline hole and idle bite scale with the dot (masks `svg-mask-status-*`).
 fn status_dot_sized(status: &str, ring: &str, dot: f32, out: f32) -> impl IntoElement {
+    status_dot_over(
+        status,
+        color(ring),
+        &|radius| settings::client_theme::token_cover(ring, radius),
+        dot,
+        out,
+    )
+}
+
+/// The same on a surface of one plain colour, which the hole and the cuts take.
+fn status_dot_on(status: &str, surface: Rgba, dot: f32, out: f32) -> impl IntoElement {
+    status_dot_over(status, surface, &|_| None, dot, out)
+}
+
+fn status_dot_over(
+    status: &str,
+    ring: Rgba,
+    cover: &dyn Fn(f32) -> Option<AnyElement>,
+    dot: f32,
+    out: f32,
+) -> impl IntoElement + use<> {
     let square = theme_radii().square_status;
     let hole = dot + if dot >= 12. { 4. } else { 6. };
     div()
@@ -23357,19 +25764,21 @@ fn status_dot_sized(status: &str, ring: &str, dot: f32, out: f32) -> impl IntoEl
         .bottom(px(-out))
         .size(px(hole))
         .rounded(px(if square { 0. } else { hole / 2. }))
-        .bg(color(ring))
+        .bg(ring)
         .flex()
         .items_center()
         .justify_center()
-        .children(settings::client_theme::token_cover(
-            ring,
-            if square { 0. } else { hole / 2. },
-        ))
-        .child(status_dot_inner(status, ring, dot))
+        .children(cover(if square { 0. } else { hole / 2. }))
+        .child(status_dot_inner(status, ring, cover, dot))
 }
 
 /// The dot itself, `dot` px: the dnd bar, offline hole and idle bite cut in the ring colour.
-fn status_dot_inner(status: &str, ring: &str, dot: f32) -> gpui::Div {
+fn status_dot_inner(
+    status: &str,
+    ring: Rgba,
+    cover: &dyn Fn(f32) -> Option<AnyElement>,
+    dot: f32,
+) -> gpui::Div {
     let square = theme_radii().square_status;
     let tint = match status {
         "dnd" => "--red-new-46",
@@ -23411,8 +25820,8 @@ fn status_dot_inner(status: &str, ring: &str, dot: f32) -> gpui::Div {
                     .w(px(dot * 0.6))
                     .h(px(dot * 0.2))
                     .rounded(px(dot * 0.1))
-                    .bg(color(ring))
-                    .children(settings::client_theme::token_cover(ring, dot * 0.1)),
+                    .bg(ring)
+                    .children(cover(dot * 0.1)),
             )
         })
         // `svg-mask-status-streaming`: the play triangle cut out of the dot.
@@ -23424,7 +25833,7 @@ fn status_dot_inner(status: &str, ring: &str, dot: f32) -> gpui::Div {
                     .left_0()
                     .top_0()
                     .size(px(dot))
-                    .text_color(color(ring)),
+                    .text_color(ring),
             )
         })
         // `svg-mask-status-offline`: a hole of half the dot's size.
@@ -23433,8 +25842,8 @@ fn status_dot_inner(status: &str, ring: &str, dot: f32) -> gpui::Div {
                 div()
                     .size(px(dot * 0.5))
                     .rounded_full()
-                    .bg(color(ring))
-                    .children(settings::client_theme::token_cover(ring, dot * 0.25)),
+                    .bg(ring)
+                    .children(cover(dot * 0.25)),
             )
         })
         // `svg-mask-status-idle`: the dot less a circle of radius 0.375 centred at a quarter.
@@ -23446,8 +25855,8 @@ fn status_dot_inner(status: &str, ring: &str, dot: f32) -> gpui::Div {
                     .top(px(-dot * 0.125))
                     .size(px(dot * 0.75))
                     .rounded_full()
-                    .bg(color(ring))
-                    .children(settings::client_theme::token_cover(ring, dot * 0.375)),
+                    .bg(ring)
+                    .children(cover(dot * 0.375)),
             )
         })
 }
@@ -23536,7 +25945,12 @@ fn status_dot_large(status: &str, ring: &str) -> impl IntoElement {
                 .child(div().w(px(10.)).h(px(3.)).rounded(px(1.5)).bg(color(ring)))
         } else {
             // Offline keeps a hole and idle its bite, as the smaller dots do.
-            status_dot_inner(status, ring, 16.)
+            status_dot_inner(
+                status,
+                color(ring),
+                &|radius| settings::client_theme::token_cover(ring, radius),
+                16.,
+            )
         })
 }
 
@@ -23877,7 +26291,7 @@ fn request_image_in(
     if requested.insert(key.clone()) {
         images.retries.sent(&key, &url);
         send(Request::Image { key, url });
-    } else if !images.contains_key(&key)
+    } else if images.peek_id(&key).is_none()
         || (key.starts_with("lightbox:") && !images.has_bytes(&key))
     {
         if !images.retries.is_tracked(&key) {
@@ -23913,7 +26327,7 @@ fn sync_guild_asset_in(
                 images.retries.forget(&key);
                 requested.remove(&key);
                 request_image_in(images, requested, send, key, url);
-            } else if !images.contains_key(&key) {
+            } else if images.peek_id(&key).is_none() {
                 request_image_in(images, requested, send, key, url);
             }
         }
@@ -24046,6 +26460,16 @@ mod tests {
         assert_eq!(composer_max_height(1080.), 540.);
         // A window shorter than two composer rows keeps one row.
         assert_eq!(composer_max_height(100.), 56.);
+    }
+
+    #[test]
+    fn the_attach_button_loses_its_padding_to_scrolled_text() {
+        use super::attach_rise;
+        let scroll = gpui::ScrollHandle::new();
+        for (scrolled, rise) in [(0., 0.), (5., 5.), (12., 12.), (300., 12.)] {
+            scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-scrolled)));
+            assert_eq!(attach_rise(&scroll, 12.), rise);
+        }
     }
 
     #[test]
@@ -24817,5 +27241,3095 @@ mod tests {
             60.,
             true,
         );
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn the_title_bar_is_as_tall_as_the_theme_top_bar_height() {
+        use gpui::{Entity, IntoElement, Render, TestAppContext, Window, div, prelude::*};
+
+        struct Host {
+            root: Entity<super::Root>,
+        }
+
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                let bar = self
+                    .root
+                    .update(cx, |root, cx| root.titlebar(cx).into_any_element());
+                div().size_full().flex().flex_col().child(bar)
+            }
+        }
+
+        let measure = |css: &'static str| {
+            std::thread::Builder::new()
+                .stack_size(128 << 20)
+                .spawn(move || {
+                    let _guard = crate::themes::TestQuickCssGuard::install(css);
+                    let mut app = TestAppContext::single();
+                    let (requests, _queue) = crate::net::request_channel();
+                    let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                    let root = app.new(|cx| super::Root::new(requests, updates, cx));
+                    crate::parity::clear();
+                    let shown = root.clone();
+                    let (_host, cx) = app.add_window_view(|_, cx| {
+                        cx.observe(&shown, |_, _, cx| cx.notify()).detach();
+                        Host { root: shown }
+                    });
+                    cx.run_until_parked();
+                    let bar = crate::parity::snapshot()
+                        .into_iter()
+                        .find(|(id, _)| id == "titlebar")
+                        .map(|(_, bounds)| bounds)
+                        .expect("titlebar parity probe");
+                    app.update(|cx| cx.quit());
+                    app.run_until_parked();
+                    bar[3]
+                })
+                .unwrap()
+                .join()
+                .unwrap()
+        };
+
+        // Module 419070's default.
+        assert_eq!(measure(":root { --text-muted: #777777; }"), 32.);
+        // T1.
+        assert_eq!(measure(":root { --custom-app-top-bar-height: 28px; }"), 28.);
+        // Discord Mica.
+        assert_eq!(
+            measure(".theme-dark { --custom-app-top-bar-height: calc(24px + var(--space-sm)); }"),
+            36.
+        );
+        // midnight and system24 outside the chat, where their bar is the gap between the panels.
+        assert_eq!(
+            measure(
+                "body { --top-bar-height: 12px; --custom-app-top-bar-height: var(--top-bar-height); }"
+            ),
+            12.
+        );
+    }
+
+    /// midnight's floating panels with system24's sizes: the Shop, Channels & Roles and the Server Guide are a header
+    /// panel over a body panel, the header holds the window buttons, and the server list reaches its panel's bottom.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn a_floating_panel_theme_splits_pages_into_a_header_and_a_body_panel() {
+        use gpui::{TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        const CSS: &str = "
+            body {
+                --gap: 12px;
+                --border-thickness: 2px;
+                --top-bar-height: 12px;
+                --top-bar-button-position: titlebar;
+                --custom-app-top-bar-height: var(--top-bar-height);
+                --custom-window-controls: off;
+                --window-control-size: 14px;
+            }
+            #app-mount { --custom-channel-header-height: calc(40px + 8px + var(--border-thickness) * 2); }
+            .guilds_pog62O { margin: 0 var(--gap) 0 0; border: var(--border-thickness) solid #333; }
+        ";
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let _guard = crate::themes::TestQuickCssGuard::install(CSS);
+                assert_eq!(super::channel_header_height(), 52.);
+                assert_eq!(super::window_button_size(), 28.);
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) =
+                    app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "me"},
+                            "guilds": [{
+                                "id": "500",
+                                "name": "Guild",
+                                "owner_id": "1",
+                                "features": ["COMMUNITY"],
+                                "channels": [{"id": "501", "type": 0, "name": "general", "position": 0}],
+                                "roles": [
+                                    {"id": "500", "name": "@everyone", "position": 0, "permissions": "1049600"}
+                                ],
+                                "members": [{"user": {"id": "1", "username": "me"}, "roles": []}]
+                            }]
+                        }),
+                    );
+                    root.ready = true;
+                    cx.notify();
+                });
+                let window = cx.window_handle();
+                cx.simulate_window_resize(window, size(px(1400.), px(800.)));
+
+                for page in ["shop", "browser", "guide", "hub"] {
+                    root.update(cx, |root, cx| {
+                        if page == "shop" {
+                            root.set_shop_open(cx);
+                        } else {
+                            root.select(500, Some(501));
+                            root.channel = None;
+                            root.channel_browser_open = page == "browser";
+                            root.guild_guide_open = page == "guide";
+                            if page == "hub" {
+                                root.script_server_hub("all", cx);
+                            }
+                        }
+                        cx.notify();
+                    });
+                    cx.run_until_parked();
+                    crate::parity::clear();
+                    root.update(cx, |_, cx| cx.notify());
+                    cx.run_until_parked();
+                    let probes: std::collections::HashMap<String, [f32; 4]> =
+                        crate::parity::snapshot().into_iter().collect();
+                    let probe = |id: &str| {
+                        *probes
+                            .get(id)
+                            .unwrap_or_else(|| panic!("{page}: no {id} probe"))
+                    };
+                    let header = probe("page-header-panel");
+                    let body = probe("page-body-panel");
+                    // Channels & Roles is a pixel taller (`.header_xTP3zy`).
+                    let expected = if page == "browser" { 53. } else { 52. };
+                    assert_eq!(header[3], expected, "{page}: {header:?}");
+                    assert_eq!(body[1], header[1] + header[3] + 12., "{page}: {body:?}");
+                    assert_eq!(body[1] + body[3], 788., "{page}: {body:?}");
+                    assert_eq!([body[0], body[2]], [header[0], header[2]], "{page}");
+                    if crate::window_frame::own_window_controls() {
+                        let controls = probe("window-controls");
+                        assert_eq!([controls[2], controls[3]], [84., 28.], "{page}");
+                        assert!(
+                            controls[1] >= header[1]
+                                && controls[1] + controls[3] <= header[1] + header[3],
+                            "{page}: {controls:?} outside {header:?}"
+                        );
+                    }
+                    let rail = probe("rail");
+                    assert!(
+                        (rail[1] + rail[3] - 788.).abs() < 0.5,
+                        "{page}: the server list stops early: {rail:?}"
+                    );
+                }
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// `--top-bar-button-position: titlebar` moves the title bar's buttons over every page, not the chat alone: the bar
+    /// is the gap above the panels, and the buttons are in the page's header or over its top right corner.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn the_title_bars_buttons_are_over_every_page_of_a_theme_that_moves_them() {
+        use gpui::{TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        const CSS: &str = "
+            body {
+                --gap: 12px;
+                --border-thickness: 2px;
+                --top-bar-height: 12px;
+                --top-bar-button-position: titlebar;
+                --custom-app-top-bar-height: var(--top-bar-height);
+                --custom-window-controls: off;
+                --window-control-size: 14px;
+            }
+            #app-mount { --custom-channel-header-height: calc(40px + 8px + var(--border-thickness) * 2); }
+            .guilds_pog62O { margin: 0 var(--gap) 0 0; border: var(--border-thickness) solid #333; }
+        ";
+        const PLAIN: &str = ":root { --text-muted: #777777; }";
+        for css in [CSS, PLAIN] {
+            std::thread::Builder::new()
+                .stack_size(128 << 20)
+                .spawn(move || {
+                    let _guard = crate::themes::TestQuickCssGuard::install(css);
+                    let moved = css == CSS;
+                    let mut app = TestAppContext::single();
+                    let (requests, _queue) = crate::net::request_channel();
+                    let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                    let (root, cx) =
+                        app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                    root.update(cx, |root, cx| {
+                        root.stores.dispatch(
+                            "READY",
+                            &json!({
+                                "user": {"id": "1", "username": "me"},
+                                "guilds": [{
+                                    "id": "500",
+                                    "name": "Guild",
+                                    "owner_id": "1",
+                                    "channels": [
+                                        {"id": "501", "type": 0, "name": "general", "position": 0},
+                                        {"id": "502", "type": 2, "name": "voice", "position": 1},
+                                        {"id": "503", "type": 15, "name": "forum", "position": 2,
+                                         "topic": "a guideline wider than the window ".repeat(20)}
+                                    ],
+                                    "roles": [
+                                        {"id": "500", "name": "@everyone", "position": 0,
+                                         "permissions": "1049600"}
+                                    ],
+                                    "members": [{"user": {"id": "1", "username": "me"}, "roles": []}]
+                                }]
+                            }),
+                        );
+                        root.ready = true;
+                        cx.notify();
+                    });
+                    let window = cx.window_handle();
+                    cx.simulate_window_resize(window, size(px(1600.), px(800.)));
+
+                    // Whether the page's own header holds the buttons.
+                    for (page, docked) in [
+                        ("chat", true),
+                        ("voice", false),
+                        ("voice chat", false),
+                        ("library", false),
+                        ("discover", false),
+                        ("nitro", false),
+                        ("forum", true),
+                        ("quests", true),
+                        ("requests", true),
+                        ("onboarding", false),
+                        ("hub", true),
+                        ("hub loading", false),
+                    ] {
+                        root.update(cx, |root, cx| {
+                            match page {
+                                "chat" => root.select(500, Some(501)),
+                                "onboarding" => {
+                                    root.select(500, Some(501));
+                                    root.script_onboarding_blocked();
+                                    assert!(root.onboarding_blocked());
+                                }
+                                "voice" => root.select(500, Some(502)),
+                                "voice chat" => {
+                                    root.select(500, Some(502));
+                                    root.vv.chat_open.insert(502);
+                                }
+                                "library" => {
+                                    root.set_library_open(super::library::Tab::Games, cx);
+                                }
+                                "discover" => root.open_discover(super::discover::Place::Servers, cx),
+                                "nitro" => root.open_nitro(cx),
+                                "forum" => root.select(500, Some(503)),
+                                "quests" => root.set_quests_open(cx),
+                                "hub" => drop(root.script_server_hub("all", cx)),
+                                "hub loading" => drop(root.script_server_hub("loading", cx)),
+                                _ => root.set_message_requests_open(cx),
+                            }
+                            cx.notify();
+                        });
+                        cx.run_until_parked();
+                        crate::parity::clear();
+                        root.update(cx, |_, cx| cx.notify());
+                        cx.run_until_parked();
+                        let probes: std::collections::HashMap<String, [f32; 4]> =
+                            crate::parity::snapshot().into_iter().collect();
+                        let probe = |id: &str| {
+                            *probes
+                                .get(id)
+                                .unwrap_or_else(|| panic!("{page}: no {id} probe"))
+                        };
+                        let over = probes.contains_key("floating-title-buttons");
+                        if !moved {
+                            assert_eq!(probe("titlebar")[3], 32., "{page}");
+                            assert!(!over && !probes.contains_key("page-header-panel"), "{page}");
+                            continue;
+                        }
+                        assert_eq!(probe("titlebar")[3], 12., "{page}");
+                        assert_eq!(over, !docked, "{page}");
+                        if page == "hub loading" {
+                            let panel = probe("page-panel");
+                            assert_eq!([panel[1], panel[1] + panel[3]], [12., 788.], "{panel:?}");
+                        }
+                        // The page starts under the 12px gap, its header 52px tall.
+                        let place = if page == "chat" {
+                            let header = probe("chat-header");
+                            [header[0], header[1], header[2], header[3] - 1.]
+                        } else if docked {
+                            probe("page-header-panel")
+                        } else {
+                            probe("floating-title-buttons")
+                        };
+                        assert_eq!([place[1], place[3]], [12., 52.], "{page}: {place:?}");
+                        // A long topic does not push the page past the window's edge.
+                        if docked && page != "chat" {
+                            assert_eq!(place[0] + place[2], 1588., "{page}: {place:?}");
+                        }
+                        if crate::window_frame::own_window_controls() {
+                            let controls = probe("window-controls");
+                            assert_eq!(controls[0] + controls[2], 1584., "{page}: {controls:?}");
+                            assert_eq!(controls[1] + controls[3] / 2., 38., "{page}: {controls:?}");
+                            if page == "quests" {
+                                let orbs = probe("quests-orbs");
+                                assert!(orbs[0] + orbs[2] < controls[0], "{orbs:?} {controls:?}");
+                            }
+                        }
+                        if page == "voice chat" {
+                            // The chat beside the call: a header panel over a body panel, a gap after the call.
+                            let header = probe("side-header-panel");
+                            let body = probe("side-body-panel");
+                            assert_eq!([header[1], header[3]], [12., 52.], "{header:?}");
+                            assert_eq!(body[1], header[1] + header[3] + 12., "{body:?}");
+                            assert_eq!(body[0] + body[2], 1588., "{body:?}");
+                        }
+                    }
+                    // The narrowest window keeps them there too.
+                    cx.simulate_window_resize(window, size(px(940.), px(500.)));
+                    root.update(cx, |root, _| {
+                        assert_eq!(root.viewport.0, 940.);
+                        assert_eq!(root.chat_title_gap(), moved.then_some(12.));
+                    });
+                    app.update(|cx| cx.quit());
+                    app.run_until_parked();
+                })
+                .unwrap()
+                .join()
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn user_panel_card_follows_only_the_panel_variables_a_theme_declares() {
+        let base = super::rgba(super::theme().color("--background-base-low"));
+        {
+            // An opaque legacy colour reaches the panel through the alias bridge as it reaches the sidebar.
+            let _legacy = crate::themes::TestQuickCssGuard::install(
+                ":root { --background-primary: #fdf6e3; --background-secondary: #eee8d5; }",
+            );
+            assert_eq!(super::user_panel_card_bg(), super::rgba(0xfdf6e3ff));
+        }
+        {
+            // A translucent legacy colour keeps its tint but is laid over the stock panel, so nothing shows through.
+            let _legacy = crate::themes::TestQuickCssGuard::install(
+                ":root { --background-primary: rgba(10, 12, 16, 0.2); }",
+            );
+            assert!(super::color("--background-base-low").a < 0.5);
+            let panel = super::user_panel_card_bg();
+            let mix = |theme: f32, stock: f32| theme * 0.2 + stock * 0.8;
+            assert_eq!(panel.a, 1.);
+            assert!(
+                (panel.r - mix(10. / 255., base.r)).abs() < 0.01
+                    && (panel.g - mix(12. / 255., base.g)).abs() < 0.01
+                    && (panel.b - mix(16. / 255., base.b)).abs() < 0.01,
+                "{panel:?} is not the legacy tint over {base:?}"
+            );
+        }
+        {
+            // A wallpaper opens the surfaces it does not name; the panel keeps its own fill.
+            let _wallpaper = crate::themes::TestQuickCssGuard::install(
+                "body { background: linear-gradient(135deg, #2b3a67 0%, #1b2845 100%); }",
+            );
+            let panel = super::user_panel_card_bg();
+            assert!(
+                panel.a == 1.
+                    && (panel.r - base.r).abs() < 1e-4
+                    && (panel.g - base.g).abs() < 1e-4
+                    && (panel.b - base.b).abs() < 1e-4,
+                "{panel:?} is not the stock panel {base:?}"
+            );
+        }
+        {
+            let _declared = crate::themes::TestQuickCssGuard::install(
+                ":root { --background-base-low: rgba(10, 12, 16, 0.2); }",
+            );
+            assert!(super::user_panel_card_bg().a < 0.5);
+        }
+        {
+            let _gradient = crate::themes::TestQuickCssGuard::install(
+                ":root { --background-base-low: #182230; --background-gradient-highest: #301822; }",
+            );
+            assert_eq!(super::user_panel_card_bg(), super::rgba(0x301822ff));
+        }
+    }
+
+    /// The `direct-messages` indicator is 36px tall on the 32px Find button (module 596339 places it as the button's
+    /// tutorial, `.indicator_hqoWiU` in its own layer): the strip above the button still takes its click.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn find_button_does_not_cut_the_direct_messages_indicator() {
+        use gpui::{Modifiers, MouseButton, TestAppContext, VisualContext, point, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) =
+                    app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "guilds": []
+                        }),
+                    );
+                    root.tutorial_tips.connection_open(
+                        &json!({"indicators_suppressed": false, "indicators_confirmed": []}),
+                    );
+                    root.ready = true;
+                    root.select_home(None);
+                    cx.notify();
+                });
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(720.)));
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                crate::parity::clear();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let bounds: std::collections::HashMap<String, [f32; 4]> =
+                    crate::parity::snapshot().into_iter().collect();
+                let button = bounds["find-button"];
+                let indicator = root.update(cx, |root, _| {
+                    root.tip_anchors
+                        .borrow()
+                        .get("tutorial-direct-messages")
+                        .copied()
+                });
+                let indicator = indicator.expect("the direct-messages indicator is drawn");
+                assert!(
+                    f32::from(indicator.origin.y) < button[1],
+                    "the indicator {indicator:?} rises above the button {button:?}"
+                );
+                let above = point(indicator.center().x, px(button[1] - 1.));
+                cx.simulate_mouse_move(above, None, Modifiers::none());
+                cx.run_until_parked();
+                cx.simulate_mouse_down(above, MouseButton::Left, Modifiers::none());
+                cx.simulate_mouse_up(above, MouseButton::Left, Modifiers::none());
+                cx.run_until_parked();
+                root.update(cx, |root, _| {
+                    assert_eq!(
+                        root.tutorial_tips.open,
+                        Some("direct-messages"),
+                        "a click on the indicator above the button opens its popout"
+                    );
+                });
+
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// New Group DM leaves the Friends toolbar at 940px and below
+    /// (`599618.15990d6ab5cceadf.css`: `@media (max-width:940px) { .inviteToolbar_zrUwGA { display: none } }`).
+    #[cfg(feature = "capture")]
+    #[test]
+    fn friends_toolbar_drops_new_group_dm_at_940px() {
+        use gpui::{TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) =
+                    app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "guilds": []
+                        }),
+                    );
+                    root.ready = true;
+                    root.select_home(None);
+                    cx.notify();
+                });
+                let win = cx.window_handle();
+                let mut shown_at = |width: f32| {
+                    cx.simulate_window_resize(win, size(px(width), px(720.)));
+                    root.update(cx, |_, cx| cx.notify());
+                    cx.run_until_parked();
+                    root.update(cx, |root, cx| {
+                        root.tip_anchors.borrow_mut().clear();
+                        cx.notify();
+                    });
+                    cx.run_until_parked();
+                    root.update(cx, |root, _| {
+                        assert_eq!(root.viewport.0, width, "the window is {width}px wide");
+                        root.tip_anchors.borrow().contains_key("new-group-dm")
+                    })
+                };
+                assert!(shown_at(1280.), "New Group DM is in the toolbar at 1280px");
+                assert!(shown_at(941.), "New Group DM is in the toolbar at 941px");
+                assert!(!shown_at(940.), "New Group DM leaves the toolbar at 940px");
+                assert!(
+                    !shown_at(800.),
+                    "New Group DM stays out of the toolbar at 800px"
+                );
+
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// A theme that sets only the legacy `--background-secondary` leaves the header bar stock: the official
+    /// `--background-base-lower` (952007) never reads it.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn legacy_secondary_leaves_the_header_bar_fill_stock() {
+        use gpui::{TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let stock = gpui::rgba(super::theme().color("--background-base-lower"));
+                let _guard = crate::themes::TestQuickCssGuard::install(
+                    ":root { --background-secondary: #2f3136; }",
+                );
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) =
+                    app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "guilds": []
+                        }),
+                    );
+                    root.ready = true;
+                    root.select_home(None);
+                    cx.notify();
+                });
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(720.)));
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                crate::parity::clear();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let bounds: std::collections::HashMap<String, [f32; 4]> =
+                    crate::parity::snapshot().into_iter().collect();
+                let (quads, scale) =
+                    cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+                let header = bounds["chat-header"];
+                let fill = quads
+                    .iter()
+                    .filter(|quad| {
+                        let b = quad.bounds;
+                        (b.origin.x.as_f32() / scale - header[0]).abs() < 1.5
+                            && (b.origin.y.as_f32() / scale - header[1]).abs() < 1.5
+                            && (b.size.width.as_f32() / scale - header[2]).abs() < 1.5
+                            && (b.size.height.as_f32() / scale - header[3]).abs() < 1.5
+                    })
+                    .rfind(|quad| !quad.background.is_transparent())
+                    .and_then(|quad| quad.background.as_solid())
+                    .map(gpui::Rgba::from)
+                    .expect("the header bar fill");
+                let near = |a: gpui::Rgba, b: gpui::Rgba| {
+                    [(a.r, b.r), (a.g, b.g), (a.b, b.b), (a.a, b.a)]
+                        .iter()
+                        .all(|(a, b)| (a - b).abs() < 1.5 / 255.)
+                };
+                assert!(
+                    near(fill, stock),
+                    "header bar fill {fill:?}, stock {stock:?}"
+                );
+
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// The fill painted at the bounds of the parity probe `probe` under the theme `css`, in a text channel or on the
+    /// Friends page: the last quad there that is not transparent.
+    #[cfg(feature = "capture")]
+    fn painted_fill(css: &'static str, friends: bool, probe: &'static str) -> Option<gpui::Rgba> {
+        quads_at(css, friends, probe)
+            .iter()
+            .rfind(|quad| !quad.background.is_transparent())
+            .and_then(|quad| quad.background.as_solid())
+            .map(gpui::Rgba::from)
+    }
+
+    /// The quads painted at the bounds of the parity probe `probe` under the theme `css`, in a text channel or on the
+    /// Friends page, in paint order.
+    #[cfg(feature = "capture")]
+    fn quads_at(css: &'static str, friends: bool, probe: &'static str) -> Vec<gpui::Quad> {
+        use gpui::{TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(move || {
+                let _guard = crate::themes::TestQuickCssGuard::install(css);
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "guilds": [{
+                                "id": "700",
+                                "name": "Guild",
+                                "owner_id": "1",
+                                "channels": [{"id": "701", "type": 0, "name": "general", "position": 0}],
+                                "roles": [{"id": "700", "name": "@everyone", "position": 0, "permissions": "3072"}]
+                            }]
+                        }),
+                    );
+                    root.ready = true;
+                    if friends {
+                        root.select_home(None);
+                    } else {
+                        root.select(700, Some(701));
+                    }
+                    cx.notify();
+                });
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(720.)));
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                crate::parity::clear();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let bounds: std::collections::HashMap<String, [f32; 4]> =
+                    crate::parity::snapshot().into_iter().collect();
+                let (quads, scale) = cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+                let at = bounds[probe];
+                let quads: Vec<gpui::Quad> = quads
+                    .into_iter()
+                    .filter(|quad| {
+                        let b = quad.bounds;
+                        (b.origin.x.as_f32() / scale - at[0]).abs() < 1.5
+                            && (b.origin.y.as_f32() / scale - at[1]).abs() < 1.5
+                            && (b.size.width.as_f32() / scale - at[2]).abs() < 1.5
+                            && (b.size.height.as_f32() / scale - at[3]).abs() < 1.5
+                    })
+                    .collect();
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+                quads
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    /// A header bar takes the fill a theme gives `.container_ybUK7Z.themed_ybUK7Z` (436803), or one of its classes as
+    /// strongly as official's `.theme-dark .themed_ybUK7Z`; the chat below it the fill of `.chatContent_z_gUBg`
+    /// (264141). A transparent one paints nothing of its own.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn the_header_bar_and_the_chat_take_the_fill_a_theme_gives_them() {
+        let near = |a: Option<gpui::Rgba>, b: u32| {
+            let b = gpui::rgba(b);
+            a.is_some_and(|a| {
+                [(a.r, b.r), (a.g, b.g), (a.b, b.b), (a.a, b.a)]
+                    .iter()
+                    .all(|(a, b)| (a - b).abs() < 1.5 / 255.)
+            })
+        };
+        let stock = super::theme().color("--background-base-lower");
+        let dark_plus = ".container_ybUK7Z.themed_ybUK7Z { background: #212121; }";
+        let fill = painted_fill(dark_plus, false, "chat-header");
+        assert!(near(fill, 0x2121_21ff), "chat header bar {fill:?}");
+        let fill = painted_fill(dark_plus, true, "chat-header");
+        assert!(near(fill, 0x2121_21ff), "Friends header bar {fill:?}");
+        // A lone class loses to official's rule.
+        let fill = painted_fill(
+            ".themed_ybUK7Z { background: #ff0000; }",
+            false,
+            "chat-header",
+        );
+        assert!(
+            near(fill, stock),
+            "chat header bar under a lone class {fill:?}"
+        );
+        let fill = painted_fill(
+            ".chatContent_z_gUBg { background: #4a0000; }",
+            false,
+            "chat-content",
+        );
+        assert!(near(fill, 0x4a00_00ff), "chat {fill:?}");
+        let clear = ".bg_Fd0FEH, .themed_ybUK7Z, .chatContent_z_gUBg { background: transparent !important; }";
+        assert_eq!(
+            painted_fill(clear, false, "chat-header"),
+            None,
+            "a cleared header bar"
+        );
+        assert_eq!(
+            painted_fill(clear, false, "chat-content"),
+            None,
+            "a cleared chat"
+        );
+    }
+
+    /// A theme with a rotated horizontal server rail, custom Home divider, inset rounded chat card,
+    /// floating user-controls dock, top-rail account pill and pill composer renders each element with
+    /// the expected GPUI bounds, corner radii and fills, while stock themes omit them.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn inset_chat_card_floating_dock_and_rail_divider_render_expected_quads() {
+        use gpui::{TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        const CSS: &str = r#"
+            :root {
+                --ink: 255 255 255;
+                --base: 31 31 31;
+                --card: 43 43 43;
+                --bubble: 65 65 65;
+                --border: rgba(255, 255, 255, 0.07);
+                --custom-app-top-bar-height: calc(calc(40px * 1.25) + 24px);
+            }
+            .theme-dark, .theme-darker {
+                --background-base-lowest: #1f1f1f !important;
+                --background-base-lower: #1f1f1f !important;
+                --app-frame-border: transparent !important;
+            }
+            #app-mount nav:is([class^="guilds_"], [class*=" guilds_"]) {
+                position: fixed !important;
+                transform: rotate(-90deg);
+                background: transparent !important;
+            }
+            [data-list-id="guildsnav"] > [class*="scroller_"] > [class*="tutorialContainer_"]:has([data-list-item-id="guildsnav___home"])::after {
+                content: "";
+                background: rgb(var(--ink) / 0.2);
+            }
+            :is([class^="chat_"], [class*=" chat_"]),
+            :is([class^="chat_"], [class*=" chat_"]) .container_86es0b {
+                background: rgb(var(--base)) !important;
+            }
+            :is([class^="chat_"], [class*=" chat_"]) > :is([class^="subtitleContainer_"], [class*=" subtitleContainer_"]) > section,
+            :is([class^="chat_"], [class*=" chat_"]) .container_86es0b {
+                border: 0 !important;
+            }
+            :is([class^="chat_"], [class*=" chat_"]) main[class*="chatContent_"] {
+                background: transparent !important;
+                --card-gap: 8px;
+                --card-rb: 12px;
+            }
+            :is([class^="chat_"], [class*=" chat_"]) main[class*="chatContent_"]::before {
+                content: "";
+                bottom: var(--card-gap) !important;
+                border-radius: 12px 12px var(--card-rb) var(--card-rb) !important;
+                background: rgb(var(--card));
+                box-shadow: 0 6px 24px rgba(0, 0, 0, 0.3);
+            }
+            :is([class^="sidebar_"], [class*=" sidebar_"]) > :is([class^="panels_"], [class*=" panels_"]) {
+                background: transparent !important;
+                border: 0 !important;
+                border-radius: 0 !important;
+                bottom: 12px !important;
+            }
+            :is([class^="panels_"], [class*=" panels_"]) [class*="buttons_"]:has(> .audioButtonParent_gKpIZP) {
+                height: 44px;
+                border-radius: 22px;
+                background: rgb(18 18 18 / 0.35) !important;
+                border: 1px solid var(--border);
+                box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+            }
+            :is([class^="accountPopoutButtonWrapper_"], [class*=" accountPopoutButtonWrapper_"]) {
+                position: fixed !important;
+                top: 12px !important;
+                height: 38px !important;
+                border-radius: 19px !important;
+                background: rgb(var(--ink) / 0.05) !important;
+                border: 1px solid var(--border);
+            }
+            main[class*="chatContent_"] > form [class*="channelTextArea_"]::before {
+                content: "";
+                border-radius: 22px;
+                background-color: rgb(var(--bubble) / max(0.94, 0));
+                box-shadow: inset 0 0 0 1px var(--border);
+            }
+            main[class*="chatContent_"] > form [class*="channelTextArea_"] > [class*="scrollableContainer_"] {
+                background-color: transparent !important;
+            }
+        "#;
+
+        let near = |a: gpui::Rgba, b: u32| {
+            let b = gpui::rgba(b);
+            [(a.r, b.r), (a.g, b.g), (a.b, b.b), (a.a, b.a)]
+                .iter()
+                .all(|(x, y)| (x - y).abs() < 2. / 255.)
+        };
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(move || {
+                let _guard = crate::themes::TestQuickCssGuard::install(CSS);
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "guilds": [{
+                                "id": "700",
+                                "name": "Guild",
+                                "owner_id": "1",
+                                "channels": [{"id": "701", "type": 0, "name": "general", "position": 0}],
+                                "roles": [{"id": "700", "name": "@everyone", "position": 0, "permissions": "3072"}]
+                            }]
+                        }),
+                    );
+                    root.ready = true;
+                    root.select(700, Some(701));
+                    cx.notify();
+                });
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(720.)));
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                crate::parity::clear();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+
+                let bounds: std::collections::HashMap<String, [f32; 4]> =
+                    crate::parity::snapshot().into_iter().collect();
+                let (quads, scale) = cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+                let matching = |probe: &str| -> Vec<&gpui::Quad> {
+                    let at = bounds[probe];
+                    quads
+                        .iter()
+                        .filter(|quad| {
+                            let b = quad.bounds;
+                            (b.origin.x.as_f32() / scale - at[0]).abs() < 1.5
+                                && (b.origin.y.as_f32() / scale - at[1]).abs() < 1.5
+                                && (b.size.width.as_f32() / scale - at[2]).abs() < 1.5
+                                && (b.size.height.as_f32() / scale - at[3]).abs() < 1.5
+                        })
+                        .collect()
+                };
+
+                // 1. Vertical rail divider is visible despite `--app-frame-border: transparent`.
+                let div_bounds = bounds["rail-divider"];
+                assert!((div_bounds[2] - 1.).abs() < 0.5 && div_bounds[3] >= 24., "rail-divider {div_bounds:?}");
+                let div_fill = matching("rail-divider")
+                    .into_iter()
+                    .rfind(|q| !q.background.is_transparent())
+                    .and_then(|q| q.background.as_solid())
+                    .map(gpui::Rgba::from)
+                    .expect("rail-divider fill");
+                assert!(near(div_fill, 0xffff_ff33), "rail-divider fill {div_fill:?}");
+
+                // 2. Inset rounded chat card sits 8px above the bottom of chat-content with 12px corners.
+                let content_b = bounds["chat-content"];
+                let card_b = bounds["chat-card"];
+                let gap_bottom = (content_b[1] + content_b[3]) - (card_b[1] + card_b[3]);
+                assert!((gap_bottom - 8.).abs() < 1.5, "chat-card bottom inset {gap_bottom} ({card_b:?} in {content_b:?})");
+                let card_quad = matching("chat-card")
+                    .into_iter()
+                    .rfind(|q| !q.background.is_transparent())
+                    .expect("chat-card quad");
+                let card_fill = gpui::Rgba::from(card_quad.background.as_solid().unwrap());
+                assert!(near(card_fill, 0x2b2b_2bff), "chat-card fill {card_fill:?}");
+                assert!((card_quad.corner_radii.top_left.as_f32() / scale - 12.).abs() < 1.);
+                assert!((card_quad.corner_radii.bottom_right.as_f32() / scale - 12.).abs() < 1.);
+
+                // 3. Floating user-controls dock pill and top-rail account pill are both rendered.
+                let dock_quad = matching("user-controls-dock")
+                    .into_iter()
+                    .rfind(|q| !q.background.is_transparent())
+                    .expect("user-controls-dock quad");
+                assert!((dock_quad.corner_radii.top_left.as_f32() / scale - 22.).abs() < 1.);
+                let account_b = bounds["rail-account-pill"];
+                assert!(account_b[0] > 1000. && account_b[1] < 120., "rail-account-pill {account_b:?}");
+
+                // 4. Composer renders with 22px pill radius and bubble fill.
+                let comp_quad = matching("composer")
+                    .into_iter()
+                    .rfind(|q| !q.background.is_transparent())
+                    .expect("composer quad");
+                let comp_fill = gpui::Rgba::from(comp_quad.background.as_solid().unwrap());
+                assert!(near(comp_fill, 0x4141_41f0), "composer fill {comp_fill:?}");
+                assert!((comp_quad.corner_radii.top_left.as_f32() / scale - 22.).abs() < 1.);
+
+                // 5. Titlebar stays 32px instead of inflating to 74px above the horizontal rail.
+                let title_b = bounds["titlebar"];
+                assert!((title_b[3] - 32.).abs() < 1., "titlebar {title_b:?}");
+
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+
+        // Stock theme has none of the custom chat-card / dock / rail-account probes.
+        assert!(
+            quads_at("", false, "chat-content")
+                .iter()
+                .any(|q| !q.background.is_transparent())
+        );
+    }
+
+    /// A theme that sets only the legacy `--background-modifier-accent`, which nothing official reads, leaves the
+    /// channel list's frame border `--app-frame-border` (795186).
+    #[cfg(feature = "capture")]
+    #[test]
+    fn legacy_modifier_accent_leaves_the_channel_list_border_stock() {
+        let stock = gpui::rgba(super::theme().color("--app-frame-border"));
+        let border = quads_at(
+            ":root { --background-modifier-accent: #ff0000; }",
+            false,
+            "sidebar",
+        )
+        .iter()
+        .rfind(|quad| quad.border_widths.top.0 > 0. && !quad.border_color.is_transparent())
+        .map(|quad| gpui::Rgba::from(quad.border_color))
+        .expect("the channel list's top border");
+        assert!(
+            [
+                (border.r, stock.r),
+                (border.g, stock.g),
+                (border.b, stock.b),
+                (border.a, stock.a)
+            ]
+            .iter()
+            .all(|(a, b)| (a - b).abs() < 1.5 / 255.),
+            "channel list border {border:?}, stock {stock:?}"
+        );
+    }
+
+    /// A probe's text colour, its bounds and the quads painted at them in paint order.
+    #[cfg(feature = "capture")]
+    type ProbeDraw = (Option<[f32; 4]>, [f32; 4], Vec<gpui::Quad>);
+
+    /// Channel 701 with two messages from one author a moment apart, the second grouped under the first, drawn under
+    /// the theme `css`: what each of `probes` drew.
+    #[cfg(feature = "capture")]
+    fn chat_with_messages(css: &'static str, probes: &'static [&'static str]) -> Vec<ProbeDraw> {
+        use gpui::{TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(move || {
+                let _guard = crate::themes::TestQuickCssGuard::install(css);
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "guilds": [{
+                                "id": "700",
+                                "name": "Guild",
+                                "owner_id": "1",
+                                "channels": [{"id": "701", "type": 0, "name": "general", "position": 0}],
+                                "roles": [{"id": "700", "name": "@everyone", "position": 0, "permissions": "68608"}]
+                            }]
+                        }),
+                    );
+                    root.ready = true;
+                    root.select(700, Some(701));
+                    let message = |id: u64, content: &str| {
+                        json!({
+                            "id": id.to_string(), "channel_id": "701", "content": content, "type": 0,
+                            "timestamp": "2026-12-12T10:00:00.000000+00:00",
+                            "author": {"id": "2", "username": "other", "discriminator": "0"},
+                            "attachments": [], "embeds": [], "mentions": [],
+                        })
+                    };
+                    root.stores.load_messages(701, &json!([message(902, "second"), message(901, "first")]));
+                    root.rebuild_rows();
+                    cx.notify();
+                });
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(720.)));
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                crate::parity::clear();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let colours: Vec<_> = probes.iter().map(|probe| crate::parity::text_color(probe)).collect();
+                let bounds: std::collections::HashMap<String, [f32; 4]> =
+                    crate::parity::snapshot().into_iter().collect();
+                let (quads, scale) = cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+                let drawn = probes
+                    .iter()
+                    .zip(colours)
+                    .map(|(probe, colour)| {
+                        let at = bounds.get(*probe).copied().unwrap_or([f32::NAN; 4]);
+                        let quads = quads
+                            .iter()
+                            .filter(|quad| {
+                                let b = quad.bounds;
+                                (b.origin.x.as_f32() / scale - at[0]).abs() < 1.5
+                                    && (b.origin.y.as_f32() / scale - at[1]).abs() < 1.5
+                                    && (b.size.width.as_f32() / scale - at[2]).abs() < 1.5
+                                    && (b.size.height.as_f32() / scale - at[3]).abs() < 1.5
+                            })
+                            .copied()
+                            .collect();
+                        (colour, at, quads)
+                    })
+                    .collect();
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+                drawn
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    /// A local theme with settings gets a cog on its card and one with nothing to set does not; the cog unfolds the
+    /// settings, and a stored colour shows in the setting's swatch.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn a_theme_with_settings_gets_a_cog_that_unfolds_them() {
+        use gpui::{TestAppContext, VisualContext, px, size};
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let _guard = crate::themes::TestQuickCssGuard::install("");
+                let stored = crate::storage::get("custom_themes");
+                // The settings layer fades in on the motion clock, which only moves when told to.
+                super::motion::freeze(Some(0.));
+                let dir = crate::themes::themes_dir().expect("a themes folder");
+                let id = std::process::id();
+                let (with, without) = (format!("cog-{id}.theme.css"), format!("plain-{id}.theme.css"));
+                std::fs::write(
+                    dir.join(&with),
+                    "@property --accent { syntax: '<color>'; inherits: true; initial-value: #112233; \
+                     name: 'Accent'; }\n",
+                )
+                .expect("the theme with a setting");
+                std::fs::write(dir.join(&without), ".x { color: red; }\n").expect("the theme without");
+                crate::themes::reload_all_local();
+                let selector =
+                    |file: &str| -> &'static str { Box::leak(format!("theme-settings-{file}").into_boxed_str()) };
+
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(900.)));
+                root.update(cx, |root, cx| {
+                    root.ready = true;
+                    root.open_settings_page("themes", cx);
+                });
+                cx.run_until_parked();
+                assert!(cx.debug_bounds(selector(&without)).is_none(), "a theme with nothing to set has no cog");
+                assert!(cx.debug_bounds("theme-settings-panel").is_none());
+                let cog = cx.debug_bounds(selector(&with)).expect("the cog");
+                cx.simulate_click(cog.center(), gpui::Modifiers::none());
+                cx.run_until_parked();
+                assert!(cx.debug_bounds("theme-settings-panel").is_some(), "the cog unfolds the settings");
+
+                crate::themes::set_theme_value(&with, "--accent", Some("#00ff00"));
+                for ms in [1000., 3000.] {
+                    super::motion::freeze(Some(ms));
+                    root.update(cx, |_, cx| cx.notify());
+                    cx.run_until_parked();
+                }
+                crate::parity::clear();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let bounds: std::collections::HashMap<String, [f32; 4]> =
+                    crate::parity::snapshot().into_iter().collect();
+                let at = bounds["theme-value-colour"];
+                let (quads, scale) = cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+                let fill = quads
+                    .into_iter()
+                    .filter(|quad| {
+                        let b = quad.bounds;
+                        (b.origin.x.as_f32() / scale - at[0]).abs() < 1.5
+                            && (b.origin.y.as_f32() / scale - at[1]).abs() < 1.5
+                            && (b.size.width.as_f32() / scale - at[2]).abs() < 1.5
+                            && (b.size.height.as_f32() / scale - at[3]).abs() < 1.5
+                    })
+                    .rfind(|quad| !quad.background.is_transparent())
+                    .and_then(|quad| quad.background.as_solid())
+                    .map(gpui::Rgba::from);
+                crate::themes::reset_theme_values(&with);
+                let _ = std::fs::remove_file(dir.join(&with));
+                let _ = std::fs::remove_file(dir.join(&without));
+                crate::themes::reload_all_local();
+                match stored {
+                    Some(stored) => crate::storage::set("custom_themes", stored),
+                    None => crate::storage::remove("custom_themes"),
+                }
+                super::motion::freeze(None);
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+                let fill = fill.expect("the swatch's fill");
+                assert!(
+                    (fill.r - 0.).abs() < 0.01 && (fill.g - 1.).abs() < 0.01 && (fill.b - 0.).abs() < 0.01,
+                    "swatch {fill:?}"
+                );
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// A link typed into a theme setting's text box one character at a time is stored once, on Enter, so the theme
+    /// compiles once and not on every key; leaving the box afterwards stores nothing new, a box only clicked into and
+    /// left stores nothing, so the theme's own link isn't pinned, and a link typed and left without Enter is stored.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn a_typed_theme_value_is_stored_on_enter_not_on_every_key() {
+        use gpui::{TestAppContext, VisualContext, px, size};
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let _guard = crate::themes::TestQuickCssGuard::install("");
+                let stored = crate::storage::get("custom_themes");
+                super::motion::freeze(Some(0.));
+                let dir = crate::themes::themes_dir().expect("a themes folder");
+                let file = format!("typed-link-{}.theme.css", std::process::id());
+                std::fs::write(
+                    dir.join(&file),
+                    "@property --picture { syntax: '<url>'; inherits: true; initial-value: url(\"data:,\"); \
+                     name: 'Picture'; }\n\
+                     @property --logo { syntax: '<url>'; inherits: true; \
+                     initial-value: url(\"https://example.org/a.png\"); name: 'Logo'; }\n",
+                )
+                .expect("the theme file");
+                crate::themes::reload_all_local();
+                let value_of = |property: &str| {
+                    crate::themes::config_snapshot()
+                        .theme_values
+                        .get(&file)
+                        .and_then(|values| values.get(property).cloned())
+                };
+                let picture = || value_of("--picture");
+
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(900.)));
+                // A box hears that it lost the focus only in the active window.
+                cx.update(|window, _| window.activate_window());
+                root.update(cx, |root, cx| {
+                    root.ready = true;
+                    root.open_settings_page("themes", cx);
+                });
+                cx.run_until_parked();
+                let cog: &'static str = Box::leak(format!("theme-settings-{file}").into_boxed_str());
+                let cog = cx.debug_bounds(cog).expect("the cog");
+                cx.simulate_click(cog.center(), gpui::Modifiers::none());
+                cx.run_until_parked();
+                let click = |cx: &mut gpui::VisualTestContext, at: gpui::Point<gpui::Pixels>| {
+                    cx.simulate_click(at, gpui::Modifiers::none());
+                    cx.run_until_parked();
+                };
+                // The box loses the focus, as when another control takes it; the blur reaches its listener at the
+                // next frame.
+                let leave = |cx: &mut gpui::VisualTestContext| {
+                    cx.update(|window, cx| window.blur(cx));
+                    cx.run_until_parked();
+                    root.update(cx, |_, cx| cx.notify());
+                    cx.run_until_parked();
+                };
+
+                // Both before anything is stored, which would move the logo's box.
+                let before = crate::themes::generation();
+                let logo = cx.debug_bounds("theme-value-text---logo").expect("the logo's text box").center();
+                click(cx, logo);
+                leave(cx);
+                let only_clicked = (value_of("--logo"), crate::themes::generation() - before);
+                click(cx, logo);
+                cx.simulate_input("x");
+                cx.run_until_parked();
+                leave(cx);
+                let typed_and_left = (value_of("--logo").is_some(), crate::themes::generation() - before);
+
+                // The blank picture shows as an empty link.
+                let text = cx.debug_bounds("theme-value-text---picture").expect("the link's text box");
+                click(cx, text.center());
+
+                let before = crate::themes::generation();
+                for c in "https://example.org/b.png".chars() {
+                    cx.simulate_input(&c.to_string());
+                }
+                cx.run_until_parked();
+                let while_typing = (picture(), crate::themes::generation() - before);
+                cx.simulate_keystrokes("enter");
+                cx.run_until_parked();
+                let on_enter = (picture(), crate::themes::generation() - before);
+                leave(cx);
+                let after_leaving = (picture(), crate::themes::generation() - before);
+
+                crate::themes::reset_theme_values(&file);
+                let _ = std::fs::remove_file(dir.join(&file));
+                crate::themes::reload_all_local();
+                match stored {
+                    Some(stored) => crate::storage::set("custom_themes", stored),
+                    None => crate::storage::remove("custom_themes"),
+                }
+                super::motion::freeze(None);
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+                let want = Some("url(\"https://example.org/b.png\")".to_owned());
+                assert_eq!(only_clicked, (None, 0), "a box only clicked into stores nothing");
+                assert_eq!(typed_and_left, (true, 1), "a link typed and left is stored as its box loses the focus");
+                assert_eq!(while_typing, (None, 0), "nothing is stored while typing");
+                assert_eq!(on_enter, (want.clone(), 1), "Enter stores the link and compiles once");
+                assert_eq!(after_leaving, (want, 1), "leaving the box stores nothing new");
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// A theme's rule as strong as official's `.cozy_2i8Bfm .timestamp_2i8Bfm` colours a message's header timestamp.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn a_header_timestamp_takes_the_colour_a_theme_gives_it() {
+        let css = ".visual-refresh .cozy_2i8Bfm .timestamp_2i8Bfm { color: #bb86fc; }";
+        let drawn = chat_with_messages(css, &["message-timestamp"]);
+        let colour = drawn[0].0.expect("the first message's timestamp");
+        let want = gpui::rgba(0xbb86_fcff);
+        assert!(
+            colour
+                .iter()
+                .zip([want.r, want.g, want.b, want.a])
+                .all(|(a, b)| (a - b).abs() < 1.5 / 255.),
+            "header timestamp {colour:?}"
+        );
+    }
+
+    /// The selected Friends link takes the fill a theme gives the list item's selected class (`.selected_nl_k3a`,
+    /// 884848), as strong as official's own rule.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn the_selected_friends_link_takes_the_fill_a_theme_gives_it() {
+        let fill = painted_fill(
+            ".selected_nl_k3a { background-color: #302f2f; }",
+            true,
+            "friends-link",
+        );
+        let want = gpui::rgba(0x302f_2fff);
+        assert!(
+            fill.is_some_and(|fill| {
+                [
+                    (fill.r, want.r),
+                    (fill.g, want.g),
+                    (fill.b, want.b),
+                    (fill.a, want.a),
+                ]
+                .iter()
+                .all(|(a, b)| (a - b).abs() < 1.5 / 255.)
+            }),
+            "selected Friends link {fill:?}"
+        );
+    }
+
+    /// A theme's `.messageContent_2i8Bfm` fill puts a message's text on a card with its corners, as wide as the text
+    /// (Dark+).
+    #[cfg(feature = "capture")]
+    #[test]
+    fn a_message_card_takes_the_fill_and_corners_a_theme_gives_it() {
+        let css = ".contents_2i8Bfm .messageContent_2i8Bfm {
+                background-color: #302f2f; max-width: 650px; padding: 8px; border-radius: 15px;
+            }";
+        let drawn = chat_with_messages(css, &["message-text"]);
+        let (_, bounds, quads) = &drawn[0];
+        let card = quads
+            .iter()
+            .rfind(|quad| !quad.background.is_transparent())
+            .expect("the card behind the text");
+        let fill = card
+            .background
+            .as_solid()
+            .map(gpui::Rgba::from)
+            .expect("a solid card");
+        let want = gpui::rgba(0x302f_2fff);
+        assert!(
+            [
+                (fill.r, want.r),
+                (fill.g, want.g),
+                (fill.b, want.b),
+                (fill.a, want.a)
+            ]
+            .iter()
+            .all(|(a, b)| (a - b).abs() < 1.5 / 255.),
+            "card {fill:?}"
+        );
+        let scale = card.bounds.size.width.as_f32() / bounds[2];
+        assert!(
+            (card.corner_radii.top_left.as_f32() / scale - 15.).abs() < 0.5,
+            "card corners {card:?}"
+        );
+        assert!(
+            bounds[2] < 200.,
+            "a card as wide as a short text, not the chat: {bounds:?}"
+        );
+    }
+
+    /// The composer's box and the text area box inside it take the fills a theme gives `.channelTextArea_z_gUBg`
+    /// (264141) and `.scrollableContainer_2x8-Qn` (962953); a box the theme fills alone keeps the stock text area.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn the_composer_takes_the_fills_a_theme_gives_it() {
+        let near = |a: Option<gpui::Rgba>, b: gpui::Rgba| {
+            a.is_some_and(|a| {
+                [(a.r, b.r), (a.g, b.g), (a.b, b.b), (a.a, b.a)]
+                    .iter()
+                    .all(|(a, b)| (a - b).abs() < 1.5 / 255.)
+            })
+        };
+        let dark_plus = ".form_z_gUBg .channelTextArea_z_gUBg { background-color: transparent; }
+            .scrollableContainer_2x8-Qn { background-color: #302f2f; }";
+        assert_eq!(
+            painted_fill(dark_plus, false, "composer"),
+            None,
+            "a clear composer box"
+        );
+        let area = painted_fill(dark_plus, false, "composer-text-area");
+        assert!(near(area, gpui::rgba(0x302f_2fff)), "text area {area:?}");
+        let outer_only = ".channelTextArea_2x8-Qn { background-color: #ff0000; }";
+        let outer = painted_fill(outer_only, false, "composer");
+        assert!(
+            near(outer, gpui::rgba(0xff00_00ff)),
+            "composer box {outer:?}"
+        );
+        let area = painted_fill(outer_only, false, "composer-text-area");
+        let stock = gpui::rgba(super::theme().color("--chat-background-default"));
+        assert!(near(area, stock), "text area {area:?}, stock {stock:?}");
+    }
+
+    /// A message's header timestamp takes the `--chat-text-muted` a theme sets (`.cozy_2i8Bfm .timestamp_2i8Bfm`,
+    /// 738015), not the channel list's `--channels-default`.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn a_header_timestamp_takes_the_chat_muted_text_colour() {
+        let css = ":root { --chat-text-muted: #ff0000; --channels-default: #00ff00; }";
+        let drawn = chat_with_messages(css, &["message-timestamp"]);
+        let colour = drawn[0].0.expect("the first message's timestamp");
+        assert!(
+            colour
+                .iter()
+                .zip([1., 0., 0., 1.])
+                .all(|(a, b)| (a - b).abs() < 1.5 / 255.),
+            "header timestamp {colour:?}"
+        );
+    }
+
+    /// The `--chat-text-muted` a theme declares for the header timestamp goes through the saturation setting as `color`
+    /// does, and is left out while theme overrides are suspended for the login screen.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn a_header_timestamps_theme_colour_follows_saturation_and_suspension() {
+        use std::sync::atomic::Ordering;
+
+        let _guard =
+            crate::themes::TestQuickCssGuard::install(":root { --chat-text-muted: #ff0000; }");
+        assert_eq!(
+            super::theme_declared_at("--chat-text-muted", 1.),
+            Some(gpui::rgba(0xff00_00ff))
+        );
+        // The saturation as a value, not the setting other tests' windows set at the start of every frame.
+        let grey = super::theme_declared_at("--chat-text-muted", 0.)
+            .expect("the declared colour at saturation 0");
+        assert!(
+            (grey.r - grey.g).abs() < 0.01 && (grey.g - grey.b).abs() < 0.01,
+            "desaturated {grey:?}"
+        );
+        let was = super::THEME_OVERRIDES_SUSPENDED.swap(true, Ordering::Relaxed);
+        let suspended = super::theme_declared_at("--chat-text-muted", 1.);
+        super::THEME_OVERRIDES_SUSPENDED.store(was, Ordering::Relaxed);
+        assert_eq!(suspended, None, "suspended for the login screen");
+    }
+
+    /// The text colours of channel 802's name at rest and hovered and of the selected channel 801's name under the
+    /// theme `css`.
+    #[cfg(feature = "capture")]
+    fn channel_name_colours(css: &'static str) -> ([f32; 4], [f32; 4], [f32; 4]) {
+        use gpui::{Modifiers, TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(move || {
+                let _guard = crate::themes::TestQuickCssGuard::install(css);
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "guilds": [{
+                                "id": "800",
+                                "name": "Name Guild",
+                                "owner_id": "1",
+                                "channels": [
+                                    {"id": "801", "type": 0, "name": "general", "position": 0},
+                                    {"id": "802", "type": 0, "name": "second", "position": 1}
+                                ],
+                                "roles": [
+                                    {"id": "800", "name": "@everyone", "position": 0, "permissions": "1049600"}
+                                ],
+                                "members": [{"user": {"id": "1", "username": "user_1"}, "roles": []}]
+                            }]
+                        }),
+                    );
+                    root.ready = true;
+                    root.select(800, Some(801));
+                    cx.notify();
+                });
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(720.)));
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                crate::parity::clear();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let rest = crate::parity::text_color("channel-row-name").expect("the second channel's name");
+                let selected = crate::parity::text_color("channel-selected-name").expect("the selected name");
+                let _ = crate::parity::snapshot();
+                let row = root
+                    .update(cx, |root, _| root.tip_anchors.borrow().get("capture-channel-802").copied())
+                    .expect("the second channel's row");
+                crate::parity::clear();
+                cx.simulate_mouse_move(row.center(), None, Modifiers::none());
+                cx.run_until_parked();
+                let hovered = crate::parity::text_color("channel-row-name").expect("the hovered name");
+                let _ = crate::parity::snapshot();
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+                (rest, selected, hovered)
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    /// A theme's `.name_TNyK-N` and `.modeSelected_TNyK-N .name_TNyK-N` colour a channel's name at rest and selected,
+    /// as strongly as official's own rules (f4b2f93f); official's hover rule is stronger than the first, and a
+    /// theme's `.wrapper_TNyK-N:hover .name_TNyK-N` as strong.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn channel_names_take_the_colours_a_theme_gives_them() {
+        let is = |got: [f32; 4], want: gpui::Rgba| {
+            [want.r, want.g, want.b, want.a]
+                .iter()
+                .zip(got)
+                .all(|(want, got)| (want - got).abs() < 0.01)
+        };
+        let hover = gpui::rgba(super::theme().color("--interactive-text-hover"));
+        let (rest, selected, hovered) = channel_name_colours(
+            ".name_TNyK-N { color: #bb86fc; } .modeSelected_TNyK-N .name_TNyK-N { color: #cdaef3; }",
+        );
+        assert!(is(rest, gpui::rgba(0xbb86_fcff)), "name at rest {rest:?}");
+        assert!(
+            is(selected, gpui::rgba(0xcdae_f3ff)),
+            "selected name {selected:?}"
+        );
+        assert!(
+            is(hovered, hover),
+            "hovered name {hovered:?}, stock {hover:?}"
+        );
+        let (_, _, hovered) =
+            channel_name_colours(".wrapper_TNyK-N:hover .name_TNyK-N { color: #ff0000; }");
+        assert!(
+            is(hovered, gpui::rgba(0xff00_00ff)),
+            "hovered name under a hover rule {hovered:?}"
+        );
+    }
+
+    /// A hovered channel name keeps official's `--interactive-text-hover` (`.wrapper_TNyK-N:hover .name_TNyK-N`,
+    /// f4b2f93f) under a theme that sets only the legacy `--interactive-hover`, which nothing official reads.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn a_hovered_channel_name_ignores_the_legacy_hover_colour() {
+        use gpui::{Modifiers, TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let stock = gpui::rgba(super::theme().color("--interactive-text-hover"));
+                let _guard = crate::themes::TestQuickCssGuard::install(":root { --interactive-hover: #ff0000; }");
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "guilds": [{
+                                "id": "800",
+                                "name": "Hover Guild",
+                                "owner_id": "1",
+                                "channels": [
+                                    {"id": "801", "type": 0, "name": "general", "position": 0},
+                                    {"id": "802", "type": 0, "name": "second", "position": 1}
+                                ],
+                                "roles": [
+                                    {"id": "800", "name": "@everyone", "position": 0, "permissions": "1049600"}
+                                ],
+                                "members": [{"user": {"id": "1", "username": "user_1"}, "roles": []}]
+                            }]
+                        }),
+                    );
+                    root.ready = true;
+                    root.select(800, Some(801));
+                    cx.notify();
+                });
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(720.)));
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let row = root
+                    .update(cx, |root, _| root.tip_anchors.borrow().get("capture-channel-802").copied())
+                    .expect("the second channel's row");
+                crate::parity::clear();
+                cx.simulate_mouse_move(row.center(), None, Modifiers::none());
+                cx.run_until_parked();
+                let name = crate::parity::text_color("channel-row-name").expect("the hovered channel name");
+                let _ = crate::parity::snapshot();
+                assert!(
+                    [stock.r, stock.g, stock.b, stock.a]
+                        .iter()
+                        .zip(name)
+                        .all(|(want, got)| (want - got).abs() < 0.01),
+                    "hovered name {name:?}, stock {stock:?}"
+                );
+
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// A theme that sets only the legacy `--background-secondary-alt` / `--background-tertiary` leaves the window fill
+    /// under the server list stock: the official `--background-base-lowest` and `--app-frame-background` (952007)
+    /// never read them.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn legacy_background_names_leave_the_window_fill_stock() {
+        use gpui::{TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let stock = gpui::rgba(super::theme().color("--background-base-lowest"));
+                let _guard = crate::themes::TestQuickCssGuard::install(
+                    ":root { --background-solid: #161921; }
+                     .theme-dark { --background-secondary-alt: var(--background-solid); --background-tertiary: var(--background-solid); }",
+                );
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "guilds": []
+                        }),
+                    );
+                    root.ready = true;
+                    root.select_home(None);
+                    cx.notify();
+                });
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(720.)));
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                crate::parity::clear();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let bounds: std::collections::HashMap<String, [f32; 4]> =
+                    crate::parity::snapshot().into_iter().collect();
+                let (quads, scale) = cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+                let window_fill = bounds["app-bg"];
+                let fill = quads
+                    .iter()
+                    .filter(|quad| {
+                        let b = quad.bounds;
+                        (b.origin.x.as_f32() / scale - window_fill[0]).abs() < 1.5
+                            && (b.origin.y.as_f32() / scale - window_fill[1]).abs() < 1.5
+                            && (b.size.width.as_f32() / scale - window_fill[2]).abs() < 1.5
+                            && (b.size.height.as_f32() / scale - window_fill[3]).abs() < 1.5
+                    })
+                    .rfind(|quad| !quad.background.is_transparent())
+                    .and_then(|quad| quad.background.as_solid())
+                    .map(gpui::Rgba::from)
+                    .expect("the window fill");
+                let near = |a: gpui::Rgba, b: gpui::Rgba| {
+                    [(a.r, b.r), (a.g, b.g), (a.b, b.b), (a.a, b.a)]
+                        .iter()
+                        .all(|(a, b)| (a - b).abs() < 1.5 / 255.)
+                };
+                assert!(near(fill, stock), "window fill {fill:?}, stock {stock:?}");
+                assert!(bounds.contains_key("rail"), "the server list is drawn");
+
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// A theme that does not float the panels still gives the account panel, the channel list and the server list
+    /// the fill, corner and border of its `.panels_pog62O`, `.sidebarList_pog62O` and `.guilds_pog62O` rules (795186).
+    #[cfg(feature = "capture")]
+    #[test]
+    fn frame_rules_draw_without_floating_panels() {
+        use gpui::{TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let _guard = crate::themes::TestQuickCssGuard::install(
+                    ".panels_pog62O { background: rgba(16, 32, 48, 0.5); border: 2px solid #bb86fc; border-radius: 0; }
+                     .sidebarList_pog62O { background-color: #304050; border: none; border-top-left-radius: 10px; }
+                     .guilds_pog62O { background-color: #506070; }",
+                );
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "guilds": []
+                        }),
+                    );
+                    root.ready = true;
+                    root.select_home(None);
+                    cx.notify();
+                });
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(720.)));
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                crate::parity::clear();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let bounds: std::collections::HashMap<String, [f32; 4]> =
+                    crate::parity::snapshot().into_iter().collect();
+                let (quads, scale) = cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+                // The fill and the border of a box can be painted as separate quads.
+                let at_bounds = |rect: [f32; 4]| {
+                    quads.iter().filter(move |quad| {
+                        let b = quad.bounds;
+                        (b.origin.x.as_f32() / scale - rect[0]).abs() < 1.5
+                            && (b.origin.y.as_f32() / scale - rect[1]).abs() < 1.5
+                            && (b.size.width.as_f32() / scale - rect[2]).abs() < 1.5
+                            && (b.size.height.as_f32() / scale - rect[3]).abs() < 1.5
+                    })
+                };
+                let at = |rect: [f32; 4]| {
+                    at_bounds(rect)
+                        .rfind(|quad| !quad.background.is_transparent())
+                        .cloned()
+                };
+                let border_at = |rect: [f32; 4]| {
+                    at_bounds(rect)
+                        .rfind(|quad| quad.border_widths.top.as_f32() > 0.)
+                        .cloned()
+                };
+                let solid = |quad: &gpui::Quad| gpui::Rgba::from(quad.background.as_solid().expect("a solid fill"));
+                let near = |got: gpui::Rgba, want: [f32; 4]| {
+                    [got.r * 255., got.g * 255., got.b * 255., got.a]
+                        .iter()
+                        .zip(want)
+                        .all(|(got, want)| (got - want).abs() < if want <= 1. { 0.02 } else { 1. })
+                };
+
+                let panel = at(bounds["user-panel"]).expect("the account panel's fill");
+                assert!(near(solid(&panel), [16., 32., 48., 0.5]), "{:?}", solid(&panel));
+                assert_eq!(panel.corner_radii.top_left.as_f32(), 0.);
+                let edge = border_at(bounds["user-panel"]).expect("the account panel's border");
+                assert_eq!(edge.border_widths.top.as_f32() / scale, 2.);
+                assert!(near(gpui::Rgba::from(edge.border_color), [187., 134., 252., 1.]));
+
+                let list = at(bounds["sidebar"]).expect("the channel list's fill");
+                assert!(near(solid(&list), [48., 64., 80., 1.]), "{:?}", solid(&list));
+                assert_eq!(list.border_widths.top.as_f32(), 0.);
+                assert_eq!(list.border_widths.left.as_f32(), 0.);
+                assert_eq!(list.corner_radii.top_left.as_f32() / scale, 10.);
+
+                let rail = bounds["rail"];
+                assert!(
+                    quads.iter().any(|quad| {
+                        (quad.bounds.origin.x.as_f32() / scale - rail[0]).abs() < 1.5
+                            && (quad.bounds.size.width.as_f32() / scale - rail[2]).abs() < 1.5
+                            && quad.background.as_solid().is_some_and(|fill| {
+                                near(gpui::Rgba::from(fill), [80., 96., 112., 1.])
+                            })
+                    }),
+                    "the server list's fill"
+                );
+
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// A home link row carries the colour its text and icon inherit: `--text-muted`, or `--text-default` when selected
+    /// (`.interactive_zln_tS`, `.interactiveSelected_zln_tS`, module 834050).
+    #[cfg(feature = "capture")]
+    #[test]
+    fn home_link_rows_carry_the_official_text_colour() {
+        use gpui::{TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) =
+                    app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "guilds": []
+                        }),
+                    );
+                    root.ready = true;
+                    root.select_home(None);
+                    cx.notify();
+                });
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(720.)));
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                crate::parity::clear();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let row = crate::parity::text_color("dm-item").expect("an unselected home link");
+                let selected =
+                    crate::parity::text_color("friends-link").expect("the selected Friends link");
+                let _ = crate::parity::snapshot();
+                let same = |got: [f32; 4], token: &str| {
+                    let want = super::color(token);
+                    [want.r, want.g, want.b, want.a]
+                        .iter()
+                        .zip(got)
+                        .all(|(want, got)| (want - got).abs() < 0.01)
+                };
+                assert!(same(row, "--text-muted"), "{row:?}");
+                assert!(same(selected, "--text-default"), "{selected:?}");
+
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// A theme's `.linkButtonIcon_zln_tS path { color }` colours the Home link icons and leaves the row's text alone
+    /// (Dark+ gives them its accent this way).
+    #[cfg(feature = "capture")]
+    #[test]
+    fn home_link_icons_take_the_colour_a_theme_gives_their_path() {
+        use gpui::{TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let _guard = crate::themes::TestQuickCssGuard::install(
+                    ":root { --darkplus-sec: #bb86fc; } .linkButtonIcon_zln_tS path { color: var(--darkplus-sec); }",
+                );
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "guilds": []
+                        }),
+                    );
+                    root.ready = true;
+                    root.select_home(None);
+                    cx.notify();
+                });
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(720.)));
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                crate::parity::clear();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let icon = crate::parity::text_color("home-link-icon").expect("a home link icon");
+                let selected = crate::parity::text_color("friends-link").expect("the selected Friends link");
+                let _ = crate::parity::snapshot();
+                let near = |got: [f32; 4], want: [f32; 4]| got.iter().zip(want).all(|(got, want)| (got - want).abs() < 0.01);
+                assert!(near(icon, [187. / 255., 134. / 255., 252. / 255., 1.]), "{icon:?}");
+                let text = super::color("--text-default");
+                assert!(near(selected, [text.r, text.g, text.b, text.a]), "{selected:?}");
+
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn the_attach_plus_takes_the_colour_a_theme_gives_the_composer_button_or_its_svg() {
+        use gpui::{Entity, IntoElement, Render, TestAppContext, Window, div, prelude::*};
+
+        struct Host {
+            root: Entity<super::Root>,
+        }
+
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                let composer = self
+                    .root
+                    .update(cx, |root, cx| root.composer_bar(cx).into_any_element());
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .justify_end()
+                    .child(composer)
+            }
+        }
+
+        let plus = |css: &'static str| {
+            std::thread::Builder::new()
+                .stack_size(128 << 20)
+                .spawn(move || {
+                    let _guard = crate::themes::TestQuickCssGuard::install(css);
+                    let mut app = TestAppContext::single();
+                    let (requests, _queue) = crate::net::request_channel();
+                    let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                    let root = app.new(|cx| super::Root::new(requests, updates, cx));
+                    root.update(&mut app, |root, cx| {
+                        root.channel = Some(42);
+                        cx.notify();
+                    });
+                    crate::parity::clear();
+                    let shown = root.clone();
+                    let (_host, cx) = app.add_window_view(|_, cx| {
+                        cx.observe(&shown, |_, _, cx| cx.notify()).detach();
+                        Host { root: shown }
+                    });
+                    cx.run_until_parked();
+                    let plus = crate::parity::text_color("composer-attach-icon")
+                        .expect("the attach button's plus");
+                    let _ = crate::parity::snapshot();
+                    app.update(|cx| cx.quit());
+                    app.run_until_parked();
+                    plus
+                })
+                .unwrap()
+                .join()
+                .unwrap()
+        };
+        let near = |got: [f32; 4], want: [f32; 4]| {
+            got.iter()
+                .zip(want)
+                .all(|(got, want)| (got - want).abs() < 0.01)
+        };
+        // Dark+: `.buttonWrapper_hfM7yP svg { color }` reaches the plus; its own `fill` loses to official's
+        // `.attachButton_7TM4SO .attachButtonPlus_7TM4SO { fill: currentColor !important }`.
+        let tinted = plus(
+            ":root { --darkplus-sec: #bb86fc; } .buttonWrapper_hfM7yP svg { color: var(--darkplus-sec); }",
+        );
+        assert!(
+            near(tinted, [187. / 255., 134. / 255., 252. / 255., 1.]),
+            "{tinted:?}"
+        );
+        // `.button_hfM7yP { color }` reaches it at rest.
+        let boxed = plus(".button_hfM7yP { color: #bb86fc; }");
+        assert!(
+            near(boxed, [187. / 255., 134. / 255., 252. / 255., 1.]),
+            "{boxed:?}"
+        );
+        let stock = plus(".attachButtonPlus_7TM4SO { fill: #bb86fc; }");
+        let text = super::color("--interactive-text-default");
+        assert!(near(stock, [text.r, text.g, text.b, text.a]), "{stock:?}");
+    }
+
+    /// The Family Center row's close button ends 24px inside the row: the link's `--space-16` end padding plus the
+    /// button's own `--space-xs` (`.closeButton_zln_tS`, module 375341 `pt`).
+    #[cfg(feature = "capture")]
+    #[test]
+    fn family_center_close_button_keeps_the_link_end_padding() {
+        use gpui::{TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) =
+                    app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "guilds": []
+                        }),
+                    );
+                    root.stores.account.nsfw_allowed = true;
+                    root.setting_choices
+                        .insert("family_center_enabled", super::settings::Choice::On(true));
+                    root.ready = true;
+                    root.select_home(None);
+                    cx.notify();
+                });
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(720.)));
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                crate::parity::clear();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let bounds: std::collections::HashMap<String, [f32; 4]> =
+                    crate::parity::snapshot().into_iter().collect();
+                let row = bounds["home-link-family-center"];
+                // The probe wraps the 18px button and its 8px end inset.
+                let close = bounds["family-center-close"];
+                assert!(
+                    ((row[0] + row[2]) - (close[0] + close[2]) - 16.).abs() <= 0.5,
+                    "the close button {close:?} keeps the row's 16px end padding {row:?}"
+                );
+
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn minimum_sidebar_keeps_message_requests_search_and_voice_timer_inside_bounds() {
+        use gpui::{TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+        let _themes = crate::themes::test_theme_lock();
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+
+                let mut private_channels = Vec::new();
+                for i in 0..74u64 {
+                    private_channels.push(json!({
+                        "id": (10_000 + i).to_string(),
+                        "type": 1,
+                        "is_message_request": true,
+                        "recipients": [{
+                            "id": (20_000 + i).to_string(),
+                            "username": format!("req_{i}")
+                        }]
+                    }));
+                }
+                let start_sec = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs()
+                    .saturating_sub(3665);
+
+                let snapshot = |root: &gpui::Entity<super::Root>, cx: &mut gpui::VisualTestContext| {
+                    root.update(cx, |_, cx| cx.notify());
+                    cx.run_until_parked();
+                    crate::parity::clear();
+                    root.update(cx, |_, cx| cx.notify());
+                    cx.run_until_parked();
+                    crate::parity::snapshot()
+                        .into_iter()
+                        .collect::<std::collections::HashMap<String, [f32; 4]>>()
+                };
+
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {
+                                "id": "1",
+                                "username": "jibby",
+                                "global_name": "JibbyTest"
+                            },
+                            "private_channels": private_channels,
+                            "guilds": [{
+                                "id": "500",
+                                "name": "Narrow Guild",
+                                "owner_id": "1",
+                                "channels": [
+                                    {"id": "501", "type": 0, "name": "general-chat-long-name", "position": 0},
+                                    {"id": "502", "type": 2, "name": "Cetti's Channel Long Voice Name", "position": 1}
+                                ],
+                                "roles": [
+                                    {"id": "500", "name": "@everyone", "position": 0, "permissions": "1049600"}
+                                ],
+                                "members": [
+                                    {"user": {"id": "1", "username": "jibby"}, "roles": []},
+                                    {"user": {"id": "2", "username": "friend"}, "roles": []}
+                                ],
+                                "voice_states": [
+                                    {"guild_id": "500", "channel_id": "502", "user_id": "1", "session_id": "s1"},
+                                    {"guild_id": "500", "channel_id": "502", "user_id": "2", "session_id": "s2"}
+                                ]
+                            }]
+                        }),
+                    );
+                    root.stores.dispatch(
+                        "VOICE_CHANNEL_START_TIME_UPDATE",
+                        &json!({
+                            "id": "502",
+                            "guild_id": "500",
+                            "voice_start_time": start_sec
+                        }),
+                    );
+                    root.ready = true;
+                    root.sidebar_width_combined = 264.;
+                    root.select_home(None);
+                    cx.notify();
+                });
+
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(940.), px(500.)));
+                let home_bounds = snapshot(&root, cx);
+
+                let sidebar = home_bounds["sidebar"];
+                let sidebar_right = sidebar[0] + sidebar[2];
+                let mr_label = home_bounds["message-requests-label"];
+                let mr_badge = home_bounds["message-requests-badge"];
+                assert!(
+                    mr_label[0] + mr_label[2] <= mr_badge[0] + 0.5,
+                    "message-requests label {mr_label:?} overlaps badge {mr_badge:?}"
+                );
+                assert!(
+                    mr_badge[0] >= sidebar[0] && mr_badge[0] + mr_badge[2] <= sidebar_right + 0.5,
+                    "message-requests badge {mr_badge:?} overflows sidebar {sidebar:?}"
+                );
+
+                let find_btn = home_bounds["find-button"];
+                let find_lbl = home_bounds["find-button-label"];
+                assert!(
+                    find_lbl[0] >= find_btn[0] + 11.5
+                        && find_lbl[0] + find_lbl[2] <= find_btn[0] + find_btn[2] - 11.5,
+                    "find-button label {find_lbl:?} lacks horizontal padding inside {find_btn:?}"
+                );
+                assert!(
+                    find_btn[0] + find_btn[2] <= sidebar_right + 0.5,
+                    "find-button {find_btn:?} overflows sidebar {sidebar:?}"
+                );
+
+                // Switch to the guild with a long connected voice channel + elapsed timer.
+                root.update(cx, |root, cx| {
+                    root.select(500, Some(501));
+                    cx.notify();
+                });
+                let guild_bounds = snapshot(&root, cx);
+
+                let g_sidebar = guild_bounds["sidebar"];
+                let g_sidebar_right = g_sidebar[0] + g_sidebar[2];
+                let vc_name = guild_bounds["voice-channel-name"];
+                let vc_timer = guild_bounds["voice-channel-timer"];
+                assert!(
+                    vc_name[0] + vc_name[2] + 8. <= vc_timer[0] + 0.5,
+                    "voice channel name {vc_name:?} abuts timer {vc_timer:?}"
+                );
+                assert!(
+                    vc_timer[0] + vc_timer[2] <= g_sidebar_right + 0.5,
+                    "voice channel timer {vc_timer:?} overflows sidebar {g_sidebar:?}"
+                );
+
+                // A sidebar resize drag never opens a voice member's hover card, and closes an open one.
+                let friend = super::voice_user_popout::VoiceUserTarget {
+                    guild: 500,
+                    channel: 502,
+                    user: 2,
+                };
+                let hover = |root: &gpui::Entity<super::Root>,
+                             cx: &mut gpui::VisualTestContext,
+                             resizing: bool| {
+                    root.update(cx, |root, cx| {
+                        root.sidebar_resizing = resizing.then_some((264., 264.));
+                        root.voice_row_hover(friend, true, cx);
+                    });
+                    cx.executor().advance_clock(std::time::Duration::from_millis(
+                        super::voice_user_popout::OPEN_AFTER + 50,
+                    ));
+                    cx.run_until_parked();
+                    root.update(cx, |root, _| root.voice_popout_user())
+                };
+                let close = |root: &gpui::Entity<super::Root>, cx: &mut gpui::VisualTestContext| {
+                    root.update(cx, |root, cx| {
+                        root.voice_row_hover(friend, false, cx);
+                        root.voice_hover_dismiss(cx);
+                        root.sidebar_resizing = None;
+                    });
+                    cx.run_until_parked();
+                };
+                assert_eq!(hover(&root, cx, false), Some(2), "without a drag the card opens");
+                close(&root, cx);
+                assert_eq!(hover(&root, cx, true), None, "a drag keeps the card shut");
+                close(&root, cx);
+                assert_eq!(hover(&root, cx, false), Some(2));
+                root.update(cx, |root, cx| {
+                    root.sidebar_resizing = Some((264., 264.));
+                    root.sidebar_resize_move(
+                        &gpui::MouseMoveEvent {
+                            position: gpui::point(px(300.), px(200.)),
+                            pressed_button: Some(gpui::MouseButton::Left),
+                            modifiers: gpui::Modifiers::none(),
+                        },
+                        cx,
+                    );
+                    assert_eq!(root.voice_popout_user(), None, "the drag closes the open card");
+                    root.sidebar_resizing = None;
+                });
+
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn focused_call_strip_fits_inside_call_area_across_window_and_sidebar_sizes() {
+        use gpui::{TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+
+                let mut members = Vec::new();
+                let mut voice_states = Vec::new();
+                for i in 1..=14u64 {
+                    members.push(json!({
+                        "user": {
+                            "id": i.to_string(),
+                            "username": format!("caller_{i}"),
+                            "global_name": format!("Caller {i}")
+                        },
+                        "roles": []
+                    }));
+                    voice_states.push(json!({
+                        "guild_id": "700",
+                        "channel_id": "701",
+                        "user_id": i.to_string(),
+                        "session_id": format!("sess-{i}"),
+                        "self_stream": i <= 3
+                    }));
+                }
+
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "caller_1", "global_name": "Caller 1"},
+                            "guilds": [{
+                                "id": "700",
+                                "name": "Call Guild",
+                                "owner_id": "1",
+                                "channels": [
+                                    {"id": "701", "type": 2, "name": "General", "position": 0}
+                                ],
+                                "roles": [
+                                    {"id": "700", "name": "@everyone", "position": 0, "permissions": "3145728"}
+                                ],
+                                "members": members,
+                                "voice_states": voice_states
+                            }]
+                        }),
+                    );
+                    root.ready = true;
+                    root.select(700, Some(701));
+                    root.request_join_voice(700, 701, cx);
+                    root.vv.focus.click(1, super::video_tiles::TileKind::Stream);
+                    cx.notify();
+                });
+
+                let win = cx.window_handle();
+                for &(win_w, win_h) in &[
+                    (940., 500.),
+                    (1280., 720.),
+                    (1920., 1080.),
+                    (2560., 1440.),
+                ] {
+                    cx.simulate_window_resize(win, size(px(win_w), px(win_h)));
+                    for &sidebar_w in &[264., 432., 264.] {
+                        root.update(cx, |root, cx| {
+                            root.sidebar_width_combined = sidebar_w;
+                            cx.notify();
+                        });
+                        cx.run_until_parked();
+                        crate::parity::clear();
+                        root.update(cx, |_, cx| cx.notify());
+                        cx.run_until_parked();
+                        let bounds: std::collections::HashMap<String, [f32; 4]> =
+                            crate::parity::snapshot().into_iter().collect();
+
+                        let call = bounds["voice-view"];
+                        let strip = bounds["call-strip"];
+                        let first = bounds["call-strip-first"];
+                        let last = bounds["call-strip-last"];
+                        assert!(
+                            strip[0] >= call[0] + 7.5
+                                && strip[0] + strip[2] <= call[0] + call[2] - 7.5,
+                            "win {win_w}x{win_h} sidebar {sidebar_w}: strip {strip:?} outside call {call:?}"
+                        );
+                        assert!(
+                            first[0] >= call[0] + 7.5 && first[2] >= 123.5,
+                            "win {win_w}x{win_h} sidebar {sidebar_w}: first tile {first:?} outside call {call:?}"
+                        );
+                        assert!(
+                            last[0] + last[2] <= call[0] + call[2] - 7.5 && last[2] >= 123.5,
+                            "win {win_w}x{win_h} sidebar {sidebar_w}: last tile {last:?} outside call {call:?}"
+                        );
+                    }
+                }
+
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn voice_user_limit_pill_follows_official_visibility_and_priority_rules() {
+        let base = super::VoiceUserLimitQuery {
+            is_voice: true,
+            is_stage: false,
+            user_limit: 10,
+            user_count: 0,
+            has_video: false,
+            guild_video_limit: 25,
+            has_start_time: false,
+            locked: false,
+            selected: false,
+        };
+        // Shown even when nobody is connected (00 / 10).
+        assert_eq!(
+            super::voice_user_limit_pill_spec(base),
+            Some(super::VoiceUserLimitPill {
+                users: 0,
+                total: 10,
+                video_limit: false,
+            })
+        );
+        // Shown with connected users even when a voice start time exists.
+        assert_eq!(
+            super::voice_user_limit_pill_spec(super::VoiceUserLimitQuery {
+                user_count: 6,
+                has_start_time: true,
+                ..base
+            }),
+            Some(super::VoiceUserLimitPill {
+                users: 6,
+                total: 10,
+                video_limit: false,
+            })
+        );
+        // Hidden when locked, selected, or unlimited without video.
+        assert_eq!(
+            super::voice_user_limit_pill_spec(super::VoiceUserLimitQuery {
+                locked: true,
+                ..base
+            }),
+            None
+        );
+        assert_eq!(
+            super::voice_user_limit_pill_spec(super::VoiceUserLimitQuery {
+                selected: true,
+                ..base
+            }),
+            None
+        );
+        assert_eq!(
+            super::voice_user_limit_pill_spec(super::VoiceUserLimitQuery {
+                user_limit: 0,
+                ..base
+            }),
+            None
+        );
+        // Video limit overrides channel limit when smaller (and shows on unlimited channels when no start time).
+        assert_eq!(
+            super::voice_user_limit_pill_spec(super::VoiceUserLimitQuery {
+                user_limit: 50,
+                user_count: 4,
+                has_video: true,
+                guild_video_limit: 25,
+                ..base
+            }),
+            Some(super::VoiceUserLimitPill {
+                users: 4,
+                total: 25,
+                video_limit: true,
+            })
+        );
+        assert_eq!(
+            super::voice_user_limit_pill_spec(super::VoiceUserLimitQuery {
+                user_limit: 0,
+                user_count: 4,
+                has_video: true,
+                guild_video_limit: 25,
+                has_start_time: true,
+                ..base
+            }),
+            None
+        );
+        // With a start time the visibility check ignores video, but the shown total and camera still count it (`n0`).
+        assert_eq!(
+            super::voice_user_limit_pill_spec(super::VoiceUserLimitQuery {
+                user_limit: 50,
+                user_count: 4,
+                has_video: true,
+                guild_video_limit: 25,
+                has_start_time: true,
+                ..base
+            }),
+            Some(super::VoiceUserLimitPill {
+                users: 4,
+                total: 25,
+                video_limit: true,
+            })
+        );
+        // An unlimited voice channel with video and no start time shows the guild's video seats.
+        assert_eq!(
+            super::voice_user_limit_pill_spec(super::VoiceUserLimitQuery {
+                user_limit: 0,
+                user_count: 4,
+                has_video: true,
+                guild_video_limit: 25,
+                ..base
+            }),
+            Some(super::VoiceUserLimitPill {
+                users: 4,
+                total: 25,
+                video_limit: true,
+            })
+        );
+        // Stage channels ignore the default 10,000 cap.
+        assert_eq!(
+            super::voice_user_limit_pill_spec(super::VoiceUserLimitQuery {
+                is_voice: false,
+                is_stage: true,
+                user_limit: 10_000,
+                ..base
+            }),
+            None
+        );
+        // A Stage below the default limit shows it; with video its seat cap applies even without a limit.
+        assert_eq!(
+            super::voice_user_limit_pill_spec(super::VoiceUserLimitQuery {
+                is_voice: false,
+                is_stage: true,
+                user_limit: 20,
+                user_count: 3,
+                ..base
+            }),
+            Some(super::VoiceUserLimitPill {
+                users: 3,
+                total: 20,
+                video_limit: false,
+            })
+        );
+        assert_eq!(
+            super::voice_user_limit_pill_spec(super::VoiceUserLimitQuery {
+                is_voice: false,
+                is_stage: true,
+                user_limit: 0,
+                user_count: 120,
+                has_video: true,
+                guild_video_limit: 300,
+                ..base
+            }),
+            Some(super::VoiceUserLimitPill {
+                users: 120,
+                total: 300,
+                video_limit: true,
+            })
+        );
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn voice_channel_user_limit_pill_replaces_timer_and_fits_minimum_sidebar() {
+        use gpui::{TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+
+                let mut members = Vec::new();
+                let mut voice_states = Vec::new();
+                for i in 1..=6u64 {
+                    members.push(json!({
+                        "user": {
+                            "id": i.to_string(),
+                            "username": format!("user_{i}"),
+                            "global_name": format!("User {i}")
+                        },
+                        "roles": []
+                    }));
+                    voice_states.push(json!({
+                        "guild_id": "800",
+                        "channel_id": "802",
+                        "user_id": i.to_string(),
+                        "session_id": format!("sess-{i}")
+                    }));
+                }
+                let start_sec = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs()
+                    .saturating_sub(3600);
+
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "guilds": [{
+                                "id": "800",
+                                "name": "Limit Guild",
+                                "owner_id": "1",
+                                "channels": [
+                                    {"id": "801", "type": 0, "name": "general", "position": 0},
+                                    {"id": "802", "type": 2, "name": "Squad Voice Long Channel", "position": 1, "user_limit": 10},
+                                    {"id": "803", "type": 2, "name": "Empty", "position": 2, "user_limit": 5}
+                                ],
+                                "roles": [
+                                    {"id": "800", "name": "@everyone", "position": 0, "permissions": "1049600"}
+                                ],
+                                "members": members,
+                                "voice_states": voice_states
+                            }]
+                        }),
+                    );
+                    root.stores.dispatch(
+                        "VOICE_CHANNEL_START_TIME_UPDATE",
+                        &json!({
+                            "id": "802",
+                            "guild_id": "800",
+                            "voice_start_time": start_sec
+                        }),
+                    );
+                    root.ready = true;
+                    root.sidebar_width_combined = 264.;
+                    root.select(800, Some(801));
+                    cx.notify();
+                });
+
+                let win = cx.window_handle();
+                // Tall enough for both rows and the six members listed under the first.
+                cx.simulate_window_resize(win, size(px(940.), px(1080.)));
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                // The last frame's user-limit pills in row order (802, then 803), each with its clip mask.
+                let pills = |root: &gpui::Entity<super::Root>, cx: &mut gpui::VisualTestContext| {
+                    crate::parity::clear();
+                    root.update(cx, |_, cx| cx.notify());
+                    cx.run_until_parked();
+                    let probes = crate::parity::probes();
+                    let bounds: std::collections::HashMap<String, [f32; 4]> =
+                        crate::parity::snapshot().into_iter().collect();
+                    let pills: Vec<([f32; 4], [f32; 4])> = probes
+                        .into_iter()
+                        .filter(|(id, ..)| id == "voice-channel-user-limit")
+                        .map(|(_, rect, mask)| (rect, mask))
+                        .collect();
+                    assert!(pills.len() >= 2, "both limited rows draw a pill: {pills:?}");
+                    (pills[pills.len() - 2], pills[pills.len() - 1], bounds)
+                };
+                let shown = |(_, mask): ([f32; 4], [f32; 4])| mask[2] > 0.5 && mask[3] > 0.5;
+
+                let (squad, empty, bounds) = pills(&root, cx);
+                let sidebar = bounds["sidebar"];
+                let (pill, _) = squad;
+                assert!(
+                    !bounds.contains_key("voice-channel-timer"),
+                    "user-limit pill must take priority over elapsed timer in channelInfo"
+                );
+                assert!(shown(squad) && shown(empty), "unhovered rows show their pills");
+                assert!(
+                    // `.users` 28 + `.total` 20 + the 1px border on each side.
+                    (pill[3] - 20.).abs() <= 0.5 && (pill[2] - 50.).abs() <= 0.5,
+                    "unexpected user-limit pill dimensions: {pill:?}"
+                );
+                assert!(
+                    pill[0] >= sidebar[0] && pill[0] + pill[2] <= sidebar[0] + sidebar[2] + 0.5,
+                    "the 06 | 10 pill {pill:?} overflows the minimum sidebar {sidebar:?}"
+                );
+                // The long name ellipsizes before `channelInfo`: the row's `--space-xs` gap (8px at the default
+                // density) plus its 12px margin.
+                let name = bounds["voice-channel-limited-name"];
+                assert!(
+                    pill[0] - (name[0] + name[2]) >= 20. - 0.5,
+                    "the channel name {name:?} runs into the pill {pill:?}"
+                );
+                // Both fills round their outer corners inside the 1px border, so no square corner pokes out of the
+                // capsule.
+                let (quads, scale) =
+                    cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+                let near = |a: f32, b: f32| (a - b).abs() <= 0.5;
+                let fills: Vec<_> = quads
+                    .iter()
+                    .filter(|quad| {
+                        let top = quad.bounds.origin.y.0 / scale;
+                        let height = quad.bounds.size.height.0 / scale;
+                        near(top, pill[1] + 1.) && near(height, 18.)
+                    })
+                    .collect();
+                let left = fills
+                    .iter()
+                    .find(|quad| near(quad.bounds.origin.x.0 / scale, pill[0] + 1.))
+                    .expect("the users fill starts inside the border");
+                let right = fills
+                    .iter()
+                    .find(|quad| {
+                        near(
+                            (quad.bounds.origin.x.0 + quad.bounds.size.width.0) / scale,
+                            pill[0] + pill[2] - 1.,
+                        )
+                    })
+                    .expect("the total fill ends inside the border");
+                for radius in [left.corner_radii.top_left, left.corner_radii.bottom_left] {
+                    assert!(near(radius.0 / scale, 9.), "users fill corner {radius:?}");
+                }
+                for radius in [right.corner_radii.top_right, right.corner_radii.bottom_right] {
+                    assert!(near(radius.0 / scale, 9.), "total fill corner {radius:?}");
+                }
+
+                // Hovering hides `channelInfo` so the action icons take its place, on that row alone.
+                let row = |root: &gpui::Entity<super::Root>, cx: &mut gpui::VisualTestContext, id: u64| {
+                    root.update(cx, |root, _| {
+                        root.tip_anchors
+                            .borrow()
+                            .get(format!("capture-channel-{id}").as_str())
+                            .copied()
+                            .expect("channel row anchor")
+                    })
+                };
+                let squad_row = row(&root, cx, 802);
+                cx.simulate_mouse_move(squad_row.center(), None, gpui::Modifiers::none());
+                cx.run_until_parked();
+                let (squad, empty, _) = pills(&root, cx);
+                assert!(!shown(squad), "the hovered row hides its pill: {squad:?}");
+                assert!(shown(empty), "the other row keeps its pill: {empty:?}");
+
+                let empty_row = row(&root, cx, 803);
+                cx.simulate_mouse_move(empty_row.center(), None, gpui::Modifiers::none());
+                cx.run_until_parked();
+                let (squad, empty, _) = pills(&root, cx);
+                assert!(shown(squad), "the first row's pill returns: {squad:?}");
+                assert!(!shown(empty), "the newly hovered row hides its pill: {empty:?}");
+
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// A connected Stage with a user-limit pill shows the pill alone until hovered (`forceShowButtons: connected &&
+    /// null == channelInfo`, module 338965), and a full Stage this client is not in carries "This channel is full.".
+    #[cfg(feature = "capture")]
+    #[test]
+    fn stage_rows_show_their_pill_alone_and_the_full_tooltip() {
+        use gpui::{TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                let mut members = Vec::new();
+                for i in 1..=6u64 {
+                    members.push(json!({
+                        "user": {"id": i.to_string(), "username": format!("user_{i}")},
+                        "roles": []
+                    }));
+                }
+                let state = |user: u64, channel: &str| {
+                    json!({
+                        "guild_id": "800",
+                        "channel_id": channel,
+                        "user_id": user.to_string(),
+                        "session_id": format!("sess-{user}")
+                    })
+                };
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "guilds": [{
+                                "id": "800",
+                                "name": "Stage Guild",
+                                "owner_id": "9",
+                                "channels": [
+                                    {"id": "801", "type": 0, "name": "general", "position": 0},
+                                    {"id": "804", "type": 13, "name": "Live Stage", "position": 1, "user_limit": 3},
+                                    {"id": "805", "type": 13, "name": "Full Stage", "position": 2, "user_limit": 2},
+                                    {"id": "806", "type": 2, "name": "Full Voice", "position": 3, "user_limit": 1}
+                                ],
+                                "roles": [
+                                    {"id": "800", "name": "@everyone", "position": 0, "permissions": "1049600"}
+                                ],
+                                "members": members,
+                                "voice_states": [
+                                    state(1, "804"),
+                                    state(2, "804"),
+                                    state(3, "804"),
+                                    state(4, "805"),
+                                    state(5, "805"),
+                                    state(6, "806")
+                                ],
+                                "stage_instances": [
+                                    {"id": "71", "guild_id": "800", "channel_id": "804", "topic": "Talk"},
+                                    {"id": "72", "guild_id": "800", "channel_id": "805", "topic": "Full"}
+                                ]
+                            }]
+                        }),
+                    );
+                    root.ready = true;
+                    root.select(800, Some(801));
+                    root.fake_guild_call(800, 804);
+                    cx.notify();
+                });
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(720.)));
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                crate::parity::clear();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let probes = crate::parity::probes();
+                let _ = crate::parity::snapshot();
+                // The last frame's probes in row order. Rows with Open Chat: the connected Stage 804 and voice 806.
+                let last = |id: &str, rows: usize| -> Vec<([f32; 4], [f32; 4])> {
+                    let all: Vec<_> = probes
+                        .iter()
+                        .filter(|(probe, ..)| probe == id)
+                        .map(|(_, rect, mask)| (*rect, *mask))
+                        .collect();
+                    assert!(all.len() >= rows, "{id}: {all:?}");
+                    all[all.len() - rows..].to_vec()
+                };
+                let stage_actions = last("channel-actions", 2)[0].0;
+                assert!(
+                    stage_actions[2] <= 0.5,
+                    "an unhovered connected Stage with a pill keeps its icons hidden: {stage_actions:?}"
+                );
+                // Pills of 804, 805 and 806.
+                let (_, stage_pill_mask) = last("voice-channel-user-limit", 3)[0];
+                assert!(
+                    stage_pill_mask[2] > 0.5 && stage_pill_mask[3] > 0.5,
+                    "the connected Stage shows its pill: {stage_pill_mask:?}"
+                );
+                root.update(cx, |root, _| {
+                    let anchors = root.tip_anchors.borrow();
+                    assert!(
+                        anchors.contains_key("channel-full-805"),
+                        "a full Stage this client is not in carries the full tooltip"
+                    );
+                    assert!(
+                        !anchors.contains_key("channel-full-804"),
+                        "the connected Stage has no full tooltip, full as it is"
+                    );
+                    assert!(anchors.contains_key("channel-full-806"), "a full voice channel keeps its tooltip");
+                });
+
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// A press on a channel row's action icon that drifts a pixel before release still runs the icon's action, never
+    /// the row's (`.iconVisibility_Wx6SnQ:hover` holds while the button is down).
+    #[cfg(feature = "capture")]
+    #[test]
+    fn channel_action_icon_press_survives_a_one_pixel_move() {
+        use gpui::{Modifiers, MouseButton, TestAppContext, VisualContext, point, px, size};
+        use serde_json::json;
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "guilds": [{
+                                "id": "800",
+                                "name": "Press Guild",
+                                "owner_id": "1",
+                                "channels": [
+                                    {"id": "801", "type": 0, "name": "general", "position": 0},
+                                    {"id": "802", "type": 0, "name": "second", "position": 1},
+                                    {"id": "803", "type": 2, "name": "Lounge", "position": 2}
+                                ],
+                                "roles": [
+                                    {"id": "800", "name": "@everyone", "position": 0, "permissions": "1049600"}
+                                ],
+                                "members": [{"user": {"id": "1", "username": "user_1"}, "roles": []}]
+                            }]
+                        }),
+                    );
+                    root.ready = true;
+                    root.select(800, Some(801));
+                    cx.notify();
+                });
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(720.)));
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+
+                let anchor = |root: &gpui::Entity<super::Root>,
+                              cx: &mut gpui::VisualTestContext,
+                              key: String| {
+                    root.update(cx, |root, _| root.tip_anchors.borrow().get(key.as_str()).copied())
+                        .unwrap_or_else(|| panic!("no anchor {key}"))
+                };
+                // Unhovered, the hidden icons take no width: the name stops at `.children_TNyK-N`'s single
+                // `--space-xs` gap (8px).
+                crate::parity::clear();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let probes = crate::parity::probes();
+                let rows = |id: &str| -> Vec<[f32; 4]> {
+                    let all: Vec<[f32; 4]> = probes
+                        .iter()
+                        .filter(|(probe, ..)| probe == id)
+                        .map(|(_, rect, _)| *rect)
+                        .collect();
+                    all[all.len() - 3..].to_vec()
+                };
+                let (names, actions) = (rows("channel-name"), rows("channel-actions"));
+                let (name, icons) = (names[1], actions[1]);
+                assert!(icons[2] <= 0.5, "the unhovered row's icons take no width: {icons:?}");
+                assert!(
+                    (icons[0] - (name[0] + name[2]) - 8.).abs() <= 0.5,
+                    "the unhovered name {name:?} ends one gap before the row's end {icons:?}"
+                );
+                // One move onto the row lays its icons out at once, one move away takes them back, with no other
+                // redraw in between.
+                let row_802 = anchor(&root, cx, "capture-channel-802".to_string());
+                let icons_802 = |cx: &mut gpui::VisualTestContext, at: gpui::Point<gpui::Pixels>| {
+                    crate::parity::clear();
+                    cx.simulate_mouse_move(at, None, Modifiers::none());
+                    cx.run_until_parked();
+                    let all: Vec<[f32; 4]> = crate::parity::probes()
+                        .into_iter()
+                        .filter(|(probe, ..)| probe == "channel-actions")
+                        .map(|(_, rect, _)| rect)
+                        .collect();
+                    assert!(all.len() >= 3, "a frame was drawn after the move: {all:?}");
+                    all[all.len() - 2]
+                };
+                let shown = icons_802(cx, row_802.center());
+                assert!(shown[2] > 0.5, "one move onto the row shows its icons: {shown:?}");
+                let away = point(row_802.origin.x + px(600.), row_802.center().y);
+                let hidden = icons_802(cx, away);
+                assert!(hidden[2] <= 0.5, "one move away hides them again: {hidden:?}");
+                // Hover the row, press its icon, drift one pixel with the button held, release there.
+                let press = |root: &gpui::Entity<super::Root>,
+                             cx: &mut gpui::VisualTestContext,
+                             channel: u64,
+                             action: &str| {
+                    let row = anchor(root, cx, format!("capture-channel-{channel}"));
+                    // One move and no extra frame: the icons are laid out under the pointer in the frame the
+                    // hover starts, so a quick press lands on the icon and not on the row.
+                    cx.simulate_mouse_move(row.center(), None, Modifiers::none());
+                    cx.run_until_parked();
+                    let icon = anchor(root, cx, format!("channel-action-{channel}-{action}"));
+                    let at = icon.center();
+                    let drift = point(at.x + px(1.), at.y);
+                    cx.simulate_mouse_move(at, None, Modifiers::none());
+                    cx.run_until_parked();
+                    cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+                    cx.run_until_parked();
+                    cx.simulate_mouse_move(drift, MouseButton::Left, Modifiers::none());
+                    cx.run_until_parked();
+                    cx.simulate_mouse_up(drift, MouseButton::Left, Modifiers::none());
+                    cx.run_until_parked();
+                };
+
+                press(&root, cx, 802, "settings_small");
+                root.update(cx, |root, cx| {
+                    assert!(root.channel_settings.is_some(), "the gear opens Edit Channel");
+                    assert_eq!(root.channel, Some(801), "the row underneath must not switch channel");
+                    // Closed the way its close button does it, with a redraw, so the rows are under the pointer
+                    // again before the next move.
+                    root.channel_settings = None;
+                    cx.notify();
+                });
+                cx.run_until_parked();
+
+                press(&root, cx, 803, "voice_action_1");
+                root.update(cx, |root, _| {
+                    assert!(root.vv.chat_open.contains(&803), "Open Chat opens the voice channel's chat");
+                    assert!(!root.vv.row_focus, "the voice row's own click (join) must not run");
+                });
+                // The pointer still rests on the voice row after Open Chat selected it: its icons stay.
+                crate::parity::clear();
+                root.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let probes = crate::parity::probes();
+                let last = |id: &str| {
+                    probes
+                        .iter()
+                        .rev()
+                        .find(|(probe, ..)| probe == id)
+                        .map(|(_, rect, _)| *rect)
+                        .unwrap_or_else(|| panic!("no {id} probe"))
+                };
+                let (actions, name) = (last("channel-actions"), last("channel-name"));
+                assert!(
+                    actions[2] > 0.5,
+                    "the hovered voice row keeps its icons after selecting it: {actions:?}"
+                );
+                // `linkTop`'s `--space-xs` gap (8px) plus the first icon's 4px `margin-inline-start`.
+                assert!(
+                    actions[0] - (name[0] + name[2]) >= 12. - 0.5,
+                    "the channel name {name:?} runs into the icons {actions:?}"
+                );
+
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn voice_member_name_keeps_its_width_and_the_server_tag_is_clipped_after_it() {
+        use gpui::{TestAppContext, VisualContext, px, size};
+        use serde_json::json;
+        let _themes = crate::themes::test_theme_lock();
+
+        std::thread::Builder::new()
+            .stack_size(128 << 20)
+            .spawn(|| {
+                let mut app = TestAppContext::single();
+                let (requests, _queue) = crate::net::request_channel();
+                let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+                let (root, cx) = app.add_window_view(|_, cx| super::Root::new(requests, updates, cx));
+                let tagged = json!({
+                    "id": "7",
+                    "username": "member_7",
+                    "global_name": "Member One",
+                    "primary_guild": {
+                        "identity_enabled": true,
+                        "identity_guild_id": "800",
+                        "tag": "WIDE"
+                    }
+                });
+                let long = json!({
+                    "id": "8",
+                    "username": "member_8",
+                    "global_name": "Jhitt Snapshot With An Extraordinarily Long Display Name",
+                    "primary_guild": {
+                        "identity_enabled": true,
+                        "identity_guild_id": "800",
+                        "tag": "WIDE"
+                    }
+                });
+
+                root.update(cx, |root, cx| {
+                    root.stores.dispatch(
+                        "READY",
+                        &json!({
+                            "user": {"id": "1", "username": "user_1", "global_name": "User 1"},
+                            "users": [tagged.clone(), long.clone()],
+                            "guilds": [{
+                                "id": "800",
+                                "name": "Tag Guild",
+                                "owner_id": "1",
+                                "channels": [
+                                    {"id": "801", "type": 0, "name": "general", "position": 0},
+                                    {"id": "802", "type": 2, "name": "Voice", "position": 1}
+                                ],
+                                "roles": [
+                                    {"id": "800", "name": "@everyone", "position": 0, "permissions": "1049600"}
+                                ],
+                                "members": [{"user": tagged, "roles": []}, {"user": long, "roles": []}],
+                                "voice_states": [{
+                                    "guild_id": "800",
+                                    "channel_id": "802",
+                                    "user_id": "7",
+                                    "session_id": "sess-7"
+                                }]
+                            }]
+                        }),
+                    );
+                    root.ready = true;
+                    root.select(800, Some(801));
+                    cx.notify();
+                });
+
+                root.update(cx, |root, _| {
+                    assert_eq!(
+                        root.voice_user_identity(Some(800), 7).tag.map(|tag| tag.tag.clone()),
+                        Some("WIDE".to_owned())
+                    );
+                });
+                let win = cx.window_handle();
+                cx.simulate_window_resize(win, size(px(1280.), px(720.)));
+                let measure = |root: &gpui::Entity<super::Root>,
+                               cx: &mut gpui::VisualTestContext,
+                               sidebar: f32| {
+                    root.update(cx, |root, cx| {
+                        root.sidebar_width_combined = sidebar;
+                        cx.notify();
+                    });
+                    cx.run_until_parked();
+                    crate::parity::clear();
+                    root.update(cx, |_, cx| cx.notify());
+                    cx.run_until_parked();
+                    let bounds: std::collections::HashMap<String, [f32; 4]> =
+                        crate::parity::snapshot().into_iter().collect();
+                    match (
+                        bounds.get("voice-member-name-line"),
+                        bounds.get("voice-member-name"),
+                        bounds.get("voice-member-tag"),
+                    ) {
+                        (Some(line), Some(name), Some(tag)) => (*line, *name, *tag),
+                        _ => panic!("voice member name and tag must render: {:?}", bounds.keys()),
+                    }
+                };
+
+                let (_, wide_name, wide_tag) = measure(&root, cx, 440.);
+                let (line, name, tag) = measure(&root, cx, 264.);
+                assert!(
+                    wide_tag[0] >= wide_name[0] + wide_name[2],
+                    "the tag follows the name: {wide_name:?} {wide_tag:?}"
+                );
+                // The name and tag laid out side by side, gap included, as on the wide sidebar.
+                let name_and_tag = wide_tag[0] + wide_tag[2] - wide_name[0];
+                assert!(
+                    wide_name[2] < line[2] && name_and_tag > line[2],
+                    "the minimum sidebar must fit the name but not the name and tag: {line:?} {wide_name:?} {wide_tag:?}"
+                );
+                assert!(
+                    (name[2] - wide_name[2]).abs() <= 0.5,
+                    "the name keeps its width {wide_name:?} and the tag is the part cut off: {name:?} {tag:?}"
+                );
+                assert!(
+                    tag[0] >= name[0] + name[2] - 0.5 && tag[0] + tag[2] > line[0] + line[2],
+                    "the tag stays after the name and runs past the clipped line: {line:?} {name:?} {tag:?}"
+                );
+
+                // A name wider than the line ellipsizes inside it, and the tag is cut entirely after it.
+                root.update(cx, |root, _| {
+                    root.stores.dispatch(
+                        "VOICE_STATE_UPDATE",
+                        &json!({"guild_id": "800", "channel_id": null, "user_id": "7", "session_id": "sess-7"}),
+                    );
+                    root.stores.dispatch(
+                        "VOICE_STATE_UPDATE",
+                        &json!({"guild_id": "800", "channel_id": "802", "user_id": "8", "session_id": "sess-8"}),
+                    );
+                });
+                let (line, name, tag) = measure(&root, cx, 264.);
+                assert!(
+                    name[2] > 0.5 && name[0] + name[2] <= line[0] + line[2] + 0.5,
+                    "the long name {name:?} ellipsizes inside its line {line:?}"
+                );
+                assert!(
+                    tag[0] >= line[0] + line[2] - 0.5,
+                    "the tag {tag:?} sits past the clipped line {line:?}"
+                );
+
+                app.update(|cx| cx.quit());
+                app.run_until_parked();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }

@@ -728,11 +728,14 @@ impl Root {
                                             },
                                         ))
                                     })
-                                    .child(text(14., 18., 600., "--white").child(if is_waking {
-                                        "Starting...".to_owned()
-                                    } else {
-                                        dc_intl::t("TMzy7d").to_owned()
-                                    })),
+                                    .child(
+                                        text(14., 18., 600., "--control-primary-text-default")
+                                            .child(if is_waking {
+                                                "Starting...".to_owned()
+                                            } else {
+                                                dc_intl::t("TMzy7d").to_owned()
+                                            }),
+                                    ),
                             )
                         })
                         .into_any_element()
@@ -837,7 +840,8 @@ impl Root {
                                         cx.notify();
                                     }))
                                     .child(
-                                        text(14., 18., 600., "--white").child(dc_intl::t("NurDjc")),
+                                        text(14., 18., 600., "--control-primary-text-default")
+                                            .child(dc_intl::t("NurDjc")),
                                     ),
                             ),
                     )
@@ -985,7 +989,9 @@ impl Root {
                 div()
                     .p(px(16.))
                     .rounded(px(8.))
-                    .bg(color("--background-base-low"))
+                    .bg(crate::ui::settings::client_theme::solid(
+                        "--background-base-low",
+                    ))
                     .child(
                         text(14., 20., 400., "--text-muted")
                             .child("Plan details are unavailable right now."),
@@ -1003,7 +1009,9 @@ impl Root {
                         .id(SharedString::from(format!("gs-plan-row-{index}")))
                         .p(px(14.))
                         .rounded(px(8.))
-                        .bg(color("--background-base-low"))
+                        .bg(crate::ui::settings::client_theme::solid(
+                            "--background-base-low",
+                        ))
                         .border_1()
                         .border_color(color("--border-subtle"))
                         .flex()

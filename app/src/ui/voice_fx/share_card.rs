@@ -45,7 +45,9 @@ impl Root {
             .cursor_pointer()
             .on_click(cx.listener(move |_this, _, _, cx| {
                 let compiled = dc_voice::CompiledVoiceFx::compile(&recipe_try.params);
-                dc_voice::prefs().processing.set_audition_voice_fx(Some(&compiled));
+                dc_voice::prefs()
+                    .processing
+                    .set_audition_voice_fx(Some(&compiled));
                 dc_voice::prefs().processing.set_voice_fx_monitor(true);
                 cx.notify();
             }))
@@ -127,22 +129,18 @@ impl Root {
                         ),
                 )
                 .when(!pills.is_empty(), |card| {
-                    card.child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap(px(4.))
-                            .children(pills.into_iter().map(|pill| {
-                                div()
-                                    .px(px(6.))
-                                    .py(px(2.))
-                                    .rounded(px(4.))
-                                    .bg(color("--background-mod-subtle"))
-                                    .text_size(px(11.))
-                                    .text_color(color("--text-default"))
-                                    .child(pill)
-                            })),
-                    )
+                    card.child(div().flex().flex_wrap().gap(px(4.)).children(
+                        pills.into_iter().map(|pill| {
+                            div()
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded(px(4.))
+                                .bg(color("--background-mod-subtle"))
+                                .text_size(px(11.))
+                                .text_color(color("--text-default"))
+                                .child(pill)
+                        }),
+                    ))
                 })
                 .child(
                     div()

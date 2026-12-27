@@ -73,9 +73,7 @@ impl VoiceFxStore {
             crate::storage::set(VOICE_FX_STORAGE_KEY, val);
         }
         // Keep legacy `audio.voice_fx` synchronized for built-in presets & backups.
-        let legacy = self
-            .active_builtin()
-            .unwrap_or(VoiceFxPreset::Off);
+        let legacy = self.active_builtin().unwrap_or(VoiceFxPreset::Off);
         if let Ok(v) = serde_json::to_value(legacy) {
             crate::storage::set("audio.voice_fx", v);
         }
@@ -170,7 +168,10 @@ impl VoiceFxStore {
                 .take(32)
                 .collect::<String>()
                 .to_lowercase();
-            format!("saved:{}:{now_ms}", if clean.is_empty() { "voice" } else { &clean })
+            format!(
+                "saved:{}:{now_ms}",
+                if clean.is_empty() { "voice" } else { &clean }
+            )
         };
         recipe.meta.id = id.clone();
         if let Some(existing) = self.saved_recipes.iter_mut().find(|s| s.id == id) {

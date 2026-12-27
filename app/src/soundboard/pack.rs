@@ -673,7 +673,10 @@ pub fn import_gcpack_zip_bytes(
             return Err(format!("Clip '{}' has invalid audio path.", clip.name));
         };
         let Some((_, audio_bytes)) = entries.iter().find(|(p, _)| *p == rel_audio) else {
-            return Err(format!("Clip '{}' audio file missing from pack.", clip.name));
+            return Err(format!(
+                "Clip '{}' audio file missing from pack.",
+                clip.name
+            ));
         };
         if audio_bytes.is_empty() || audio_bytes.len() > MAX_PACK_CLIP_BYTES {
             return Err(format!("Clip '{}' has invalid size.", clip.name));

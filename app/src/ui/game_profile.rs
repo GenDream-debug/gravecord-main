@@ -1218,7 +1218,7 @@ impl Root {
                     .text_size(px(16.))
                     .line_height(px(20.))
                     .font_weight(FontWeight(500.))
-                    .text_color(color("--white"))
+                    .text_color(color("--control-primary-text-default"))
                     .child(dc_intl::t("/hMurx"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(gp) = this.game_profile.as_mut() {
@@ -1435,7 +1435,9 @@ impl Root {
             .rounded(px(12.))
             .border_1()
             .border_color(color("--border-subtle"))
-            .bg(color("--background-base-lower"))
+            .bg(crate::ui::settings::client_theme::solid(
+                "--background-base-lower",
+            ))
             .shadow(vec![super::shadow_high()])
             .overflow_hidden()
             .child(content)
@@ -1859,7 +1861,9 @@ pub(super) fn render_promo_notice_banner(
                         .when(fixed, |el| el.w(px(16.)).py(px(4.)))
                         .when(!fixed, |el| el.p(px(4.)))
                         .rounded(px(4.))
-                        .bg(color("--background-base-lowest"))
+                        .bg(crate::ui::settings::client_theme::solid(
+                            "--background-base-lowest",
+                        ))
                         .flex()
                         .items_center()
                         .justify_center()

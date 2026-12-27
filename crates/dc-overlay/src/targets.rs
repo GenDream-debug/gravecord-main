@@ -126,7 +126,9 @@ pub fn is_synthetic_uri(raw: &str) -> bool {
     if let Some((scheme, rest)) = trimmed.split_once("://") {
         !scheme.is_empty()
             && !rest.is_empty()
-            && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'-' || b == b'.')
+            && scheme
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'-' || b == b'.')
     } else {
         false
     }
@@ -223,7 +225,10 @@ pub fn exe_basename(path: &str) -> &str {
 /// Returns a human-readable default display name derived from an executable path.
 pub fn default_display_name(exe_path: &str) -> String {
     let base = exe_basename(exe_path);
-    if let Some(stem) = base.strip_suffix(".exe").or_else(|| base.strip_suffix(".EXE")) {
+    if let Some(stem) = base
+        .strip_suffix(".exe")
+        .or_else(|| base.strip_suffix(".EXE"))
+    {
         if !stem.is_empty() {
             return stem.to_owned();
         }
@@ -487,7 +492,11 @@ impl OverlayTargetStore {
     /// - Implicit defaults (`None, None`) are never converted into grants.
     ///
     /// Returns `true` if any state changed.
-    pub fn reconcile_legacy(&mut self, legacy_entries: &[LegacyOverlayChoice], now_ms: u64) -> bool {
+    pub fn reconcile_legacy(
+        &mut self,
+        legacy_entries: &[LegacyOverlayChoice],
+        now_ms: u64,
+    ) -> bool {
         let mut changed = false;
         for entry in legacy_entries {
             if entry.legacy_key.is_empty() {
@@ -539,7 +548,8 @@ impl OverlayTargetStore {
                 if let Some((clean, _)) = candidate_path {
                     if let Some(id) = normalize_exe_path(&clean) {
                         if !self.legacy_explicit_disables.iter().any(|p| p == &id) {
-                            let name = (!entry.name.trim().is_empty()).then_some(entry.name.as_str());
+                            let name =
+                                (!entry.name.trim().is_empty()).then_some(entry.name.as_str());
                             let _ = self.upsert_rule(
                                 &clean,
                                 name,
@@ -619,10 +629,7 @@ fn parse_rule(value: &Value) -> Option<OverlayTargetRule> {
         .and_then(Value::as_str)
         .map(TargetRuleSource::from_str_tolerant)
         .unwrap_or_default();
-    let added_at_ms = obj
-        .get("added_at_ms")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
+    let added_at_ms = obj.get("added_at_ms").and_then(Value::as_u64).unwrap_or(0);
     Some(OverlayTargetRule {
         id,
         exe_path,
@@ -817,7 +824,9 @@ mod tests {
         assert!(store.find_by_path(r"C:\Games\disabled.exe").is_none());
         assert!(store.find_by_path(r"C:\Games\default.exe").is_none());
         assert_eq!(
-            store.find_by_path(r"C:\Games\enabled.exe").map(|r| r.enabled),
+            store
+                .find_by_path(r"C:\Games\enabled.exe")
+                .map(|r| r.enabled),
             Some(true)
         );
         assert_eq!(

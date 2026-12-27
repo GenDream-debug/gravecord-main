@@ -14,7 +14,7 @@
 
 use super::keyboard::{Layer, focusable, outside};
 use super::motion::{self, Transitions as _};
-use super::{Root, color, icon};
+use super::{Root, color, hsla, icon};
 use crate::editor::Editor;
 use dc_state::components::{
     self as model, ButtonStyle, Component, ComponentEmoji, EntityKind, GalleryItem, Media, Select,
@@ -79,10 +79,34 @@ pub(super) struct Entity_ {
     pub avatar: Option<(String, String)>,
 }
 
-pub(super) fn wanted(message: &Message) -> Vec<(String, String)> {
+/// Every top-level component drawn under a message: its own, then those of its link embeds.
+pub(super) fn drawn(message: &Message) -> impl Iterator<Item = &Component> {
+    message
+        .extra
+        .components
+        .iter()
+        .chain(message.embeds.iter().flat_map(embed_components))
+}
+
+/// The components a link embed is drawn from (`Auw.COMPONENTS` in module 679636), none for every other embed.
+pub(super) fn embed_components(embed: &dc_state::Embed) -> &[Component] {
+    if embed.kind == "components" {
+        &embed.components
+    } else {
+        &[]
+    }
+}
+
+pub(super) fn wanted(message: &Message, checkpoint_cards_enabled: bool) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    for component in &message.extra.components {
-        collect_wanted_in(message.id, component, false, &mut out);
+    for component in drawn(message) {
+        collect_wanted_in(
+            message.id,
+            component,
+            false,
+            checkpoint_cards_enabled,
+            &mut out,
+        );
     }
     out
 }
@@ -111,11 +135,11 @@ pub(super) fn premium_skus(message: &Message) -> Vec<Id> {
         }
     }
     let mut out = Vec::new();
-    for component in &message.extra.components {
+    for component in drawn(message) {
         walk(component, &mut out);
     }
     if let Some(copy) = message.forwarded_copy() {
-        for component in &copy.extra.components {
+        for component in drawn(&copy) {
             walk(component, &mut out);
         }
     }
@@ -146,17 +170,24 @@ fn collect_wanted_in(
     message: Id,
     component: &Component,
     inside_container: bool,
+    checkpoint_cards_enabled: bool,
     out: &mut Vec<(String, String)>,
 ) {
     match component {
         Component::ActionRow { components, .. } => {
             for inner in components {
-                collect_wanted_in(message, inner, inside_container, out);
+                collect_wanted_in(
+                    message,
+                    inner,
+                    inside_container,
+                    checkpoint_cards_enabled,
+                    out,
+                );
             }
         }
         Component::Container { components, .. } => {
             for inner in components {
-                collect_wanted_in(message, inner, true, out);
+                collect_wanted_in(message, inner, true, checkpoint_cards_enabled, out);
             }
         }
         Component::Section {
@@ -165,9 +196,21 @@ fn collect_wanted_in(
             ..
         } => {
             for inner in components {
-                collect_wanted_in(message, inner, inside_container, out);
+                collect_wanted_in(
+                    message,
+                    inner,
+                    inside_container,
+                    checkpoint_cards_enabled,
+                    out,
+                );
             }
-            collect_wanted_in(message, accessory, inside_container, out);
+            collect_wanted_in(
+                message,
+                accessory,
+                inside_container,
+                checkpoint_cards_enabled,
+                out,
+            );
         }
         Component::Button {
             emoji: Some(emoji), ..
@@ -209,7 +252,10 @@ fn collect_wanted_in(
             }
         }
         Component::CheckpointCard { data, .. } => {
-            out.extend(Root::checkpoint_card_wanted_images(data));
+            out.extend(Root::checkpoint_card_wanted_images(
+                data,
+                checkpoint_cards_enabled,
+            ));
         }
         _ => {}
     }
@@ -463,11 +509,38 @@ impl Root {
         message: &Message,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let components = &message.extra.components;
+        let v2 = message.flags & model::FLAG_IS_COMPONENTS_V2 != 0;
+        self.component_list(message, &message.extra.components, v2, cx)
+    }
+
+    /// The body of a link embed made of components (`aG` in module 679636): the layout list of a message. Its links
+    /// work; a control that would call the app does not.
+    pub(super) fn embed_component_list(
+        &self,
+        message: &Message,
+        components: &[Component],
+        covered: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let was_inert = self
+            .components
+            .inert
+            .replace(covered || self.components.inert.get());
+        let list = self.component_list(message, components, true, cx);
+        self.components.inert.set(was_inert);
+        list
+    }
+
+    fn component_list(
+        &self,
+        message: &Message,
+        components: &[Component],
+        v2: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if components.is_empty() {
             return None;
         }
-        let v2 = message.flags & model::FLAG_IS_COMPONENTS_V2 != 0;
         let v2_max = V2_WIDTH.min(self.effective_content_width());
         let parts: Vec<AnyElement> = components
             .iter()
@@ -504,6 +577,10 @@ impl Root {
 
     /// How a component of this message draws: the pressed one loads, every other control waits.
     fn visual(&self, message: &Message, component: &Component) -> Visual {
+        // `shouldDisableInteractiveComponents` of a link embed.
+        if component.in_embed() && component.is_interactive() {
+            return Visual::Disabled;
+        }
         let Some(interaction) = self.stores.interactions.for_message(message.id) else {
             return Visual::Normal;
         };
@@ -594,11 +671,19 @@ impl Root {
                 // These belong to a modal; in a message the official renderer shows its placeholder.
                 self.unsupported()
             }
-            Component::CheckpointCard { data, .. } => {
-                if self.checkpoint_cards_enabled() || data["version"].as_u64() == Some(1) {
-                    self.render_checkpoint_card_component(data, cx)
-                } else {
+            Component::CheckpointCard { id, data } => {
+                // Module 713235 (`tm`): V2025 (`version == 0`) always renders; V2026 (`version == 1`) is strictly
+                // gated by `2026-09-build-a-bear-cards` (`142617.Hd`); any other version falls back to unsupported.
+                let version = data["version"].as_u64();
+                if !super::checkpoint::card_version_allowed(
+                    version,
+                    self.checkpoint_cards_enabled(),
+                ) {
                     self.unsupported()
+                } else if version == Some(0) {
+                    self.render_checkpoint_card_v2025(data, cx)
+                } else {
+                    self.render_checkpoint_card_component(message.id, id, data, cx)
                 }
             }
             Component::Section {
@@ -663,7 +748,7 @@ impl Root {
                 let picture = self.picture_with_kind(
                     message,
                     id,
-                    (0, Some(&media.url)),
+                    (0, media),
                     (THUMBNAIL as f32, THUMBNAIL as f32, true),
                     [8.; 4],
                     description.as_deref(),
@@ -721,7 +806,7 @@ impl Root {
                     .gap(px(8.))
                     .p(px(16.))
                     .overflow_hidden()
-                    .rounded(px(8.))
+                    .rounded(px(crate::ui::theme_radius(8.)))
                     .border_1()
                     .border_color(color("--border-subtle"))
                     .bg(color("--background-surface-high"))
@@ -781,7 +866,7 @@ impl Root {
             .flex()
             .flex_col()
             .when(fit, |this| this.self_start())
-            .rounded(px(8.))
+            .rounded(px(crate::ui::theme_radius(8.)))
             .overflow_hidden()
             .bg(color("--spoiler-hidden-background"))
             .child(content)
@@ -826,18 +911,27 @@ impl Root {
         } else {
             (16., 22., 22.)
         };
-        let paragraph = |text: &str| {
+        let paragraph = |text: &str, block_key: (u64, u32)| {
             div()
                 .min_h(px(box_height))
-                .child(self.embed_text_sized(text, key, size, line))
+                .child(self.embed_text_sized(text, block_key, size, line))
                 .into_any_element()
         };
         let mut parts: Vec<AnyElement> = Vec::new();
         let mut rest = String::new();
+        // Each heading and each block of a paragraph gets its own key in the display's range; a paragraph has at
+        // most one block a line.
+        let mut next_key = key.1;
+        let mut take_keys = |count: usize| {
+            let block_key = (key.0, next_key);
+            next_key += count.max(1) as u32;
+            block_key
+        };
         let mut lines = content.lines().peekable();
         while let Some(text_line) = lines.next() {
             // The markup CSS (`.markup h1/h2/h3`): 24/33, 20/27.5, 16/22 bold, 16 above (none on the first
-            // block of a text display) and 8 below.
+            // block of a text display) and 8 below. A text display is parsed as a message (`nW` of module 232430), so
+            // a heading holds emoji, mentions and emphasis too.
             let heading = [("### ", 16., 22.), ("## ", 20., 27.5), ("# ", 24., 33.)]
                 .into_iter()
                 .find_map(|(prefix, size, line_height)| {
@@ -848,18 +942,32 @@ impl Root {
             if let Some((heading, size, line_height)) = heading {
                 let first = parts.is_empty() && rest.is_empty();
                 if !rest.is_empty() {
-                    parts.push(paragraph(&std::mem::take(&mut rest)));
+                    let block_key = take_keys(rest.lines().count());
+                    parts.push(paragraph(&std::mem::take(&mut rest), block_key));
                 }
+                let heading_spans = dc_markdown::inline(heading);
+                let plain_short = heading_spans
+                    .iter()
+                    .all(|span| span.kind == dc_markdown::Kind::Text)
+                    && heading.len() < 36;
+                let heading_key = take_keys(1);
+                let strong = self
+                    .official_text
+                    .get()
+                    .map_or_else(|| hsla("--text-strong"), gpui::Hsla::from);
                 parts.push(
                     div()
-                        .text_size(px(size))
-                        .line_height(px(line_height))
-                        .font_weight(FontWeight(700.))
-                        .text_color(color("--text-strong"))
-                        .when(heading.len() < 36, |this| this.h(px(line_height)))
+                        .when(plain_short, |this| this.h(px(line_height)))
                         .when(!first, |this| this.mt(px(16.)))
                         .when(lines.peek().is_some(), |this| this.mb(px(8.)))
-                        .child(heading.to_owned())
+                        .child(self.embed_inline_block(
+                            &heading_spans,
+                            strong,
+                            size,
+                            700.,
+                            line_height,
+                            heading_key,
+                        ))
                         .into_any_element(),
                 );
             } else {
@@ -870,7 +978,8 @@ impl Root {
             }
         }
         if !rest.is_empty() {
-            parts.push(paragraph(&rest));
+            let block_key = take_keys(rest.lines().count());
+            parts.push(paragraph(&rest, block_key));
         }
         div().flex().flex_col().children(parts).into_any_element()
     }
@@ -880,7 +989,7 @@ impl Root {
         &self,
         message: &Message,
         id: &str,
-        (index, url): (usize, Option<&str>),
+        (index, media): (usize, &dc_state::components::Media),
         (width, height, cover): (f32, f32, bool),
         corners: [f32; 4],
         description: Option<&str>,
@@ -889,8 +998,11 @@ impl Root {
         menu_kind: PictureMenu,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let url = Some(media.url.as_str());
         let key = media_key(message.id, id, index);
         let shown = self.images.get(&key).cloned();
+        let loading = !obscured && shown.is_none() && !self.image_has_failed(&key);
+        let layer = self.picture_loading(&key, loading, media.placeholder.as_deref(), corners, cx);
         let [tl, tr, br, bl] = corners.map(px);
         let interactive = !obscured && !self.components.inert.get() && url.is_some();
         let alt = interactive
@@ -977,7 +1089,10 @@ impl Root {
             .rounded_tr(tr)
             .rounded_br(br)
             .rounded_bl(bl)
-            .bg(color("--background-base-low"))
+            .when(shown.is_none() || video, |this| {
+                this.bg(color("--background-base-low"))
+            })
+            .children(layer)
             .when_some(shown, |this, image| {
                 this.child(
                     img(image)
@@ -1194,7 +1309,7 @@ impl Root {
         let tile = self.picture_with_kind(
             message,
             id,
-            (index, Some(&item.media.url)),
+            (index, &item.media),
             (w, h, cover),
             corners,
             item.description.as_deref(),
@@ -1268,7 +1383,7 @@ impl Root {
             .w(px(432.))
             .max_w_full()
             .p(px(16.))
-            .rounded(px(8.))
+            .rounded(px(crate::ui::theme_radius(8.)))
             .border_1()
             .border_color(color("--border-subtle"))
             .bg(color("--background-surface-high"))
@@ -1444,7 +1559,7 @@ impl Root {
             .min_w(px(60.))
             .px(px(11.))
             .py(px(3.))
-            .rounded(px(8.))
+            .rounded(px(crate::ui::theme_radius(8.)))
             .border_1()
             .border_color(color(colors.border))
             .bg(color(colors.background))
@@ -1575,9 +1690,11 @@ impl Root {
                         .h(px(20.))
                         .px(px(8.))
                         .py(px(6.))
-                        .rounded(px(3.))
+                        .rounded(px(crate::ui::theme_radius(3.)))
                         .max_w(px(230.))
-                        .bg(color("--background-base-low"))
+                        .bg(crate::ui::settings::client_theme::solid(
+                            "--background-base-low",
+                        ))
                         .text_color(color("--interactive-text-active"))
                         .text_size(px(14.))
                         .line_height(px(18.))
@@ -1608,7 +1725,7 @@ impl Root {
             .pl(px(12.))
             .pr(px(8.))
             .gap(px(8.))
-            .rounded(px(8.))
+            .rounded(px(crate::ui::theme_radius(8.)))
             .border_1()
             .border_color(if list_open {
                 color("--text-brand")
@@ -1756,7 +1873,7 @@ impl Root {
                                 .flex_none()
                                 .mr(px(8.))
                                 .size(px(20.))
-                                .rounded(px(6.))
+                                .rounded(px(crate::ui::theme_radius(6.)))
                                 .border_1()
                                 .border_color(color("--interactive-text-default"))
                                 .when(picked, |this| {
@@ -1849,8 +1966,12 @@ impl Root {
             )
             .occlude()
             .absolute()
-            .when(!flip_up, |d| d.top(px(48.)).rounded_b(px(4.)))
-            .when(flip_up, |d| d.bottom(px(48.)).rounded_t(px(4.)))
+            .when(!flip_up, |d| {
+                d.top(px(48.)).rounded_b(px(crate::ui::theme_radius(4.)))
+            })
+            .when(flip_up, |d| {
+                d.bottom(px(48.)).rounded_t(px(crate::ui::theme_radius(4.)))
+            })
             .left_0()
             .right_0()
             .border_1()
@@ -2065,6 +2186,7 @@ mod tests {
             width,
             height,
             content_type: Some("image/jpeg".to_owned()),
+            placeholder: None,
         }
     }
 
@@ -2212,7 +2334,7 @@ mod tests {
             }]
         }))
         .unwrap();
-        let requested = wanted(&message);
+        let requested = wanted(&message, false);
         let thumb = requested
             .iter()
             .find(|(key, _)| key == &media_key(9001, "0,0,1", 0))
@@ -2230,6 +2352,34 @@ mod tests {
         assert!(
             gallery.contains("width=440") && gallery.contains("height=205"),
             "{gallery}"
+        );
+    }
+
+    #[test]
+    fn the_pictures_of_a_component_link_embed_are_asked_for() {
+        let message = |kind: &str| {
+            Message::from_value(&json!({
+                "id": "9002", "channel_id": "7", "content": "https://example.com/someone",
+                "timestamp": "2026-12-24T00:00:00+00:00", "type": 0,
+                "author": {"id": "1", "username": "a"},
+                "embeds": [{"type": kind, "url": "https://example.com/someone", "components": [
+                    {"type": 17, "components": [{"type": 12, "items": [{"media": {
+                        "url": "https://example.com/banner.jpg",
+                        "proxy_url": "https://images-ext-1.discordapp.net/external/b/https/example.com/banner.jpg",
+                        "width": 1200, "height": 630}}]}]}]}],
+            }))
+            .unwrap()
+        };
+        let key = media_key(9002, "1000,0,0", 0);
+        let asked = |kind| {
+            wanted(&message(kind), true)
+                .iter()
+                .any(|(wanted, _)| *wanted == key)
+        };
+        assert!(asked("components"));
+        assert!(
+            !asked("link"),
+            "only a component embed is drawn from components"
         );
     }
 }
@@ -2440,7 +2590,7 @@ mod capture_tests {
                 let parsed_v2 = dc_state::Message::from_value(&v2_msg).unwrap();
                 let parsed_rich = dc_state::Message::from_value(&rich_embed_msg).unwrap();
                 for msg in [&parsed_v2, &parsed_rich] {
-                    let wanted = crate::ui::media_image::wanted(msg, false, false);
+                    let wanted = crate::ui::media_image::wanted(msg, false, false, false);
                     assert!(
                         !wanted.iter().any(|(key, _)| key.starts_with("emoji:")),
                         "bare text arrow must not request emoji assets: {wanted:?}"
@@ -2503,6 +2653,52 @@ mod capture_tests {
                 assert!(
                     (f32::from(rich_banner.size.height) - 185.5).abs() < 1.,
                     "{rich_banner:?}"
+                );
+            });
+        });
+    }
+
+    /// A text display heading with an application's emoji, which no server of the viewer knows, draws it from the
+    /// CDN; a standard `:bee:` in its body is the bee picture, not the shortcode.
+    #[test]
+    fn a_text_display_heading_draws_an_application_emoji_and_its_body_a_shortcode() {
+        run_on_big_stack(|cx| {
+            let (requests, _rx) = request_channel();
+            let (updates, _) = tokio::sync::mpsc::unbounded_channel();
+            let window = cx.open_window(size(px(800.), px(600.)), |_, cx| {
+                Root::new(requests, updates, cx)
+            });
+            let root = window.entity(cx).unwrap();
+            let mut vcx = VisualTestContext::from_window(window.into(), cx);
+            let cx = &mut vcx;
+            let message = dc_state::Message::from_value(&json!({
+                "id": "1440000000000000009",
+                "channel_id": "50001",
+                "type": 0,
+                "content": "",
+                "timestamp": "2026-12-18T00:00:00+00:00",
+                "flags": 32768,
+                "author": {"id": "700", "username": "Lumii", "bot": true},
+            }))
+            .unwrap();
+            root.update(cx, |root, _| {
+                let _ = root.text_display(
+                    &message,
+                    "0,0",
+                    "## <:wale_question:1578730367077326978> Tebak-Tebakan\nBody :bee:",
+                    true,
+                );
+                let wants = root.images.take_wants();
+                assert!(
+                    wants.iter().any(|(key, url)| key == "custom:1578730367077326978"
+                        && url
+                            == "https://cdn.discordapp.com/emojis/1578730367077326978.webp?size=96&quality=lossless"),
+                    "{wants:?}"
+                );
+                let bee = dc_tokens::emoji_by_name("bee").unwrap().surrogates;
+                assert!(
+                    wants.iter().any(|(key, _)| *key == format!("emoji:{bee}")),
+                    "{wants:?}"
                 );
             });
         });

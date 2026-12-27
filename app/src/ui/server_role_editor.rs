@@ -1566,7 +1566,7 @@ impl Root {
                             .text_size(px(14.))
                             .line_height(px(18.))
                             .font_weight(FontWeight(500.))
-                            .text_color(color("--white"))
+                            .text_color(color("--control-primary-text-default"))
                             .child("Create Role")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.create_role(guild);
@@ -3369,7 +3369,7 @@ impl Root {
                     .text_size(px(16.))
                     .line_height(px(20.))
                     .font_weight(FontWeight(500.))
-                    .text_color(color("--white"))
+                    .text_color(color("--control-primary-text-default"))
                     .child("Add requirement"),
             )
             .into_any_element()
@@ -3757,7 +3757,7 @@ impl Root {
                             .text_size(px(14.))
                             .line_height(px(18.))
                             .font_weight(FontWeight(500.))
-                            .text_color(color("--white"))
+                            .text_color(color("--control-primary-text-default"))
                             .child("Add Members")
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if members_locked {

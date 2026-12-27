@@ -51,8 +51,11 @@ impl Root {
         {
             return;
         }
+        // The new copy waits for this process to exit before it claims the single instance.
         if crate::relaunch::start_successor().is_ok() {
             cx.quit();
+        } else {
+            TRIGGERED.store(false, Ordering::SeqCst);
         }
     }
 }

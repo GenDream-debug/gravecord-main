@@ -36,7 +36,8 @@ const BAD_LOSS: u32 = 10;
 /// A popout closed by a press on its own button stays closed for the click that follows.
 const REOPEN_GUARD: Duration = Duration::from_millis(400);
 /// UI display order in Settings and the quick voice bar popout (independent of storage discriminants).
-pub(super) const NOISE_UI_ORDER: [Mode; 11] = [
+pub(super) const NOISE_UI_ORDER: [Mode; 12] = [
+    Mode::Dpdfnet,
     Mode::TotalIsolation,
     Mode::HybridAdaptive,
     Mode::KrispAggressive,
@@ -61,6 +62,7 @@ pub(super) fn noise_label(mode: Mode) -> &'static str {
         Mode::KrispBalanced => "Krisp — Balanced",
         Mode::KrispAggressive => "Krisp — Aggressive",
         Mode::KrispStudio => "Krisp — Studio",
+        Mode::Dpdfnet => "DPDFNet",
         Mode::HybridAdaptive => "Hybrid — Adaptive",
         Mode::TotalIsolation => "Total Isolation — Zero Background",
     }
@@ -79,6 +81,7 @@ pub(super) fn noise_description(mode: Mode) -> &'static str {
         Mode::KrispBalanced => "Isolate speech in a busy room with 95 Hz pre-filter.",
         Mode::KrispAggressive => "DeepFilterNet 3 max attenuation with hard near-field gate.",
         Mode::KrispStudio => "Add vocal clarity and soften peaks.",
+        Mode::Dpdfnet => "DPDFNet 2 suppresses background noise locally at 48 kHz.",
         Mode::HybridAdaptive => "RNNoise 2.0 → DeepFilterNet 3 cascade with hard near-field gate.",
         Mode::TotalIsolation => {
             "RNNoise 2.0 + DeepFilterNet 3 cascade with hard near-field gate to true silence."
@@ -483,6 +486,7 @@ fn secondary_button(id: &'static str) -> gpui::Stateful<gpui::Div> {
         .items_center()
         .justify_center()
         .gap(px(4.))
+        .letter_spacing(px(0.))
         .text_size(px(14.))
         .line_height(px(18.))
         .font_weight(FontWeight(500.))
@@ -1001,7 +1005,9 @@ impl Root {
                         div()
                             .min_h(px(104.))
                             .rounded(px(8.))
-                            .bg(color("--background-base-lower"))
+                            .bg(crate::ui::settings::client_theme::solid(
+                                "--background-base-lower",
+                            ))
                             .when(code_known, |this| {
                                 let first = &chunks[..chunks.len().min(3)];
                                 let rest = chunks.get(3..).unwrap_or_default();
@@ -1424,8 +1430,7 @@ impl Root {
                             let mut store = crate::voice_fx::VoiceFxStore::load();
                             store.set_active(&id);
                             dc_voice::prefs().processing.set_audition_voice_fx(None);
-                            let compiled =
-                                dc_voice::CompiledVoiceFx::compile(&recipe_apply.params);
+                            let compiled = dc_voice::CompiledVoiceFx::compile(&recipe_apply.params);
                             dc_voice::prefs()
                                 .processing
                                 .set_tx_voice_fx_compiled(&compiled);
@@ -1553,11 +1558,7 @@ impl Root {
                                             .map(|d| d.as_millis() as u64)
                                             .unwrap_or(0);
                                         let mut store = crate::voice_fx::VoiceFxStore::load();
-                                        store.upsert_saved(
-                                            recipe_save.clone(),
-                                            "online",
-                                            now_ms,
-                                        );
+                                        store.upsert_saved(recipe_save.clone(), "online", now_ms);
                                         this.show_toast(
                                             dc_intl::tr("Saved voice recipe to My Voices."),
                                             crate::ui::saved::ToastIcon::Bookmark,
@@ -1845,7 +1846,18 @@ impl Root {
                     }),
             )
             .child(rows)
-            .when(active != Mode::Off, |popout| {
+            .when(active == Mode::Dpdfnet, |popout| {
+                popout.child(
+                    div()
+                        .id("voice-dpdfnet-info")
+                        .cursor_pointer()
+                        .text_size(px(12.))
+                        .text_color(color("--text-link"))
+                        .on_click(|_, _, cx| cx.open_url("https://github.com/ceva-ip/DPDFNet"))
+                        .child("About DPDFNet"),
+                )
+            })
+            .when(!matches!(active, Mode::Off | Mode::Dpdfnet), |popout| {
                 let pct = (dc_voice::prefs().processing.isolation_strength() * 100.0).round();
                 popout.child(
                     div()
@@ -2053,8 +2065,12 @@ pub(super) fn sidebar_channel_scroll_target(
     if row_top >= scroll_y + TOP_PAD && row_bottom <= scroll_y + view_h - BOTTOM_PAD {
         return None;
     }
-    let row_h = (row_bottom - row_top).max(0.);
-    Some((row_top - (view_h - row_h) * 0.5).max(0.))
+    // As little as it takes (module 616740 `scrollToChannel`: `scrollIntoViewRect` with 8px of padding).
+    Some(if row_top < scroll_y + TOP_PAD {
+        (row_top - TOP_PAD).max(0.)
+    } else {
+        row_bottom + BOTTOM_PAD - view_h
+    })
 }
 
 /// Module 773262 (`StreamPrivacyCodeModal`): displays a Go Live stream's 30-digit DAVE MLS epoch
@@ -2127,7 +2143,9 @@ impl Root {
                 .border_1()
                 .border_t_0()
                 .border_color(color("--border-muted"))
-                .bg(color("--background-base-lower"))
+                .bg(crate::ui::settings::client_theme::solid(
+                    "--background-base-lower",
+                ))
                 .flex()
                 .flex_col()
                 .justify_center()
@@ -2146,7 +2164,9 @@ impl Root {
                 .border_1()
                 .border_t_0()
                 .border_color(color("--border-muted"))
-                .bg(color("--background-base-lower"))
+                .bg(crate::ui::settings::client_theme::solid(
+                    "--background-base-lower",
+                ))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -2541,23 +2561,23 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_scroll_target_centers_offscreen_voice_channel_and_skips_visible_one() {
-        // Off-screen below: scrolled to top, channel at y=1200..1234 in a 600px viewport -> centers around 917.
+    fn the_channel_list_moves_just_enough_to_show_a_channel_and_not_at_all_for_a_visible_one() {
+        // Off-screen below: scrolled to top, channel at y=1200..1234 in a 600px viewport: its bottom clears the user panel.
         assert_eq!(
             sidebar_channel_scroll_target(1200., 1234., 0., 600.),
-            Some(917.)
+            Some(650.)
         );
-        // Off-screen above: scrolled to 1000, channel near top at y=100..134 -> clamps to 0.
+        // Off-screen above: scrolled to 1000, channel near top at y=100..134: 8px above it.
         assert_eq!(
             sidebar_channel_scroll_target(100., 134., 1000., 600.),
-            Some(0.)
+            Some(92.)
         );
         // Already comfortably visible inside [scroll_y + 8, scroll_y + view_h - 16]: no scroll jump.
         assert_eq!(sidebar_channel_scroll_target(700., 734., 500., 600.), None);
-        // Partially covered by the bottom floating user panel (last 16px): scrolls to center it.
+        // Partially covered by the bottom floating user panel (last 16px): scrolls just past it.
         assert_eq!(
             sidebar_channel_scroll_target(1060., 1094., 500., 600.),
-            Some(777.)
+            Some(510.)
         );
     }
 }

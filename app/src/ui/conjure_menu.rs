@@ -273,7 +273,7 @@ impl Root {
                                     .items_center()
                                     .text_size(px(14.))
                                     .font_weight(FontWeight(600.))
-                                    .text_color(color("--white"))
+                                    .text_color(color("--control-primary-text-default"))
                                     .child(conjure_intl("zh1Izp", "Continue"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.conjure_actions = None;
@@ -451,7 +451,7 @@ impl Root {
                                         .items_center()
                                         .text_size(px(14.))
                                         .font_weight(FontWeight(600.))
-                                        .text_color(color("--white"))
+                                        .text_color(color("--control-primary-text-default"))
                                         .child(conjure_intl("nmwy0/", "Request review")),
                                 )
                             }),
@@ -1412,7 +1412,7 @@ impl Root {
                             .py(px(14.))
                             .border_t_1()
                             .border_color(color("--border-subtle"))
-                            .bg(color("--background-base-lower"))
+                            .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                             .rounded_b(px(12.))
                             .flex()
                             .items_center()

@@ -12,7 +12,7 @@ use super::pages;
 use super::search_terms::TERMS;
 
 /// Module 91871: every character of `query` appears in `text` in order.
-pub(super) fn fuzzy(query: &str, text: &str) -> bool {
+pub(in crate::ui) fn fuzzy(query: &str, text: &str) -> bool {
     let mut rest = text.chars();
     query
         .chars()
@@ -53,6 +53,8 @@ const CLIPS_TITLES: &[&str] = &[
     "Record clips without streaming",
     "Record my microphone",
     "Auto Clipping",
+    // "Save clips with your voice", by its phrase: "voice" keeps the pages the official search keeps.
+    "Gravecord, clip that",
     "Capture Settings",
     "Clip Length",
     "Clip Frame Rate",
@@ -77,10 +79,10 @@ const GRAVECORD_TITLES: &[&str] = &[
     "Memory in use",
     "Memory",
     "Report a Bug",
-    "App logs",
-    "Crash log",
-    "Voice logs",
-    "Keep a log file",
+    "Save Report",
+    "Keep a log",
+    "Open Log Folder",
+    "Version",
     "Logs",
     "Gravecord server",
 ];
@@ -95,13 +97,16 @@ const PLUGINS_TITLES: &[&str] = &[
 ];
 
 fn terms_of(key: &str) -> &'static [&'static str] {
+    if let Some(terms) = super::typing_indicator::search_terms(key) {
+        return terms;
+    }
     TERMS
         .iter()
         .find(|(known, _)| *known == key)
         .map_or(&[], |(_, terms)| *terms)
 }
 
-fn node_matches(node: &Node, query: &str) -> bool {
+pub(super) fn node_matches(node: &Node, query: &str) -> bool {
     let (hit, children): (bool, &[Node]) = match node {
         Node::Category {
             title,
@@ -151,6 +156,7 @@ pub(super) fn page_matches(page: Page, label: &str, query: &str) -> bool {
             "Noise Suppression",
             "RNNoise",
             "DeepFilterNet",
+            "DPDFNet",
             "Hybrid Adaptive",
             "Mic Test",
             "Soundboard",
@@ -295,6 +301,12 @@ mod tests {
             "Gravecord",
             "record clips without streaming"
         ));
+    }
+
+    #[test]
+    fn the_voice_commands_phrase_finds_clips_page() {
+        assert!(page_matches(Page::Clips, "Clips", "clip that"));
+        assert!(!page_matches(Page::Clips, "Clips", "voice"));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Tooltips. Box from `tooltip_ZDdyhE`, caret from module 160733, trigger from 402883, spring from 280336, guild body from 396655.
 
-use super::motion::{Drive, Presence, presets};
-use super::{Root, SANS, badge_paths as paths, color, icon, kerning};
+use super::motion::{Drive, Presence, over_regions, presets};
+use super::{Root, badge_paths as paths, color, icon, kerning};
 use dc_state::{Badge, Guild, Id};
 use gpui::{
     AnyElement, App, Bounds, Context, Display, Element, ElementId, FontWeight, GlobalElementId,
@@ -277,6 +277,15 @@ impl Active {
 
     pub fn anchor(&self) -> Bounds<Pixels> {
         self.anchor
+    }
+
+    /// The words of a plain tooltip.
+    #[cfg(all(test, feature = "capture"))]
+    pub fn text(&self) -> Option<&str> {
+        match &self.tip.body {
+            Body::Text(text) => Some(text),
+            _ => None,
+        }
     }
 }
 
@@ -594,7 +603,7 @@ fn frame_unbounded() -> gpui::Div {
         // A 1px inset shadow in the original, so the border comes out of the padding.
         .px(px(11.))
         .py(px(7.))
-        .rounded(px(8.))
+        .rounded(px(super::theme_radius(8.)))
         .border_1()
         .border_color(color("--border-subtle"))
         .bg(super::settings::client_theme::solid(
@@ -605,7 +614,7 @@ fn frame_unbounded() -> gpui::Div {
             |panel, surface| surface.paint(panel),
         )
         .shadow(vec![super::shadow_high()])
-        .font_family(SANS)
+        .font_family(super::ui_font())
         .font_features(kerning())
         .text_color(color("--text-default"))
 }
@@ -753,7 +762,7 @@ impl Root {
                 }
                 if let Some(timing) = tip.hold {
                     this.hover_held_tip(hovered.clone(), &tip, timing, *inside, window, cx);
-                    cx.notify();
+                    this.wake_tips(cx);
                     return;
                 }
                 let menu_open = this.menu_open_for_tips();
@@ -782,7 +791,7 @@ impl Root {
                         this.tip = None;
                     }
                 }
-                cx.notify();
+                this.wake_tips(cx);
             }))
             .capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
                 if held {
@@ -830,7 +839,7 @@ impl Root {
                 }
                 let anchor = anchor.or_else(|| this.tip_anchors.borrow().get(&key).copied());
                 this.tip = anchor.map(|anchor| Active::new(key, tip, anchor).in_window(window));
-                cx.notify();
+                this.wake_tips(cx);
             });
         })
         .detach();
@@ -843,6 +852,12 @@ impl Root {
         self.tip_pending = None;
         self.tip_hover.dismiss();
         self.tip_inner_hover = false;
+        TIPS.with(|tips| tips.borrow_mut().clear());
+    }
+
+    /// The tooltips go at once, without their fade: a web view opens under them, which steps aside for a tooltip.
+    pub(super) fn cut_tips(&mut self) {
+        self.tip = None;
         TIPS.with(|tips| tips.borrow_mut().clear());
     }
 
@@ -923,7 +938,7 @@ impl Root {
                 {
                     this.tip = None;
                     this.tip_inner_hover = false;
-                    cx.notify();
+                    this.wake_tips(cx);
                 }
             });
         })
@@ -970,7 +985,7 @@ impl Root {
                     this.tip_hover.dismiss();
                 }
                 this.sync_held_tip(&key, open);
-                cx.notify();
+                this.wake_tips(cx);
             });
         })
         .detach();
@@ -1132,7 +1147,7 @@ impl Root {
                         div()
                             .size(px(24.))
                             .flex_none()
-                            .rounded(px(8.))
+                            .rounded(px(super::theme_radius(8.)))
                             .overflow_hidden()
                             .bg(color("--background-base-lowest"))
                             .flex()
@@ -1142,7 +1157,11 @@ impl Root {
                             .line_height(px(12.))
                             .font_weight(FontWeight(500.))
                             .when_some(picture.clone(), |this, picture| {
-                                this.child(img(picture).size(px(24.)).rounded(px(8.)))
+                                this.child(
+                                    img(picture)
+                                        .size(px(24.))
+                                        .rounded(px(super::theme_radius(8.))),
+                                )
                             })
                             .when(picture.is_none(), |this| this.child(acronym)),
                     )
@@ -1220,7 +1239,7 @@ impl Root {
                     .px(px(11.))
                     .pt(px(15.))
                     .pb(px(15.))
-                    .rounded(px(8.))
+                    .rounded(px(super::theme_radius(8.)))
                     .border_1()
                     .border_color(color("--border-subtle"))
                     .bg(super::settings::client_theme::solid(
@@ -1231,7 +1250,7 @@ impl Root {
                         |panel, surface| surface.paint(panel),
                     )
                     .shadow(vec![super::shadow_high()])
-                    .font_family(SANS)
+                    .font_family(super::ui_font())
                     .font_features(kerning())
                     .text_color(color("--text-default"))
                     // `graphic_2dzrtJ`: 64 high at the catalog's 25:16 shape.
@@ -1425,7 +1444,7 @@ impl Root {
                         let _ = hover_root.update(cx, |this, cx| {
                             if this.tip_inner_hover != inside {
                                 this.tip_inner_hover = inside;
-                                cx.notify();
+                                this.wake_tips(cx);
                             }
                         });
                     })
@@ -1490,7 +1509,7 @@ impl Root {
                     .max_w(px(288.))
                     .p(px(16.))
                     .overflow_hidden()
-                    .rounded(px(4.))
+                    .rounded(px(super::theme_radius(4.)))
                     .bg(super::settings::client_theme::solid(
                         "--background-surface-high",
                     ))
@@ -1499,7 +1518,7 @@ impl Root {
                         |panel, surface| surface.paint(panel),
                     )
                     .shadow(vec![super::shadow_border(), super::shadow_high()])
-                    .font_family(SANS)
+                    .font_family(super::ui_font())
                     .font_features(kerning())
                     .text_color(color("--text-default"))
                     .child(message)
@@ -1584,24 +1603,24 @@ impl Root {
             let wanted = self.tip.as_ref();
             for (key, presence) in tips.iter_mut() {
                 if wanted.is_none_or(|active| active.key != *key) {
-                    presence.set(None);
+                    over_regions(|| presence.set(None));
                 }
             }
             if let Some(active) = wanted {
                 match tips.iter_mut().find(|(key, _)| *key == active.key) {
-                    Some((_, presence)) => presence.set(Some(active.clone())),
+                    Some((_, presence)) => over_regions(|| presence.set(Some(active.clone()))),
                     None => {
                         let mut presence = Presence::new(
                             &("tooltip", active.key.clone()),
                             Drive::Spring(presets::TOOLTIP),
                         );
-                        presence.set(Some(active.clone()));
+                        over_regions(|| presence.set(Some(active.clone())));
                         tips.push((active.key.clone(), presence));
                     }
                 }
             }
             let mut frames = Vec::new();
-            tips.retain_mut(|(_, presence)| match presence.frame() {
+            tips.retain_mut(|(_, presence)| match over_regions(|| presence.frame()) {
                 Some(frame) => {
                     frames.push(frame);
                     true

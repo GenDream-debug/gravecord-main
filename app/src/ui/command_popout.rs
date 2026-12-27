@@ -5,7 +5,7 @@
 
 use super::motion::{PopKind, PopSide, Popout as _};
 use super::{
-    Root, SANS, SELECTION, Theme, color, font, hsla, hsla_from, kerning, shadow_border, theme,
+    Root, SELECTION, Theme, color, font, hsla, hsla_from, kerning, shadow_border, theme, ui_font,
 };
 use crate::inline::{BoxStyle, COMMAND_POPOUT_BLOCK_OFFSET, Piece, inline};
 use crate::net::{Request, is_fetch_failure};
@@ -392,7 +392,7 @@ pub(super) fn fetch_route(channel: Id, message: Id) -> String {
     format!("/channels/{channel}/messages/{message}/interaction-data")
 }
 
-fn shadow_high() -> gpui::BoxShadow {
+pub(super) fn shadow_high() -> gpui::BoxShadow {
     let light = theme() == Theme::Light;
     gpui::BoxShadow {
         color: gpui::hsla(0., 0., 0., if light { 0.12 } else { 0.24 }),
@@ -403,8 +403,9 @@ fn shadow_high() -> gpui::BoxShadow {
     }
 }
 
-/// `Spinner` type `SPINNING_CIRCLE` (module 289873, `.spinner_0qTdvW` 16x16): three staggered arcs rotating over 2s.
-fn spinning_circle() -> impl IntoElement {
+/// `Spinner` type `SPINNING_CIRCLE` (module 289873) `size` wide: three staggered arcs rotating over 2s. The popout's
+/// `.spinner_0qTdvW` is 16x16, the default `inner_3H5mjG` 32x32; the arcs scale with it.
+pub(super) fn spinning_circle(size: f32) -> impl IntoElement {
     static START: LazyLock<Instant> = LazyLock::new(Instant::now);
     let reduced = super::motion::reduced();
     let light = theme() == Theme::Light;
@@ -421,7 +422,7 @@ fn spinning_circle() -> impl IntoElement {
             };
             let cx = bounds.origin.x + bounds.size.width * 0.5;
             let cy = bounds.origin.y + bounds.size.height * 0.5;
-            let radius = 6.2_f32;
+            let radius = 6.2_f32 * size / 16.;
             let base_rot = (elapsed / 2.0) * std::f32::consts::TAU + 280_f32.to_radians();
             // Back to front: path3 (0.23s delay), path2 (0.15s delay, opacity 0.6), path (0s delay).
             let rings = [
@@ -442,7 +443,7 @@ fn spinning_circle() -> impl IntoElement {
                 };
                 let start = base_rot + phase * std::f32::consts::TAU * 0.65;
                 let segments = 24;
-                let mut path = gpui::PathBuilder::stroke(px(1.9));
+                let mut path = gpui::PathBuilder::stroke(px(1.9 * size / 16.));
                 for step in 0..=segments {
                     let angle = start + sweep * (step as f32 / segments as f32);
                     let (sin, cos) = angle.sin_cos();
@@ -462,7 +463,7 @@ fn spinning_circle() -> impl IntoElement {
             }
         },
     )
-    .size(px(SPINNER_SIZE))
+    .size(px(size))
     .flex_none()
 }
 
@@ -674,8 +675,9 @@ impl Root {
         let mut pieces = Vec::with_capacity(parts.len());
         let mut click_users = Vec::with_capacity(parts.len());
         for part in parts {
-            let mut run_font: Font = font(SANS);
+            let mut run_font: Font = font(ui_font());
             run_font.features = kerning();
+            run_font.letter_spacing = super::ui_letter_spacing();
             run_font.fallbacks = Some(crate::intl::font_fallbacks());
             let (piece_color, boxed, hover, user_click) = match part.style {
                 PartStyle::Default => (hsla("--text-default"), None, None, None),
@@ -774,7 +776,7 @@ impl Root {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(spinning_circle())
+                .child(spinning_circle(SPINNER_SIZE))
                 .into_any_element()
         };
 
@@ -1273,6 +1275,7 @@ mod window_tests {
                             }
                         }
                     }),
+                    Vec::new(),
                     cx,
                 );
             });

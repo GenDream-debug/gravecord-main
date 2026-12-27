@@ -216,7 +216,9 @@ impl Root {
                                 .rounded(px(10.))
                                 .border_1()
                                 .border_color(color("--border-subtle"))
-                                .bg(color("--background-base-lower"))
+                                .bg(crate::ui::settings::client_theme::solid(
+                                    "--background-base-lower",
+                                ))
                                 .flex()
                                 .flex_col()
                                 .gap(px(10.))
@@ -245,7 +247,9 @@ impl Root {
                                                 .rounded(px(6.))
                                                 .border_1()
                                                 .border_color(color("--border-normal"))
-                                                .bg(color("--background-base-lowest"))
+                                                .bg(crate::ui::settings::client_theme::solid(
+                                                    "--background-base-lowest",
+                                                ))
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()
@@ -294,7 +298,7 @@ impl Root {
                                         .justify_center()
                                         .text_size(px(13.))
                                         .font_weight(FontWeight(500.))
-                                        .text_color(color("--white"))
+                                        .text_color(color("--control-primary-text-default"))
                                         .child(cta)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.close_shop_gift_cta();
@@ -322,7 +326,9 @@ impl Root {
                         .rounded(px(10.))
                         .border_1()
                         .border_color(color("--border-subtle"))
-                        .bg(color("--background-base-lower"))
+                        .bg(crate::ui::settings::client_theme::solid(
+                            "--background-base-lower",
+                        ))
                         .flex()
                         .flex_col()
                         .gap(px(6.))
@@ -617,7 +623,9 @@ pub(crate) fn render_gifting_breadcrumb_widget(
                                     .w_full()
                                     .h(px(64.))
                                     .rounded(px(6.))
-                                    .bg(color("--background-base-lowest"))
+                                    .bg(crate::ui::settings::client_theme::solid(
+                                        "--background-base-lowest",
+                                    ))
                                     .flex()
                                     .items_center()
                                     .justify_center()

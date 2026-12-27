@@ -372,7 +372,6 @@ impl Root {
             let editor = cx.new(|cx| {
                 let mut ed = Editor::new(editor_style(), cx);
                 ed.set_keeps_text(true);
-                ed.set_reports_all_edits(true);
                 ed.set_max_utf16(if paragraph { 1000 } else { 150 });
                 if paragraph {
                     ed.set_enter_inserts_newline(true);
@@ -674,7 +673,9 @@ impl Root {
                     .rounded(px(8.))
                     .border_1()
                     .border_color(color("--border-subtle"))
-                    .bg(color("--background-base-low"))
+                    .bg(crate::ui::settings::client_theme::solid(
+                        "--background-base-low",
+                    ))
                     .flex()
                     .items_center()
                     .child(
@@ -940,13 +941,15 @@ impl Root {
             let mut palette = self
                 .images
                 .get(&format!("guild:{guild}"))
-                .and_then(|picture| image::load_from_memory(picture.bytes()).ok())
                 .map(|picture| {
-                    crate::palette::avatar_palette(
-                        picture
-                            .resize_exact(40, 40, image::imageops::FilterType::Triangle)
-                            .to_rgba8()
-                            .as_raw(),
+                    let small = |picture: image::DynamicImage| {
+                        let filter = dc_media::scale::Filter::Triangle;
+                        crate::pictures::resize_read(picture, 40, 40, filter).into_rgba8()
+                    };
+                    super::profile_theme::cached_palette_of(
+                        &format!("guild:{guild}:40"),
+                        picture,
+                        small,
                     )
                 })
                 .unwrap_or_default();
@@ -1000,123 +1003,108 @@ impl Root {
                     .enumerate()
                     .all(|(index, field)| answered(field, index, &open.accepted, &open.responses))
             });
-        let questions = fields
-            .into_iter()
-            .flatten()
-            .enumerate()
-            .map(|(index, field)| {
-                let terms = field["field_type"] == "TERMS";
-                let checked = open.accepted.contains(&index);
-                let response = self.screening_answer(open, index, field, cx);
-                let values: Vec<&str> = field["values"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .collect();
-                let row_count = values.len();
-                let rows =
-                    values.into_iter().enumerate().map(|(at, text)| {
-                        div()
-                            .flex()
-                            .pt(px(if at == 0 { 8. } else { 16. }))
-                            .pb(px(if at + 1 == row_count { 8. } else { 16. }))
-                            .px(px(4.))
-                            .when(at > 0, |row| {
-                                row.border_t_1().border_color(color("--border-subtle"))
-                            })
-                            .child(
-                                div()
-                                    .text_color(color("--text-muted"))
-                                    .child(format!("{}.", at + 1)),
-                            )
-                            .child(
-                                div().pl(px(12.)).flex_1().min_w(px(0.)).child(
-                                    crate::inline::inline(
-                                        super::first_spans(text)
-                                            .iter()
-                                            .map(|span| {
-                                                self.piece(
-                                                    span,
-                                                    super::hsla("--text-default"),
-                                                    16.,
-                                                    400.,
-                                                    16.,
-                                                )
-                                            })
-                                            .collect(),
-                                        px(20.),
-                                    ),
-                                ),
-                            )
-                    });
-                div()
-                    .mt(px(if manual_approval { 24. } else { 40. }))
-                    .p(px(1.))
-                    .text_size(px(16.))
-                    .line_height(px(20.))
-                    .text_color(color("--text-default"))
-                    .child(
-                        div()
-                            .mb(px(12.))
-                            .font_weight(FontWeight(500.))
-                            .text_color(color("--text-strong"))
-                            .child(if terms {
-                                dc_intl::t("Q8OFN+").to_owned()
-                            } else {
-                                field["label"].as_str().unwrap_or_default().to_owned()
-                            }),
-                    )
-                    .children(response)
-                    .when(terms, |row| {
-                        row.child(
+        let questions =
+            fields
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .map(|(index, field)| {
+                    let terms = field["field_type"] == "TERMS";
+                    let checked = open.accepted.contains(&index);
+                    let response = self.screening_answer(open, index, field, cx);
+                    let values: Vec<&str> = field["values"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .collect();
+                    let row_count = values.len();
+                    let rows =
+                        values.into_iter().enumerate().map(|(at, text)| {
                             div()
-                                .px(px(17.))
-                                .py(px(10.))
-                                .rounded(px(8.))
-                                .bg(color("--background-mod-subtle"))
-                                .children(rows),
-                        )
-                    })
-                    .when(terms, |row| {
-                        row.child(
-                            div()
-                                .id(gpui::SharedString::from(format!("screening-term-{index}")))
-                                .mt(px(16.))
                                 .flex()
-                                .items_center()
-                                .gap(px(12.))
-                                .cursor_pointer()
-                                .text_color(color("--text-strong"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(open) = this.screening.as_mut()
-                                        && !open.sending
-                                        && !open.accepted.remove(&index)
-                                    {
-                                        open.accepted.insert(index);
-                                    }
-                                    cx.notify();
-                                }))
+                                .pt(px(if at == 0 { 8. } else { 16. }))
+                                .pb(px(if at + 1 == row_count { 8. } else { 16. }))
+                                .px(px(4.))
+                                .when(at > 0, |row| {
+                                    row.border_t_1().border_color(color("--border-subtle"))
+                                })
                                 .child(
                                     div()
-                                        .size(px(20.))
-                                        .flex_none()
-                                        .rounded(px(4.))
-                                        .border_1()
-                                        .border_color(color("--checkbox-border-default"))
-                                        .bg(color(if checked {
-                                            "--checkbox-background-selected-default"
-                                        } else {
-                                            "--checkbox-background-default"
-                                        }))
-                                        .when(checked, |box_| {
-                                            box_.child(icon("checkbox_check", 18., "--white"))
-                                        }),
+                                        .text_color(color("--text-muted"))
+                                        .child(format!("{}.", at + 1)),
                                 )
-                                .child(dc_intl::t("2EXfGJ")),
+                                .child(div().pl(px(12.)).flex_1().min_w(px(0.)).child(
+                                    self.rule_text(guild, at, text, (16., 400., 16.), px(20.), cx),
+                                ))
+                        });
+                    div()
+                        .mt(px(if manual_approval { 24. } else { 40. }))
+                        .p(px(1.))
+                        .text_size(px(16.))
+                        .line_height(px(20.))
+                        .text_color(color("--text-default"))
+                        .child(
+                            div()
+                                .mb(px(12.))
+                                .font_weight(FontWeight(500.))
+                                .text_color(color("--text-strong"))
+                                .child(if terms {
+                                    dc_intl::t("Q8OFN+").to_owned()
+                                } else {
+                                    field["label"].as_str().unwrap_or_default().to_owned()
+                                }),
                         )
-                    })
-            });
+                        .children(response)
+                        .when(terms, |row| {
+                            row.child(
+                                div()
+                                    .px(px(17.))
+                                    .py(px(10.))
+                                    .rounded(px(8.))
+                                    .bg(color("--background-mod-subtle"))
+                                    .children(rows),
+                            )
+                        })
+                        .when(terms, |row| {
+                            row.child(
+                                div()
+                                    .id(gpui::SharedString::from(format!("screening-term-{index}")))
+                                    .mt(px(16.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(12.))
+                                    .cursor_pointer()
+                                    .text_color(color("--text-strong"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(open) = this.screening.as_mut()
+                                            && !open.sending
+                                            && !open.accepted.remove(&index)
+                                        {
+                                            open.accepted.insert(index);
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        div()
+                                            .size(px(20.))
+                                            .flex_none()
+                                            .rounded(px(4.))
+                                            .border_1()
+                                            .border_color(color("--checkbox-border-default"))
+                                            .bg(color(if checked {
+                                                "--checkbox-background-selected-default"
+                                            } else {
+                                                "--checkbox-background-default"
+                                            }))
+                                            .when(checked, |box_| {
+                                                box_.child(icon("checkbox_check", 18., "--white"))
+                                            }),
+                                    )
+                                    .child(dc_intl::t("2EXfGJ")),
+                            )
+                        })
+                });
         let (modal_w, max_modal_h) = screening_modal_size(self.viewport);
         let sidebar_w = (modal_w * 0.33).max(400.).min(modal_w * 0.48);
         let pose = crate::ui::motion::modal_pose("screening");

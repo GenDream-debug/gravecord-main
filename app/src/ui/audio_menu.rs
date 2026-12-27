@@ -22,7 +22,6 @@ use super::menu_slider::{
     self, MenuSliderConfig, ThemePalette, amplitude_to_perceptual, perceptual_to_amplitude,
 };
 use super::settings::Profile;
-const INPUT_PROFILE: &str = "audio.input_profile";
 const MENU_WIDTH: f32 = 222.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -382,20 +381,13 @@ impl Root {
                 (if sub == Sub::OutputDevices { 104. } else { 0. }, list)
             }
             Sub::Profile => {
-                let current = storage::get(INPUT_PROFILE)
-                    .and_then(|value| value.as_str().map(str::to_owned))
-                    .unwrap_or_else(|| dc_intl::tr("Custom").to_owned());
+                let current = Profile::stored();
                 (
                     52.,
                     Profile::ALL
                         .iter()
                         .map(|profile| {
-                            (
-                                profile.label().to_owned(),
-                                None,
-                                None,
-                                current == profile.label(),
-                            )
+                            (profile.label().to_owned(), None, None, current == *profile)
                         })
                         .collect(),
                 )
@@ -557,9 +549,7 @@ impl Root {
                     Sub::Devices,
                     cx,
                 ));
-                let profile = storage::get(INPUT_PROFILE)
-                    .and_then(|value| value.as_str().map(str::to_owned))
-                    .unwrap_or_else(|| dc_intl::tr("Custom").to_owned());
+                let profile = Profile::stored().label().to_owned();
                 items.push(self.audio_row(
                     "audio-input-profile",
                     dc_intl::tr("Input Profile"),

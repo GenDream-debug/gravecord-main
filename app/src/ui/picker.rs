@@ -20,6 +20,7 @@ use crate::parity::Parity;
 use crate::ui::motion::Transitions as _;
 use dc_state::Id;
 use dc_state::frecency::{Frecency, Kind, Usage};
+use dc_state::typing_style::TypingEmoji;
 use dc_tokens::emoji_data::{CATEGORIES, EMOJIS};
 use gpui::{
     AnyElement, Bounds, Context, Entity, Focusable, FontWeight, IntoElement, ListAlignment,
@@ -39,6 +40,8 @@ const REACTION_HEIGHT: f32 = 509.;
 const GIFT_HEIGHT: f32 = 557.;
 /// Popouts keep this far from the window's edges when nudged (`nudgeTopAlignment`, module 623646).
 const EDGE: f32 = 12.;
+/// The side of a slot of the typing indicator's settings.
+const TYPING_SLOT: f32 = 40.;
 
 /// What module 121681 tracks for an account with no emoji history, once each.
 const DEFAULT_EMOJI: [&str; 10] = [
@@ -84,6 +87,8 @@ pub(crate) enum Target {
     GiftConfetti,
     /// Forum Tag Editor modal (`950989`, `EmojiIntention.COMMUNITY_CONTENT`).
     ForumTagEmoji,
+    /// A slot of the account's typing indicator (`EmojiIntention.TYPING_INDICATOR`).
+    TypingEmoji(u8),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -294,7 +299,7 @@ impl Root {
         let images = &self.images;
         let missing = self
             .emoji_cells
-            .take_missing(candidates, |key| images.contains_key(key));
+            .take_missing(candidates, |key| images.peek_id(key).is_some());
         if !missing.is_empty() {
             let _ = self.requests.send(Request::EmojiCells(missing));
         }
@@ -1245,7 +1250,6 @@ impl Root {
             let mut editor = Editor::new(editor_style(), cx);
             editor.set_scrolling_single_line();
             editor.set_keeps_text(true);
-            editor.set_reports_all_edits(true);
             editor.set_placeholder(search_placeholder(target));
             editor
         });
@@ -1656,6 +1660,17 @@ impl Root {
                     self.landing_set_reason_emoji(usize::from(index), Some(reaction.clone()), cx);
                 }
             }
+            Target::TypingEmoji(slot) => {
+                self.emoji_used.push((usage_key, now_ms()));
+                let emoji = match &item {
+                    Item::Unicode(_) => TypingEmoji::Unicode(reaction.clone()),
+                    Item::Custom { id, animated, .. } => TypingEmoji::Custom {
+                        id: *id,
+                        animated: *animated,
+                    },
+                };
+                self.set_typing_emoji(usize::from(slot), emoji, cx);
+            }
             Target::PollAnswer(index) => {
                 self.emoji_used.push((usage_key, now_ms()));
                 let emoji = match &item {
@@ -1968,7 +1983,9 @@ impl Root {
                                         .bottom(px(2.))
                                         .size(px(16.))
                                         .rounded_full()
-                                        .bg(color("--background-base-lowest"))
+                                        .bg(crate::ui::settings::client_theme::solid(
+                                            "--background-base-lowest",
+                                        ))
                                         .flex()
                                         .items_center()
                                         .justify_center()
@@ -2691,6 +2708,7 @@ impl Root {
                 | Target::ForumTagEmoji
                 | Target::ReasonEmoji(_)
                 | Target::PollAnswer(_)
+                | Target::TypingEmoji(_)
         );
         // Gift Nitro's confetti picker: a title block over the search field, 117 down to the list, 392 of list and
         // the 48px inspector (design/dom/dm/gift-step2-confetti-picker-darker-cozy.json: 408 to 908, 0 to 557).
@@ -2718,6 +2736,15 @@ impl Root {
                 f32::from(picker.anchor.x) - PICKER_WIDTH,
                 top.clamp(0., (f32::from(viewport.height) - height).max(0.)),
             )
+        } else if matches!(picker.target, Target::TypingEmoji(_)) {
+            // A slot of the typing indicator: below it, the right edges in line, above it where there is no room.
+            let below = f32::from(picker.anchor.y) + 8.;
+            let top = if below + height <= f32::from(viewport.height) {
+                below
+            } else {
+                (f32::from(picker.anchor.y) - TYPING_SLOT - 8. - height).max(0.)
+            };
+            (f32::from(picker.anchor.x) - PICKER_WIDTH, top)
         } else if trait_target {
             // Trait emoji: the left edge at the button's, above it, held inside the window (0 in the capture).
             let top = (f32::from(picker.anchor.y) - 8. - height)
@@ -2728,6 +2755,10 @@ impl Root {
                 f32::from(picker.anchor.x) - PICKER_WIDTH - 8.,
                 f32::from(picker.anchor.y).min(f32::from(viewport.height) - EDGE - height),
             )
+        } else if picker.target == Target::Field
+            && let Some(place) = self.post_picker_place(width, height, f32::from(viewport.height))
+        {
+            place
         } else {
             (right - width, f32::from(picker.anchor.y) - height)
         };
@@ -3284,7 +3315,9 @@ impl Root {
                                     .relative()
                                     .w_full()
                                     .rounded_t(px(12.))
-                                    .bg(color("--background-base-low"))
+                                    .bg(crate::ui::settings::client_theme::solid(
+                                        "--background-base-low",
+                                    ))
                                     .overflow_hidden()
                                     .flex()
                                     .flex_col()
@@ -3675,6 +3708,18 @@ mod tests {
                 .any(|index| EMOJIS[usize::from(*index)].names.contains(&"joy_cat"))
         );
         assert!(unicode_matches("zzzz_nothing").next().is_none());
+    }
+
+    #[test]
+    fn unicode_17_emoji_are_found_by_search() {
+        let names = |query| {
+            unicode_matches(query)
+                .map(|(_, index)| EMOJIS[usize::from(index)].names[0])
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names("distorted"), ["distorted_face"]);
+        assert_eq!(names("hairy_cr"), ["hairy_creature"]);
+        assert_eq!(names("treasure"), ["treasure_chest"]);
     }
 }
 

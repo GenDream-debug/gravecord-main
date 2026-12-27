@@ -1016,7 +1016,9 @@ impl Root {
                                             div()
                                                 .p(px(10.))
                                                 .rounded(px(8.))
-                                                .bg(color("--background-base-lower"))
+                                                .bg(crate::ui::settings::client_theme::solid(
+                                                    "--background-base-lower",
+                                                ))
                                                 .flex()
                                                 .flex_col()
                                                 .gap(px(8.))

@@ -1101,7 +1101,7 @@ impl Root {
                                         .items_center()
                                         .text_size(px(13.))
                                         .font_weight(FontWeight(600.))
-                                        .text_color(color("--white"))
+                                        .text_color(color("--control-primary-text-default"))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.open_forum_tag_editor(
                                                 channel_id,
@@ -1752,7 +1752,7 @@ impl Root {
                         super::modal::Tone::Critical,
                         move |this, _, _| {
                             let _ = this.requests.send(Request::Rest {
-                                key: None,
+                                key: Some(super::saved::TELL_REFUSAL.to_owned()),
                                 method: reqwest::Method::DELETE,
                                 route: format!("/channels/{channel}"),
                                 body: None,

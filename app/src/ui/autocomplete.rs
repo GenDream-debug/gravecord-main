@@ -27,6 +27,15 @@ const EMOJI_LIMIT: usize = 50;
 const POPOUT_GAP: f32 = 8.;
 /// Margin kept inside the window when nudging or flipping (`nudgeAlignIntoViewport`, module 133746).
 const POPOUT_MARGIN: f32 = 8.;
+/// `maxHeight` of a list attached to the composer (module 133746): 490px, or what a window `window` px tall leaves over
+/// a composer of `composer` px (its text and the bars on it) less 120px. A window too small for that keeps two rows.
+fn list_height(window: f32, composer: f32) -> f32 {
+    if window <= 0. {
+        return 490.;
+    }
+    (window - 120. - composer).clamp(62., 490.)
+}
+
 /// `.autocompletePopout_rg6La1` (`116815.74cb4903a839930c.css`, module 940169): `min-width: 430px; max-width: 800px`.
 const POPOUT_MIN_WIDTH: f32 = 430.;
 const POPOUT_MAX_WIDTH: f32 = 800.;
@@ -122,6 +131,8 @@ pub(super) enum Entry {
         item: picker::Item,
         name: String,
         insert: String,
+        /// The server a custom emoji belongs to, named on the row's right side (module 927659).
+        guild: Option<Id>,
     },
     /// A sticker the `:` list offers while "Show stickers in autocomplete results" is on (module 496533). The row's
     /// right side names the server or pack it belongs to.
@@ -383,7 +394,7 @@ impl Root {
             let slash_query = trigger
                 .as_ref()
                 .filter(|trigger| trigger.kind == Kind::Command)
-                .map(|trigger| trigger.query.clone());
+                .map(|_| text[1..].to_lowercase());
             self.refresh_slash(slash_query.as_deref(), cx);
             trigger.filter(|trigger| trigger.kind != Kind::Command)
         } else {
@@ -786,6 +797,7 @@ impl Root {
         let now = picker::now_ms();
         let scores = self.emoji_frecency().scores(now);
         let tone = self.skin_tone();
+        let wanted = ac::EmojiQuery::new(query);
         let mut found: Vec<(f64, String, Entry)> = Vec::new();
         for (index, emoji) in EMOJIS.iter().enumerate() {
             // Skin tone variants are the picker's; the list offers the base.
@@ -801,8 +813,8 @@ impl Root {
             let Some(score) = emoji
                 .names
                 .iter()
-                .filter(|name| ac::emoji_matches(name, query))
-                .map(|name| ac::emoji_score(name, query, scores.get(emoji.names[0]).copied()))
+                .filter(|name| wanted.matches(name))
+                .map(|name| wanted.score(name, scores.get(emoji.names[0]).copied()))
                 .reduce(f64::max)
             else {
                 continue;
@@ -815,6 +827,7 @@ impl Root {
                     item: picker::Item::Unicode(index as u16),
                     name: emoji.names[0].to_owned(),
                     insert: ac::unicode_markup(shown.surrogates),
+                    guild: None,
                 },
             ));
         }
@@ -843,14 +856,10 @@ impl Root {
                 if emoji.animated && !can_animated {
                     continue;
                 }
-                if !ac::emoji_matches(&emoji.name, query) {
+                if !wanted.matches(&emoji.name) {
                     continue;
                 }
-                let score = ac::emoji_score(
-                    &emoji.name,
-                    query,
-                    scores.get(&emoji.id.to_string()).copied(),
-                );
+                let score = wanted.score(&emoji.name, scores.get(&emoji.id.to_string()).copied());
                 found.push((
                     score,
                     emoji.name.clone(),
@@ -862,6 +871,7 @@ impl Root {
                         },
                         name: emoji.name.clone(),
                         insert: ac::custom_emoji_markup(&emoji.name, emoji.id, emoji.animated),
+                        guild: Some(guild.id),
                     },
                 ));
             }
@@ -1180,7 +1190,7 @@ impl Root {
                 .max(1);
             let content = format!("{}:{name}:", "+".repeat(pluses));
             self.composer
-                .update(cx, |composer, _| composer.set_text(""));
+                .update(cx, |composer, _| composer.clear_sent());
             self.last_typing_sent = None;
             self.send_typed(content, cx);
             let focus = self.composer.read(cx).focus_handle(cx);
@@ -1307,15 +1317,28 @@ impl Root {
                     selected,
                 ),
             ),
-            Entry::Emoji { item, name, .. } => {
+            Entry::Emoji {
+                item, name, guild, ..
+            } => {
                 let image = self.emoji_preview(item, 0, 20., selected, false);
+                let source = guild
+                    .and_then(|guild| self.stores.guild(guild))
+                    .map(|guild| guild.name.clone())
+                    .unwrap_or_default();
                 (
                     4.,
                     self.row_content(
-                        Some(image),
+                        Some(
+                            div()
+                                .h(px(23.))
+                                .flex()
+                                .items_center()
+                                .child(image)
+                                .into_any_element(),
+                        ),
                         &format!(":{name}:"),
                         None,
-                        String::new(),
+                        source,
                         selected,
                     ),
                 )
@@ -1442,7 +1465,9 @@ impl Root {
             .occlude()
             .overflow_hidden()
             .rounded(px(5.))
-            .bg(color("--background-surface-high"))
+            .bg(super::settings::client_theme::solid(
+                "--background-surface-high",
+            ))
             .when_some(
                 super::theme_interactions::Popup::Autocomplete.surface(),
                 |panel, surface| surface.paint(panel),
@@ -1484,6 +1509,16 @@ impl Root {
         }
     }
 
+    /// How tall a list over the composer grows before it scrolls ([`list_height`]), from the composer as last drawn.
+    pub(super) fn composer_list_height(&self) -> f32 {
+        let composer = self
+            .tip_anchors
+            .borrow()
+            .get("composer-box")
+            .map_or(0., |bounds| f32::from(bounds.size.height));
+        list_height(self.viewport.1, composer)
+    }
+
     /// The composer's attached popup, placed 8px above the composer and spanning it.
     pub(super) fn autocomplete_popup(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let open = self.autocomplete.open.as_ref()?;
@@ -1491,7 +1526,7 @@ impl Root {
             return None;
         }
         Some(
-            self.autocomplete_card(open, 490., false, cx)
+            self.autocomplete_card(open, self.composer_list_height(), false, cx)
                 .absolute()
                 .left(px(8.))
                 .right(px(16.))
@@ -1695,7 +1730,7 @@ impl Root {
                                         .justify_center()
                                         .text_size(px(14.))
                                         .font_weight(FontWeight(600.))
-                                        .text_color(color("--white"))
+                                        .text_color(color("--control-primary-text-default"))
                                         .child(dc_intl::t("VdzwlA"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.setting_choices.insert(
@@ -1842,6 +1877,15 @@ impl IntoElement for EditPopupAnchor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_over_a_tall_composer_stays_in_the_window() {
+        assert_eq!(list_height(1080., 56.), 490.);
+        // Half of a 738px window is text: the official list is 253px tall there.
+        assert_eq!(list_height(738., 365.), 253.);
+        assert_eq!(list_height(300., 200.), 62.);
+        assert_eq!(list_height(0., 0.), 490., "not measured yet");
+    }
 
     #[test]
     fn the_mention_list_is_reused_until_what_it_was_built_from_changes() {

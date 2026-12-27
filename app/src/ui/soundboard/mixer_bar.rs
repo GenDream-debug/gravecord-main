@@ -185,7 +185,9 @@ pub(in crate::ui) fn render_mixer_bar<V: 'static>(
                         } else {
                             rgba(0xFFFF_FFCC).into()
                         })
-                        .tooltip(|_, cx| cx.new(|_| ActionTooltip("Stop all playing sounds")).into())
+                        .tooltip(|_, cx| {
+                            cx.new(|_| ActionTooltip("Stop all playing sounds")).into()
+                        })
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
@@ -239,25 +241,21 @@ pub(in crate::ui) fn render_mixer_bar<V: 'static>(
                             color("--text-default")
                         })
                         .tooltip(|_, cx| {
-                            cx.new(|_| ActionTooltip("Toggle Single / Overlap playback")).into()
+                            cx.new(|_| ActionTooltip("Toggle Single / Overlap playback"))
+                                .into()
                         })
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             on_mix(this, SoundboardUiAction::SetMixMode(next_mix), window, cx);
                         }))
-                        .child(
-                            div()
-                                .w(px(6.))
-                                .h(px(6.))
-                                .rounded_full()
-                                .flex_shrink_0()
-                                .bg(if is_mix {
-                                    rgba(0x57F2_87FF)
-                                } else {
-                                    color("--text-muted")
-                                }),
-                        )
+                        .child(div().w(px(6.)).h(px(6.)).rounded_full().flex_shrink_0().bg(
+                            if is_mix {
+                                rgba(0x57F2_87FF)
+                            } else {
+                                color("--text-muted")
+                            },
+                        ))
                         .child(if is_mix { "Overlap" } else { "Single" }),
                 )
                 .child(
@@ -298,7 +296,8 @@ pub(in crate::ui) fn render_mixer_bar<V: 'static>(
                             color("--text-muted")
                         })
                         .tooltip(|_, cx| {
-                            cx.new(|_| ActionTooltip("Toggle global soundboard hotkeys")).into()
+                            cx.new(|_| ActionTooltip("Toggle global soundboard hotkeys"))
+                                .into()
                         })
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -310,18 +309,13 @@ pub(in crate::ui) fn render_mixer_bar<V: 'static>(
                                 cx,
                             );
                         }))
-                        .child(
-                            div()
-                                .w(px(6.))
-                                .h(px(6.))
-                                .rounded_full()
-                                .flex_shrink_0()
-                                .bg(if hk_enabled {
-                                    rgba(0x5865_F2FF)
-                                } else {
-                                    color("--text-muted")
-                                }),
-                        )
+                        .child(div().w(px(6.)).h(px(6.)).rounded_full().flex_shrink_0().bg(
+                            if hk_enabled {
+                                rgba(0x5865_F2FF)
+                            } else {
+                                color("--text-muted")
+                            },
+                        ))
                         .child(if hk_enabled { "Hotkeys" } else { "Keys Off" }),
                 ),
         );

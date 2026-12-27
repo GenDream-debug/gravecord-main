@@ -64,7 +64,8 @@ pub(in crate::ui) fn set_target_lang(code: &str) {
     } else {
         "en".to_owned()
     };
-    let val = serde_json::to_value(InlineTranslateConfig { target_lang: clean }).unwrap_or_default();
+    let val =
+        serde_json::to_value(InlineTranslateConfig { target_lang: clean }).unwrap_or_default();
     crate::storage::set(STORAGE_KEY, val);
 }
 

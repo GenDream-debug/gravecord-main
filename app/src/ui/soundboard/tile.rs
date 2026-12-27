@@ -102,7 +102,12 @@ pub(super) fn render_call_event_badge(label: &'static str, enabled: bool) -> Any
 }
 
 /// Computes high-contrast waveform bar color across warm and dark accent colors.
-pub(super) fn waveform_bar_color(accent: u32, is_playing: bool, is_loading: bool, played: bool) -> Rgba {
+pub(super) fn waveform_bar_color(
+    accent: u32,
+    is_playing: bool,
+    is_loading: bool,
+    played: bool,
+) -> Rgba {
     let r = ((accent >> 16) & 0xFF) as f32 / 255.0;
     let g = ((accent >> 8) & 0xFF) as f32 / 255.0;
     let b = (accent & 0xFF) as f32 / 255.0;
@@ -321,12 +326,8 @@ pub(in crate::ui) fn render_sound_tile<V: 'static>(
             .gap(px(1.5))
             .children(levels.into_iter().enumerate().map(|(idx, level)| {
                 let bar_ratio = (idx as f32 + 0.5) / MINI_WAVEFORM_BARS as f32;
-                let bar_color = waveform_bar_color(
-                    accent,
-                    is_playing,
-                    is_loading,
-                    bar_ratio <= played_ratio,
-                );
+                let bar_color =
+                    waveform_bar_color(accent, is_playing, is_loading, bar_ratio <= played_ratio);
                 let bar_h = (level * 18.).max(2.);
                 div().flex_1().h(px(bar_h)).rounded(px(1.5)).bg(bar_color)
             }))

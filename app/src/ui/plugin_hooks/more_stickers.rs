@@ -243,7 +243,9 @@ impl Root {
                     .px(px(10.))
                     .py(px(6.))
                     .rounded(px(6.))
-                    .bg(color("--background-base-low"))
+                    .bg(crate::ui::settings::client_theme::solid(
+                        "--background-base-low",
+                    ))
                     .flex()
                     .items_center()
                     .justify_between()

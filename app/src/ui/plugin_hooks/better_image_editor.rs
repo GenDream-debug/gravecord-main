@@ -124,6 +124,7 @@ pub(in crate::ui) fn purpose_kind(purpose: Purpose) -> &'static str {
         Purpose::GuildBanner => "GUILD_BANNER",
         Purpose::HomeHeader => "HOME_HEADER",
         Purpose::GroupIcon => "GROUP_ICON",
+        Purpose::EventCover => "SCHEDULED_EVENT_IMAGE",
     }
 }
 
@@ -563,7 +564,9 @@ impl Root {
                     .flex_none()
                     .rounded(px(8.))
                     .overflow_hidden()
-                    .bg(color("--background-base-low"))
+                    .bg(crate::ui::settings::client_theme::solid(
+                        "--background-base-low",
+                    ))
                     .border_2()
                     .border_color(color(if is_active {
                         "--brand-500"
@@ -687,7 +690,9 @@ impl Root {
                 .mt(px(8.))
                 .p(px(10.))
                 .rounded(px(8.))
-                .bg(color("--background-base-low"))
+                .bg(crate::ui::settings::client_theme::solid(
+                    "--background-base-low",
+                ))
                 .border_1()
                 .border_color(color("--border-subtle"))
                 .flex()

@@ -18,12 +18,13 @@ pub enum NoiseSuppressionMode {
     KrispStudio,
     HybridAdaptive,
     TotalIsolation,
+    Dpdfnet,
 }
 
 use NoiseSuppressionMode as Mode;
 
 impl Mode {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Off,
         Self::Standard,
         Self::RnNoise2Light,
@@ -35,6 +36,7 @@ impl Mode {
         Self::KrispStudio,
         Self::HybridAdaptive,
         Self::TotalIsolation,
+        Self::Dpdfnet,
     ];
 
     // Source compatibility with existing callers and measurement harnesses.
@@ -124,6 +126,7 @@ impl Mode {
             | Self::KrispStudio
             | Self::HybridAdaptive => 30,
             Self::TotalIsolation => 40,
+            Self::Dpdfnet => 30,
         }
     }
 }
@@ -141,6 +144,7 @@ impl<'de> Deserialize<'de> for Mode {
             Value::String(s) => {
                 match s.to_ascii_lowercase().replace(['_', '-', ' '], "").as_str() {
                     "off" | "none" | "false" | "2" => Self::Off,
+                    "dpdfnet" | "dpdfnet2" => Self::Dpdfnet,
                     "standard" | "1" => Self::Standard,
                     "rnnoise2light" => Self::RnNoise2Light,
                     "rnnoise" | "rnnoise2" | "rnnoise2balanced" => Self::RnNoise2Balanced,
@@ -255,7 +259,8 @@ impl PreConditioner {
             } else {
                 0.0026
             };
-            self.click_gain = flush_denormal(self.click_gain + g_rate * (target_g - self.click_gain));
+            self.click_gain =
+                flush_denormal(self.click_gain + g_rate * (target_g - self.click_gain));
             *s = (y * self.click_gain).clamp(-1.0, 1.0);
         }
     }
@@ -331,22 +336,46 @@ impl Finish {
             Mode::TotalIsolation => {
                 let ov = 0.50 + 0.30 * s;
                 let os = 9.0 + 9.0 * s;
-                (ov, (ov - 0.18).max(0.25), os, (os - 4.5).max(4.0), -52.0 + 14.0 * s)
+                (
+                    ov,
+                    (ov - 0.18).max(0.25),
+                    os,
+                    (os - 4.5).max(4.0),
+                    -52.0 + 14.0 * s,
+                )
             }
             Mode::HybridAdaptive => {
                 let ov = 0.42 + 0.28 * s;
                 let os = 7.0 + 8.0 * s;
-                (ov, (ov - 0.16).max(0.20), os, (os - 4.0).max(3.5), -56.0 + 12.0 * s)
+                (
+                    ov,
+                    (ov - 0.16).max(0.20),
+                    os,
+                    (os - 4.0).max(3.5),
+                    -56.0 + 12.0 * s,
+                )
             }
             Mode::KrispAggressive => {
                 let ov = 0.45 + 0.28 * s;
                 let os = 7.5 + 8.0 * s;
-                (ov, (ov - 0.16).max(0.22), os, (os - 4.0).max(3.5), -55.0 + 12.0 * s)
+                (
+                    ov,
+                    (ov - 0.16).max(0.22),
+                    os,
+                    (os - 4.0).max(3.5),
+                    -55.0 + 12.0 * s,
+                )
             }
             _ => {
                 let ov = 0.45 + 0.25 * s;
                 let os = 7.0 + 7.0 * s;
-                (ov, (ov - 0.16).max(0.22), os, (os - 4.0).max(3.5), -56.0 + 11.0 * s)
+                (
+                    ov,
+                    (ov - 0.16).max(0.22),
+                    os,
+                    (os - 4.0).max(3.5),
+                    -56.0 + 11.0 * s,
+                )
             }
         };
         let close_min_db = near_field_min_db - 6.0;

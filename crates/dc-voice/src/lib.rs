@@ -59,6 +59,7 @@ mod bwe;
 mod cameras;
 pub use cameras::{camera_devices, camera_devices_now};
 mod capture;
+mod clip_command;
 mod clock;
 mod dave;
 mod dereverb;
@@ -97,11 +98,9 @@ pub use signal::{
 #[cfg(test)]
 mod capture_lab;
 #[cfg(test)]
-mod deep_lab;
-#[cfg(test)]
 mod level_lab;
 #[cfg(test)]
-mod quiet_lab;
+mod noise_lab;
 #[cfg(feature = "sim")]
 pub mod sim;
 pub mod sound;
@@ -114,11 +113,10 @@ pub use soundboard_tx::{
 };
 #[cfg(test)]
 mod speech_lab;
+pub mod stream;
 mod stream_conn;
 pub mod streams;
 mod transport_cc;
-#[cfg(test)]
-mod vad_lab;
 mod video;
 pub mod voice_fx;
 pub use voice_fx::{
@@ -139,6 +137,7 @@ pub use audio::{
     Prefs, Preview, default_input_device, default_output_device, input_devices, output_devices,
     prefs, preview,
 };
+pub use clip_command::ClipCommand;
 pub use gate::FLOOR_DB;
 pub use process::{NoiseTelemetry, ProcessingPrefs, Suppression};
 pub use rtc_stats::RtcStatsSnapshot;
@@ -403,6 +402,12 @@ impl Controls {
     /// Give the selected camera the full quality level, or return to the grid.
     pub fn set_focused_camera(&self, user: Option<u64>) {
         self.shared.hub.set_focused_camera(user);
+    }
+
+    /// The people whose camera's tile is scrolled out of view: their cameras are not asked for after a short while, and
+    /// are again as soon as they are left out here.
+    pub fn set_offscreen_cameras(&self, users: impl IntoIterator<Item = u64>) {
+        self.shared.hub.set_offscreen_cameras(users);
     }
 
     /// Stops decoding remote video while nothing can show it, and resumes at the next keyframe, which is asked for

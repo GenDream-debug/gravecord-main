@@ -184,7 +184,7 @@ impl Root {
             settings.disable_clickable_regions = !on;
             self.set_overlay_settings(&settings);
         } else if let Some(kind) = widget_kind(key) {
-            let mut layout = self.overlay_layout();
+            let mut layout = Layout::clone(&self.overlay_layout());
             layout.set_enabled(kind, on, &mut new_widget_id);
             self.save_overlay_layout(&layout);
         } else if let Some(setting) = notification_setting(key) {
@@ -215,7 +215,7 @@ impl Root {
         if key != MAX_USERS {
             return false;
         }
-        let mut layout = self.overlay_layout();
+        let mut layout = Layout::clone(&self.overlay_layout());
         layout.set_voice_max_shown(value, &mut new_widget_id);
         self.save_overlay_layout(&layout);
         self.setting_choices.remove(MAX_USERS);
@@ -224,7 +224,7 @@ impl Root {
 
     /// "Reset Default Layout" (`OVERLAY_WIDGETS_RESET`, module 667419 `eL`: `resetDefaultLayout(GJ, 4)`).
     pub(super) fn overlay_widgets_reset(&mut self) {
-        let mut layout = self.overlay_layout();
+        let mut layout = Layout::clone(&self.overlay_layout());
         layout.reset(&mut new_widget_id);
         self.save_overlay_layout(&layout);
     }
@@ -1360,10 +1360,7 @@ impl Root {
                                         .text_color(color("--text-muted"))
                                         .cursor_pointer()
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            if this
-                                                .overlay
-                                                .targets
-                                                .resolve_ambiguous(&key_dismiss)
+                                            if this.overlay.targets.resolve_ambiguous(&key_dismiss)
                                             {
                                                 this.overlay_targets_save();
                                                 cx.notify();
@@ -1487,10 +1484,7 @@ impl Root {
                                 .gap(px(8.))
                                 .flex_shrink_0()
                                 .child(super::render::plain_switch_with(
-                                    SharedString::from(format!(
-                                        "overlay-rule-toggle-{}",
-                                        rule.id
-                                    )),
+                                    SharedString::from(format!("overlay-rule-toggle-{}", rule.id)),
                                     enabled && master_on,
                                     false,
                                     move |this, next, cx| {

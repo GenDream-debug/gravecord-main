@@ -7,12 +7,14 @@ mod autostart;
 mod backup_archive;
 mod bidi;
 mod branding;
+mod bug_report;
 mod clipboard_image;
 #[cfg(windows)]
 mod clips_capture;
 mod deep_link;
 mod editor;
 mod editor_atoms;
+mod emoji_font;
 mod fonts;
 mod fork_release_key;
 mod games;
@@ -31,6 +33,7 @@ mod login_art;
 mod lottie;
 mod markup_preview;
 mod media_compress;
+mod media_file;
 mod mem_report;
 mod mem_size;
 mod memory_pressure;
@@ -41,6 +44,7 @@ mod palette;
 mod parity;
 #[cfg(feature = "capture")]
 mod perf;
+mod pictures;
 mod plugins;
 mod power;
 mod provenance;
@@ -50,6 +54,7 @@ mod rive;
 mod rpc;
 mod send_policy;
 mod shell;
+mod sound_file;
 mod soundboard;
 mod sounds;
 mod speech;
@@ -90,6 +95,11 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+
+/// The capture build counts what goes through the same allocator (`perf::CountingAlloc`).
+#[cfg(not(feature = "capture"))]
+#[global_allocator]
+static ALLOCATOR: dc_proto::scratch::Alloc = dc_proto::scratch::Alloc;
 
 /// Icons live in `app/assets/icons`, geometry extracted from the pinned build.
 struct Assets {
@@ -679,7 +689,13 @@ fn main() -> std::process::ExitCode {
 }
 
 fn run() -> Result<()> {
-    let process_started = std::time::Instant::now();
+    #[cfg(target_os = "linux")]
+    {
+        mem_report::count_heap();
+        // The AppImage starts the program through its own loader, whose name the kernel then gives the process and
+        // task managers list. Only the main thread's name counts for that.
+        unsafe { libc::prctl(libc::PR_SET_NAME, c"gravecord".as_ptr()) };
+    }
     start_trace::init();
     latency::init();
     heap_trim::start();
@@ -695,12 +711,9 @@ fn run() -> Result<()> {
             start_trace::mark("intl_loaded");
         });
     inert::init();
+    pictures::init();
     #[cfg(feature = "capture")]
     perf::start_heap_profile();
-    #[cfg(feature = "capture")]
-    if perf::legacy("counts") {
-        dc_state::unread::FIXED_TTL.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
     #[cfg(feature = "capture")]
     perf::checkpoint("main");
     // Read once by gpui's renderer. Set before any other thread exists.
@@ -764,6 +777,7 @@ fn run() -> Result<()> {
         dc_http::chromium::keep_tls_profile_in(dir.join("tls_profile.json"));
         themes::init();
     }
+    intl::preload();
     if let Some(error) = instance_error {
         tracing::warn!(%error, "single-instance claim unavailable");
     }
@@ -780,16 +794,10 @@ fn run() -> Result<()> {
             let is_handover = matches!(scripted, updater::launch::Start::Installed);
             (scripted, is_handover)
         }
-        None => (
-            updater::launch::begin(process_started, primary, carry.clone()),
-            false,
-        ),
+        None => (updater::launch::begin(primary, carry.clone()), false),
     };
     #[cfg(not(feature = "capture"))]
-    let (launch, scripted_handover) = (
-        updater::launch::begin(process_started, primary, carry.clone()),
-        false,
-    );
+    let (launch, scripted_handover) = (updater::launch::begin(primary, carry.clone()), false);
     // A staged setup launched during a minimized autostart needs no splash: exit right away to release locks.
     // Interactive launches keep the update splash visible until `dc-setup`'s own splash opens and sends WM_CLOSE.
     let handing_over = matches!(launch, updater::launch::Start::Installed);
@@ -837,16 +845,12 @@ fn run() -> Result<()> {
             let _ = std::thread::Builder::new()
                 .name("start-cache".to_owned())
                 .spawn(move || {
-                    let cached = ui::start_cache::load(account);
-                    // The page of the channel the app opens on is asked for as soon as that channel is known: the
-                    // one the cache kept (it is the place last shown), else the saved place's.
-                    let channel = cached
-                        .as_ref()
-                        .and_then(|cached| cached.messages.as_ref().map(|(channel, _)| *channel))
-                        .or_else(ui::start_cache::saved_channel);
-                    if let (Some(channel), Some(requests)) = (channel, requests) {
-                        let _ = requests.send(net::Request::PrefetchMessages { channel });
-                    }
+                    let cached = ui::start_cache::load(account, |kept| {
+                        let channel = kept.or_else(ui::start_cache::saved_channel);
+                        if let (Some(channel), Some(requests)) = (channel, requests) {
+                            let _ = requests.send(net::Request::PrefetchMessages { channel });
+                        }
+                    });
                     let _ = tx.send(cached);
                 });
             Some(rx)
@@ -918,28 +922,13 @@ fn run() -> Result<()> {
                 perf::checkpoint("fonts_added");
                 Ok(())
             });
-            // Never show a "Checking for updates..." / "Starting..." splash on normal startup:
-            // open the main window immediately and only surface the update splash if an update is
-            // already installing/staged or the silent background check actually offers one.
-            enum LaunchUpdate {
-                None,
-                Splash(std::sync::Arc<updater::launch::Progress>),
-                Watch(std::sync::Arc<updater::launch::Progress>),
-            }
-            let launch_update = match launch {
-                updater::launch::Start::Checking { progress } => {
-                    start_trace::mark("launch_check_decided");
-                    match progress.phase() {
-                        updater::launch::Phase::Start => LaunchUpdate::None,
-                        updater::launch::Phase::Checking => LaunchUpdate::Watch(progress),
-                        _ => LaunchUpdate::Splash(progress),
-                    }
-                }
-                updater::launch::Start::Installed => {
-                    LaunchUpdate::Splash(updater::launch::Progress::handed_over())
-                }
-                updater::launch::Start::Normal => LaunchUpdate::None,
+            // A normal start never shows the splash: only an update that is already here does.
+            let update = match launch {
+                updater::launch::Start::Updating { progress } => Some(progress),
+                updater::launch::Start::Installed => Some(updater::launch::Progress::handed_over()),
+                updater::launch::Start::Normal => None,
             };
+            start_trace::mark("launch_check_decided");
             // The session started beside the check stays connected behind the splash and goes to the main window when
             // it opens: one gateway session either way. Quitting for the setup stops it first.
             let kept_session = Rc::new(RefCell::new(session));
@@ -1047,6 +1036,10 @@ fn run() -> Result<()> {
                     .detach();
                 }
                 start_trace::mark("shell_built");
+                // The setup that started this version keeps its window up until this one shows.
+                let _ = window.update(cx, |_, window, _| {
+                    window.on_next_frame(|_, _| updater::tell_setup_drawn());
+                });
                 #[cfg(feature = "capture")]
                 perf::mark(&perf::WINDOW_MS);
                 #[cfg(feature = "capture")]
@@ -1064,6 +1057,7 @@ fn run() -> Result<()> {
                     .name("post-start".to_owned())
                     .spawn(|| {
                         autostart::refresh_at_launch();
+                        media_file::sweep();
                     });
                 // Capture runs only: `GRAVECORD_START_FRAMES=<folder>` saves the window at fixed moments after the
                 // process started (`start-<ms>.png`), to see what the first seconds show.
@@ -1188,97 +1182,27 @@ fn run() -> Result<()> {
                     .detach();
                 }
             };
-            match launch_update {
-                LaunchUpdate::None => open_main(cx),
-                LaunchUpdate::Watch(progress) => {
-                    open_main(cx);
-                    let main_entry = restore_target.borrow().clone();
-                    let watch_fonts = fonts_added.clone();
-                    let watch_target = restore_target.clone();
-                    let watch_session = kept_session.clone();
-                    cx.spawn(async move |cx| {
-                        loop {
-                            cx.background_executor()
-                                .timer(std::time::Duration::from_millis(50))
-                                .await;
-                            match progress.phase() {
-                                updater::launch::Phase::Checking => {}
-                                updater::launch::Phase::Start => break,
-                                updater::launch::Phase::Downloading { .. }
-                                | updater::launch::Phase::Installing
-                                | updater::launch::Phase::Quit
-                                | updater::launch::Phase::Handover => {
-                                    cx.update(|cx| {
-                                        if !hidden && let Some((main_window, _)) = &main_entry {
-                                            let _ = main_window.update(cx, |_, window, _| {
-                                                notifications::hide_window(window);
-                                            });
-                                        }
-                                        let restore_main = main_entry.clone();
-                                        let restore_slot = watch_target.clone();
-                                        let reopen_main: Box<dyn FnOnce(&mut App)> =
-                                            Box::new(move |cx: &mut App| {
-                                                *restore_slot.borrow_mut() = restore_main.clone();
-                                                if !hidden
-                                                    && let Some((main_window, _)) = &restore_main
-                                                {
-                                                    let _ =
-                                                        main_window.update(cx, |_, window, _| {
-                                                            restore_target_window(window, true);
-                                                        });
-                                                    cx.activate(true);
-                                                }
-                                            });
-                                        let quit: ui::update_splash::Quit =
-                                            Rc::new(move |cx: &mut App| {
-                                                tracing::info!(
-                                                    "launch update: exiting process for setup"
-                                                );
-                                                if let Some(session) =
-                                                    watch_session.borrow_mut().take()
-                                                {
-                                                    session.task.abort();
-                                                }
-                                                cx.quit();
-                                            });
-                                        ui::update_splash::run_with_focus(
-                                            cx,
-                                            progress,
-                                            !hidden,
-                                            !hidden && !flags.inactive,
-                                            &watch_fonts,
-                                            watch_target,
-                                            reopen_main,
-                                            quit,
-                                        );
-                                    });
-                                    break;
-                                }
-                            }
-                        }
-                    })
-                    .detach();
+            let Some(progress) = update else {
+                open_main(cx);
+                return;
+            };
+            let quit: ui::update_splash::Quit = Rc::new(move |cx: &mut App| {
+                tracing::info!("launch update: exiting process for setup");
+                if let Some(session) = kept_session.borrow_mut().take() {
+                    session.task.abort();
                 }
-                LaunchUpdate::Splash(progress) => {
-                    let quit: ui::update_splash::Quit = Rc::new(move |cx: &mut App| {
-                        tracing::info!("launch update: exiting process for setup");
-                        if let Some(session) = kept_session.borrow_mut().take() {
-                            session.task.abort();
-                        }
-                        cx.quit();
-                    });
-                    ui::update_splash::run_with_focus(
-                        cx,
-                        progress,
-                        !hidden,
-                        !hidden && !flags.inactive,
-                        &fonts_added,
-                        restore_target,
-                        Box::new(open_main),
-                        quit,
-                    )
-                }
-            }
+                cx.quit();
+            });
+            ui::update_splash::run_with_focus(
+                cx,
+                progress,
+                !hidden,
+                !hidden && !flags.inactive,
+                &fonts_added,
+                restore_target,
+                Box::new(open_main),
+                quit,
+            );
         });
     // Release the claim before media teardown, which can wait for a device driver.
     drop(instance);

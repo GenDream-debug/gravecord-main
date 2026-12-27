@@ -185,7 +185,9 @@ fn link_row(id: SharedString, label: String, url: String, cx: &mut Context<Root>
         .rounded(px(8.))
         .border_1()
         .border_color(color("--border-subtle"))
-        .bg(color("--background-base-lower"))
+        .bg(crate::ui::settings::client_theme::solid(
+            "--background-base-lower",
+        ))
         .hover(|s| s.bg(color("--background-mod-subtle")))
         .cursor_pointer()
         .flex()
@@ -410,7 +412,9 @@ impl Root {
                                 .rounded(px(8.))
                                 .border_1()
                                 .border_color(color("--border-subtle"))
-                                .bg(color("--background-base-lower"))
+                                .bg(crate::ui::settings::client_theme::solid(
+                                    "--background-base-lower",
+                                ))
                                 .flex()
                                 .flex_col()
                                 .gap(px(4.))
@@ -549,7 +553,9 @@ impl Root {
                                     .rounded(px(8.))
                                     .border_1()
                                     .border_color(color("--border-subtle"))
-                                    .bg(color("--background-base-lower"))
+                                    .bg(crate::ui::settings::client_theme::solid(
+                                        "--background-base-lower",
+                                    ))
                                     .text_size(px(14.))
                                     .line_height(px(20.))
                                     .text_color(color("--text-default"))
@@ -574,7 +580,7 @@ impl Root {
                                     .justify_center()
                                     .text_size(px(14.))
                                     .font_weight(FontWeight(500.))
-                                    .text_color(color("--white"))
+                                    .text_color(color("--control-primary-text-default"))
                                     .child(dc_intl::t("PDTjLN"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         if let Some(m) = this.violation_appeal_modal.as_mut() {
@@ -678,7 +684,9 @@ impl Root {
                                 .rounded(px(8.))
                                 .border_1()
                                 .border_color(color("--border-subtle"))
-                                .bg(color("--background-base-lowest"))
+                                .bg(crate::ui::settings::client_theme::solid(
+                                    "--background-base-lowest",
+                                ))
                                 .child(ed)
                         }))
                         .child(
@@ -785,7 +793,7 @@ impl Root {
                                     .items_center()
                                     .text_size(px(14.))
                                     .font_weight(FontWeight(500.))
-                                    .text_color(color("--white"))
+                                    .text_color(color("--control-primary-text-default"))
                                     .child(dc_intl::t("PDTjLN"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         if let Some(m) = this.violation_appeal_modal.as_mut()
@@ -852,7 +860,9 @@ impl Root {
                             .rounded(px(8.))
                             .border_1()
                             .border_color(color("--border-subtle"))
-                            .bg(color("--background-base-lower"))
+                            .bg(crate::ui::settings::client_theme::solid(
+                                "--background-base-lower",
+                            ))
                             .flex()
                             .flex_col()
                             .gap(px(6.))
@@ -903,7 +913,9 @@ impl Root {
                                         .rounded(px(8.))
                                         .border_1()
                                         .border_color(color("--border-subtle"))
-                                        .bg(color("--background-base-lowest"))
+                                        .bg(crate::ui::settings::client_theme::solid(
+                                            "--background-base-lowest",
+                                        ))
                                         .child(ed)
                                 }))
                             }),
@@ -914,7 +926,9 @@ impl Root {
                             .rounded(px(8.))
                             .border_1()
                             .border_color(color("--border-subtle"))
-                            .bg(color("--background-base-lower"))
+                            .bg(crate::ui::settings::client_theme::solid(
+                                "--background-base-lower",
+                            ))
                             .text_size(px(13.))
                             .line_height(px(18.))
                             .text_color(color("--text-default"))
@@ -1071,7 +1085,7 @@ impl Root {
                             .items_center()
                             .text_size(px(14.))
                             .font_weight(FontWeight(500.))
-                            .text_color(color("--white"))
+                            .text_color(color("--control-primary-text-default"))
                             .child(dc_intl::t("i4jeWR"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.close_violation_appeal();

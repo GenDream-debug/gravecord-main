@@ -646,9 +646,11 @@ impl Root {
                                                     .text_size(px(13.))
                                                     .line_height(px(18.))
                                                     .text_color(color("--text-muted"))
-                                                    .child(format!(
-                                                        "{enabled_count} of {total_count} on"
-                                                    )),
+                                                    .child(if state.master {
+                                                        format!("{enabled_count} of {total_count} on")
+                                                    } else {
+                                                        "All off".to_owned()
+                                                    }),
                                             ),
                                     )
                                     .child(subtle(
@@ -1295,6 +1297,8 @@ impl Root {
             },
             cx,
         )
+        // Its own switch does nothing while the one over all plugins is off.
+        .when(!state.master, |toggle| toggle.opacity(0.4))
         .into_any_element();
         // Not in the plugins' settings model: a plugin's own section (`COMPONENT` settings, `plugin_hooks.rs`).
         let own = super::super::plugin_hooks::has_own_section(id);
@@ -1354,6 +1358,19 @@ impl Root {
                                     .text_color(color("--text-muted"))
                                     .child(def.origin.name()),
                             )
+                            .when(enabled && !state.master, |hdr| {
+                                hdr.child(
+                                    div()
+                                        .flex_none()
+                                        .px(px(6.))
+                                        .rounded(px(4.))
+                                        .bg(color("--background-mod-normal"))
+                                        .text_size(px(12.))
+                                        .line_height(px(16.))
+                                        .text_color(color("--text-feedback-warning"))
+                                        .child("Not running, all plugins are off"),
+                                )
+                            })
                             .when(is_plugin_new(id), |hdr| {
                                 hdr.child(
                                     div()
@@ -1380,13 +1397,15 @@ impl Root {
                             }),
                     )
                     // Vencord's plugin modal names the original's authors; here they follow its source.
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .line_height(px(16.))
-                            .text_color(color("--text-muted"))
-                            .child(format!("By {}", def.authors.join(", "))),
-                    ),
+                    .when(def.origin != Origin::Gravecord, |column| {
+                        column.child(
+                            div()
+                                .text_size(px(12.))
+                                .line_height(px(16.))
+                                .text_color(color("--text-muted"))
+                                .child(format!("By {}", def.authors.join(", "))),
+                        )
+                    }),
             )
             .when(
                 id == "LocalCosmetics" && crate::plugin_on!("LocalCosmetics"),
@@ -2247,6 +2266,13 @@ impl Root {
                 let body = serde_json::json!({"id": id, "username": username, "global_name": username});
                 let ours = self.valid_user_fetched(&key, &body, cx);
                 format!("demo-user: {id} {username} ({})", if ours { "merged" } else { "not ValidUser's" })
+            }
+            // `demo-translation <message> <text>`: Translate's and Translate+'s answers for a message, for their frames.
+            ["demo-translation", message, text @ ..] => {
+                let body = serde_json::json!({"ok": true, "src": "es", "text": text.join(" ")});
+                self.translate_fetched(&format!("plugin-vctrans-rx:{message}"), &body, cx);
+                self.translate_plus_fetched(&format!("plugin-translate-plus:{message}"), &body, cx);
+                format!("demo-translation: {message}")
             }
             // `demo-favorite <emoji key>`: the emoji is made a favourite as the picker's star does (its settings write is
             // blocked in captures), for FavoriteEmojiFirst's frames.

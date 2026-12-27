@@ -12,6 +12,7 @@ mod linux;
 #[cfg(target_os = "linux")]
 pub mod linux_keys;
 pub mod matcher;
+pub mod portal;
 #[cfg(not(any(windows, target_os = "linux")))]
 mod unsupported;
 #[cfg(windows)]

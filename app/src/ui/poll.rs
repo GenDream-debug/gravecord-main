@@ -1373,7 +1373,11 @@ impl Root {
                         .flex()
                         .flex_row()
                         .items_center()
-                        .when(picked, |this| this.bg(color("--background-base-lowest")))
+                        .when(picked, |this| {
+                            this.bg(crate::ui::settings::client_theme::solid(
+                                "--background-base-lowest",
+                            ))
+                        })
                         .when(!picked, |this| {
                             this.cursor_pointer()
                                 .hover(|style| style.bg(color("--interactive-background-hover")))
@@ -1955,6 +1959,7 @@ fn text_button(id: SharedString, label: impl Into<SharedString>) -> gpui::Statef
     div()
         .id(id)
         .cursor_pointer()
+        .letter_spacing(px(0.))
         .text_size(px(14.))
         .line_height(px(18.))
         .font_weight(FontWeight(500.))
@@ -1971,6 +1976,7 @@ fn text_button_small(
     div()
         .id(id)
         .cursor_pointer()
+        .letter_spacing(px(0.))
         .text_size(px(12.))
         .line_height(px(16.))
         .font_weight(FontWeight(600.))

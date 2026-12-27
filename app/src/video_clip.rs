@@ -78,10 +78,12 @@ fn drawn(
 }
 
 /// How long each picture of a clip that is too large to keep decoded is shown, and the bytes of
-/// one picture. `None` for a clip that [`decode_while`] can keep whole.
+/// one picture. `None` for a clip that [`decode_while`] can keep whole, unless there is no room for
+/// that (`always`).
 pub(crate) fn streamed(
     bytes: &[u8],
     maximum: (u32, u32),
+    always: bool,
 ) -> Result<Option<(Vec<Duration>, usize)>, String> {
     if bytes.len() > MAX_ENCODED {
         return Err("encoded clip exceeds budget".into());
@@ -92,7 +94,7 @@ pub(crate) fn streamed(
         .and_then(|(width, height)| fitted(width, height, maximum))
         .unwrap_or(maximum);
     let picture = width as usize * height as usize * 4;
-    if track.len() <= MAX_FRAMES && picture.saturating_mul(track.len()) <= MAX_DECODED {
+    if !always && track.len() <= MAX_FRAMES && picture.saturating_mul(track.len()) <= MAX_DECODED {
         return Ok(None);
     }
     let durations = track.durations().ok_or("invalid clip timing")?;
@@ -232,6 +234,40 @@ pub(crate) fn stream(
     }
 }
 
+/// Decodes a clip up to its picture `wanted` (in the order shown; the last one when the clip is shorter) and
+/// returns only that picture, upright and inside `maximum` as BGRA. The decoder is dropped on return.
+pub(crate) fn still_bgra(
+    bytes: &[u8],
+    maximum: (u32, u32),
+    wanted: usize,
+) -> Result<RgbaImage, String> {
+    let track = VideoTrack::read(bytes).map_err(|e| e.to_string())?;
+    let wanted = wanted.min(track.len().saturating_sub(1));
+    let (samples, _, reorder_depth) = track.vod_timing();
+    let mut decoder = VodDecoder::new_cpu(config(&track)).map_err(|error| error.to_string())?;
+    decoder.set_reorder(reorder_depth);
+    let mut index = 0;
+    for sample in samples {
+        let unit = track.vod_sample(sample.index)?;
+        let decoded = decoder
+            .decode(&unit, sample.pts_100ns, sample.is_sync)
+            .map_err(|error| error.to_string())?;
+        for (_, picture) in decoded {
+            if index == wanted {
+                return drawn(&picture, track.transform(), maximum);
+            }
+            index += 1;
+        }
+    }
+    for (_, picture) in decoder.finish().map_err(|error| error.to_string())? {
+        if index == wanted {
+            return drawn(&picture, track.transform(), maximum);
+        }
+        index += 1;
+    }
+    Err("clip produced no frames".to_owned())
+}
+
 /// Decodes the first video frame from an MP4, WebM, or MKV payload into RGBA pixels.
 pub(crate) fn mp4_first_frame_rgba(bytes: &[u8]) -> Option<RgbaImage> {
     let track = VideoTrack::read(bytes).ok()?;
@@ -303,10 +339,11 @@ mod tests {
         let picture = 360 * 300 * 4;
         let most = MAX_DECODED / picture;
         let short = clip(most);
-        assert!(streamed(&short, size).unwrap().is_none());
+        assert!(streamed(&short, size, false).unwrap().is_none());
+        assert!(streamed(&short, size, true).unwrap().is_some());
         let kept = decode(&short, size).unwrap();
         assert!(kept.frames.iter().all(|(_, f)| f.dimensions() == size));
-        let (durations, bytes) = streamed(&clip(most + 1), size).unwrap().unwrap();
+        let (durations, bytes) = streamed(&clip(most + 1), size, false).unwrap().unwrap();
         assert_eq!((durations.len(), bytes), (most + 1, picture));
     }
 

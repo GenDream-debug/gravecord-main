@@ -158,11 +158,13 @@ impl Root {
         open.widget_modal = None;
         open.widget_confirm_remove = None;
         open.error = None;
+        // A server nickname field holds the pending nickname, else the member's own, else nothing (`m` of module
+        // 957383 `uR`); the global name is only its preview.
         let shown = match (&open.pending.global_name, &open.pending.nickname, guild) {
             (_, Some(pending), Some(_)) | (Some(pending), _, None) => {
                 pending.clone().unwrap_or_default()
             }
-            (_, _, Some(_)) => nick.unwrap_or_else(|| me.display_name().to_owned()),
+            (_, _, Some(_)) => nick.unwrap_or_default(),
             _ => me.display_name().to_owned(),
         };
         let bio_text = open
@@ -177,8 +179,10 @@ impl Root {
             .as_deref()
             .unwrap_or(&open.saved.pronouns)
             .to_owned();
+        // An empty server nickname shows the global name in its place (the field's `preview`), so its placeholder
+        // ("Set a per-server nickname") is never drawn.
         let name_placeholder = if guild.is_some() {
-            dc_intl::t("YcDKr8").to_owned()
+            me.display_name().to_owned()
         } else {
             me.username.clone()
         };
@@ -206,6 +210,7 @@ impl Root {
             key: open.profile_fetch.start(),
             route,
         });
+        self.clear_profile_editor_selection();
         cx.notify();
     }
 
@@ -249,7 +254,7 @@ impl Root {
                             .unwrap_or_default();
                         let tile = div()
                             .size(px(24.))
-                            .rounded(px(4.))
+                            .rounded(px(crate::ui::theme_radius(4.)))
                             .overflow_hidden()
                             .bg(solid("--background-surface-high"))
                             .flex()
@@ -258,7 +263,11 @@ impl Root {
                             .text_size(px(10.))
                             .text_color(color("--text-default"));
                         match image {
-                            Some(image) => tile.child(img(image).size(px(24.)).rounded(px(4.))),
+                            Some(image) => tile.child(
+                                img(image)
+                                    .size(px(24.))
+                                    .rounded(px(crate::ui::theme_radius(4.))),
+                            ),
                             None => tile.child(acronym),
                         }
                         .into_any_element()
@@ -284,7 +293,7 @@ impl Root {
                     .min_h(px(40.))
                     .p(px(4.))
                     .pl(px(8.))
-                    .rounded(px(4.))
+                    .rounded(px(crate::ui::theme_radius(4.)))
                     .cursor_pointer()
                     .text_color(color("--text-strong"))
                     .hover(|style| style.bg(color("--interactive-background-hover")))
@@ -333,7 +342,7 @@ impl Root {
                     .max_h(px(5. * 40. + 10.))
                     .overflow_y_scroll()
                     .p(px(4.))
-                    .rounded(px(8.))
+                    .rounded(px(crate::ui::theme_radius(8.)))
                     .border_1()
                     .border_color(color("--border-subtle"))
                     .bg(color("--background-surface-higher"))
@@ -458,7 +467,7 @@ impl Root {
             .id("profile-editor-guild-upsell-subscribe")
             .h(px(32.))
             .px(px(16.))
-            .rounded(px(8.))
+            .rounded(px(crate::ui::theme_radius(8.)))
             // `Colors.GREEN` (module 725807 for tier 2 without the gradient).
             .bg(color("--control-connected-background-default"))
             .flex()
@@ -487,7 +496,7 @@ impl Root {
             .id("profile-editor-guild-upsell-back")
             .h(px(32.))
             .px(px(16.))
-            .rounded(px(8.))
+            .rounded(px(crate::ui::theme_radius(8.)))
             .bg(color("--control-secondary-background-default"))
             .flex()
             .items_center()
@@ -522,7 +531,7 @@ impl Root {
                             .relative()
                             .w(px(440.))
                             .mt(px(48.))
-                            .rounded(px(12.))
+                            .rounded(px(crate::ui::theme_radius(12.)))
                             .border_1()
                             .border_color(color("--border-subtle"))
                             .bg(solid("--background-surface-high"))
@@ -534,7 +543,7 @@ impl Root {
                                     .mt(px(-48.))
                                     .mb(px(24.))
                                     .w(px(225.))
-                                    .rounded(px(8.))
+                                    .rounded(px(crate::ui::theme_radius(8.)))
                                     // `--elevation-medium`: 0 4px 4px `--opacity-black-8` on light, `--opacity-black-16` on dark.
                                     .shadow(vec![gpui::BoxShadow {
                                         color: gpui::hsla(
@@ -610,7 +619,7 @@ impl Root {
                     .id("profile-editor-per-server-notice")
                     .flex()
                     .p(px(8.))
-                    .rounded(px(8.))
+                    .rounded(px(crate::ui::theme_radius(8.)))
                     .border_1()
                     .border_color(color("--icon-feedback-info"))
                     .bg(color("--background-feedback-mod-info"))
@@ -685,7 +694,7 @@ impl Root {
         let unlock = div()
             .id("profile-editor-server-unlock")
             .h(px(32.))
-            .rounded(px(8.))
+            .rounded(px(crate::ui::theme_radius(8.)))
             .bg(color("--control-primary-background-default"))
             .flex()
             .items_center()
@@ -725,7 +734,7 @@ impl Root {
             .child(
                 div()
                     .size(px(28.))
-                    .rounded_full()
+                    .rounded(px(crate::ui::theme_radius(9999.)))
                     .border_1()
                     .border_color(color("--border-normal"))
                     .bg(color("--background-surface-highest"))

@@ -2705,36 +2705,34 @@ impl Root {
                     ed
                 });
                 let old_for_sub = old_name.clone();
-                let sub = cx.subscribe(&ed, move |this, ed, event: &EditorEvent, cx| {
-                    match event {
-                        EditorEvent::Submit(_) => {
-                            let new_name = ed.read(cx).text().trim().to_owned();
-                            if let Some(renamed) = store::rename_category(
-                                &mut this.soundboard.private.library,
-                                &old_for_sub,
-                                &new_name,
-                            ) {
-                                if this
-                                    .soundboard
-                                    .private
-                                    .selected_category
-                                    .eq_ignore_ascii_case(&old_for_sub)
-                                {
-                                    this.soundboard.private.selected_category = renamed;
-                                }
-                                this.save_private_library();
+                let sub = cx.subscribe(&ed, move |this, ed, event: &EditorEvent, cx| match event {
+                    EditorEvent::Submit(_) => {
+                        let new_name = ed.read(cx).text().trim().to_owned();
+                        if let Some(renamed) = store::rename_category(
+                            &mut this.soundboard.private.library,
+                            &old_for_sub,
+                            &new_name,
+                        ) {
+                            if this
+                                .soundboard
+                                .private
+                                .selected_category
+                                .eq_ignore_ascii_case(&old_for_sub)
+                            {
+                                this.soundboard.private.selected_category = renamed;
                             }
-                            this.soundboard.private.renaming_category = None;
-                            this.soundboard.private.rename_category_editor = None;
-                            cx.notify();
+                            this.save_private_library();
                         }
-                        EditorEvent::Cancel => {
-                            this.soundboard.private.renaming_category = None;
-                            this.soundboard.private.rename_category_editor = None;
-                            cx.notify();
-                        }
-                        EditorEvent::Edited => {}
+                        this.soundboard.private.renaming_category = None;
+                        this.soundboard.private.rename_category_editor = None;
+                        cx.notify();
                     }
+                    EditorEvent::Cancel => {
+                        this.soundboard.private.renaming_category = None;
+                        this.soundboard.private.rename_category_editor = None;
+                        cx.notify();
+                    }
+                    EditorEvent::Edited => {}
                 });
                 window.focus(&gpui::Focusable::focus_handle(ed.read(cx), cx), cx);
                 self.soundboard.private.renaming_category = Some(old_name);
@@ -3186,12 +3184,11 @@ impl Root {
     }
 
     fn open_import_pack_dialog(&mut self, cx: &mut Context<Self>) {
-        const PACK_FILTERS: &[crate::ui::native_dialog::FileFilter] = &[
-            crate::ui::native_dialog::FileFilter {
+        const PACK_FILTERS: &[crate::ui::native_dialog::FileFilter] =
+            &[crate::ui::native_dialog::FileFilter {
                 name: "Gravecord Sound Pack",
                 spec: "*.gcpack",
-            },
-        ];
+            }];
         let rx = crate::ui::native_dialog::open_paths(
             PathPromptOptions {
                 files: true,
@@ -3270,11 +3267,7 @@ impl Root {
             .stores
             .users
             .get(&user)
-            .map(|u| {
-                u.global_name
-                    .clone()
-                    .unwrap_or_else(|| u.username.clone())
-            })
+            .map(|u| u.global_name.clone().unwrap_or_else(|| u.username.clone()))
             .unwrap_or_else(|| format!("User {user}"));
         self.soundboard.private.friend_sound_picker = Some(FriendSoundPickerState {
             user_id: user,
@@ -3371,7 +3364,12 @@ impl Root {
                             .set_friend_slot(user_id, display_name.clone(), kind, slot);
                         root.save_private_library();
                         root.show_toast(
-                            format!("Set {} {} sound to \"{}\".", display_name, kind.label(), title),
+                            format!(
+                                "Set {} {} sound to \"{}\".",
+                                display_name,
+                                kind.label(),
+                                title
+                            ),
                             ToastIcon::Bookmark,
                             cx,
                         );
@@ -3605,11 +3603,7 @@ impl Root {
                         );
                     }
                     Err(err) => {
-                        root.show_toast(
-                            format!("Pack export failed: {err}"),
-                            ToastIcon::Clock,
-                            cx,
-                        );
+                        root.show_toast(format!("Pack export failed: {err}"), ToastIcon::Clock, cx);
                     }
                 }
                 cx.notify();

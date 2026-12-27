@@ -110,8 +110,12 @@ mod tests {
         let mut presets = HashMap::new();
         presets.insert("radio".into(), "Ctrl+Shift+A".into()); // conflicts with external
         presets.insert("robot".into(), "Ctrl+Shift+R".into());
-        let resolved =
-            resolve_bindings(Some("Ctrl+Shift+B"), Some("Ctrl+Shift+O"), &presets, &external);
+        let resolved = resolve_bindings(
+            Some("Ctrl+Shift+B"),
+            Some("Ctrl+Shift+O"),
+            &presets,
+            &external,
+        );
         assert_eq!(resolved.len(), 3);
         assert!(
             resolved

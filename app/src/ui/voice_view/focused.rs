@@ -222,7 +222,7 @@ impl Root {
                     let tiles = order
                         .into_iter()
                         .flatten()
-                        .map(|i| self.tile(others[i], small, true, cx))
+                        .map(|i| self.tile(others[i], small, true, false, cx))
                         .collect();
                     self.call_cameras_layer(tiles, cam_layout, cx)
                 })
@@ -246,7 +246,11 @@ impl Root {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(self.tile(person, big, false, cx)),
+                        .child({
+                            let no_border =
+                                geometry.width >= width - 0.5 || geometry.height >= height - 0.5;
+                            self.tile(person, big, false, no_border, cx)
+                        }),
                 )
                 .children(cameras)
                 .into_any_element();
@@ -353,7 +357,11 @@ impl Root {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(self.tile(person, big, false, cx)),
+                    .child({
+                        let no_border =
+                            geometry.width >= width - 0.5 || geometry.height >= height - 0.5;
+                        self.tile(person, big, false, no_border, cx)
+                    }),
             )
             .when_some(geometry.strip_top, |d, y| {
                 d.child(
@@ -460,9 +468,8 @@ mod tests {
                     for aspect in [None, Some(9. / 16.), Some(16. / 9.), Some(32. / 9.)] {
                         for hidden in [true, false] {
                             for fullscreen in [true, false] {
-                                let area = layout(
-                                    width, height, aspect, false, hidden, fullscreen, false,
-                                );
+                                let area =
+                                    layout(width, height, aspect, false, hidden, fullscreen, false);
                                 assert!(
                                     area.width > 0.
                                         && area.width <= width + 0.01

@@ -347,6 +347,14 @@ impl Root {
         self.pref_on(SYNC_THEME, true)
     }
 
+    /// Whether a picked theme goes to the account. Not in the pinned client: an account without Nitro that a plugin
+    /// lets pick colour themes keeps them on this device, since Discord does not hold them for it.
+    fn theme_goes_to_account(&self) -> bool {
+        let unlocked_by_plugin = self.account_premium() == dc_state::premium::PremiumType::None
+            && self.premium() != dc_state::premium::PremiumType::None;
+        self.theme_sync_on() && !unlocked_by_plugin
+    }
+
     /// The theme the account holds now: `appearance.theme` and the colour theme's preset (Nitro only).
     fn account_pick(&self, state: &ThemeState) -> Pick {
         let theme = match self.stores.theme {
@@ -367,25 +375,26 @@ impl Root {
     /// The theme wanted now.
     pub(super) fn theme_wanted(&self) -> Pick {
         let state = state();
-        let sync_on = self.theme_sync_on();
         let mut pick = resolve(
             &state,
             self.theme_same_as_device(),
-            sync_on,
+            self.theme_goes_to_account(),
             super::controls::device_light(),
             self.account_pick(&state),
         );
         // When local unlocks are active on a non-Nitro account, prefer locally persisted preset/custom picks
         // even if account sync is left enabled (Nitro-only fields are never sent to Discord API).
         if self.premium() == dc_state::premium::PremiumType::None
-            && !crate::plugins::bypassed()
+            && self.local_appearance_enabled()
             && !self.theme_same_as_device()
             && let Some(local) = state.local
             && (local.preset.is_some() || state.local_custom.is_some())
         {
             pick = local;
         }
-        if self.premium() == dc_state::premium::PremiumType::None && crate::plugins::bypassed() {
+        if self.premium() == dc_state::premium::PremiumType::None
+            && !self.local_appearance_enabled()
+        {
             pick.preset = None;
         }
         pick
@@ -411,7 +420,7 @@ impl Root {
         let key = (
             wanted,
             self.premium() == dc_state::premium::PremiumType::None,
-            crate::plugins::bypassed(),
+            !self.local_appearance_enabled(),
             custom.clone(),
         );
         let mut applied = APPLIED.lock().unwrap_or_else(|e| e.into_inner());
@@ -437,11 +446,14 @@ impl Root {
         if self.theme_same_as_device() {
             return None;
         }
-        if self.premium() == dc_state::premium::PremiumType::None && crate::plugins::bypassed() {
+        if self.premium() == dc_state::premium::PremiumType::None
+            && !self.local_appearance_enabled()
+        {
             return None;
         }
         let state = state();
-        if (!self.theme_sync_on() || self.premium() == dc_state::premium::PremiumType::None)
+        if (!self.theme_goes_to_account()
+            || self.account_premium() == dc_state::premium::PremiumType::None)
             && (state.local.is_some() || state.local_custom.is_some())
         {
             return state.local_custom;
@@ -548,7 +560,9 @@ impl Root {
 
     fn write_custom(&mut self, custom: &CustomTheme, theme: u8) {
         // Never send Nitro-only custom theme fields to Discord API on non-Nitro accounts.
-        if self.theme_sync_on() && self.premium() != dc_state::premium::PremiumType::None {
+        if self.theme_goes_to_account()
+            && self.account_premium() != dc_state::premium::PremiumType::None
+        {
             let patch = self.stores.set_custom_theme(u64::from(theme), custom);
             self.send_theme_patch(patch);
         } else {
@@ -577,7 +591,7 @@ impl Root {
     /// Never sends Nitro-only `CLIENT_THEME_PRESET` or `CUSTOM_THEME_PREF` on non-Nitro accounts.
     fn write_account_theme(&mut self, pick: Pick) {
         use dc_proto::settings::{CLIENT_THEME_PRESET, CUSTOM_THEME_PREF, THEME};
-        let is_nitro = self.premium() != dc_state::premium::PremiumType::None;
+        let is_nitro = self.account_premium() != dc_state::premium::PremiumType::None;
         let theme_value = u64::from(pick.theme);
         if !is_nitro {
             self.stores.theme = theme_value;
@@ -619,8 +633,8 @@ impl Root {
     /// Nitro-only preset on a non-Nitro account) and the screen.
     fn take_theme(&mut self, pick: Pick) {
         let non_nitro_preset =
-            self.premium() == dc_state::premium::PremiumType::None && pick.preset.is_some();
-        if self.theme_sync_on() && !non_nitro_preset {
+            self.account_premium() == dc_state::premium::PremiumType::None && pick.preset.is_some();
+        if self.theme_goes_to_account() && !non_nitro_preset {
             self.write_account_theme(pick);
             update(|next| {
                 next.local = None;
@@ -703,7 +717,7 @@ impl Root {
                 // `setShouldSyncAppearanceSettings(true)`: the theme worn now becomes the account's (Nitro-only
                 // preset/custom fields stay local on non-Nitro accounts).
                 let pick = self.theme_wanted();
-                let is_nitro = self.premium() != dc_state::premium::PremiumType::None;
+                let is_nitro = self.account_premium() != dc_state::premium::PremiumType::None;
                 match state().local_custom.clone() {
                     Some(custom) => self.write_custom(&custom, pick.theme),
                     None => self.write_account_theme(pick),

@@ -468,7 +468,9 @@ impl Root {
                         .rounded(px(6.))
                         .border_1()
                         .border_color(color("--border-subtle"))
-                        .bg(color("--background-base-lowest"))
+                        .bg(crate::ui::settings::client_theme::solid(
+                            "--background-base-lowest",
+                        ))
                         .when(locked, |d| d.opacity(0.5))
                         .flex()
                         .overflow_hidden()
@@ -752,7 +754,9 @@ impl Root {
                 .rounded(px(8.))
                 .border_1()
                 .border_color(color("--border-subtle"))
-                .bg(color("--background-base-lower"))
+                .bg(crate::ui::settings::client_theme::solid(
+                    "--background-base-lower",
+                ))
                 .px(px(14.))
                 .py(px(12.))
                 .flex()
@@ -1145,7 +1149,7 @@ impl Root {
                                         .justify_center()
                                         .text_size(px(14.))
                                         .font_weight(FontWeight(600.))
-                                        .text_color(color("--white"))
+                                        .text_color(color("--control-primary-text-default"))
                                         .child(dc_intl::t("OYkgVk"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             let commit = if let Some(m) =
@@ -1384,7 +1388,7 @@ impl Root {
                                                 .justify_center()
                                                 .text_size(px(16.))
                                                 .font_weight(FontWeight(700.))
-                                                .text_color(color("--white"))
+                                                .text_color(color("--control-primary-text-default"))
                                                 .child(bot_initial),
                                         )
                                         .child(
@@ -1450,7 +1454,9 @@ impl Root {
                                         div()
                                             .p(px(12.))
                                             .rounded(px(8.))
-                                            .bg(color("--background-base-lower"))
+                                            .bg(crate::ui::settings::client_theme::solid(
+                                                "--background-base-lower",
+                                            ))
                                             .border_1()
                                             .border_color(color("--border-subtle"))
                                             .flex()
@@ -1555,7 +1561,7 @@ impl Root {
                                         .justify_center()
                                         .text_size(px(14.))
                                         .font_weight(FontWeight(600.))
-                                        .text_color(color("--white"))
+                                        .text_color(color("--control-primary-text-default"))
                                         .child(dc_intl::t("R3BPH+"))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             if !can_save {

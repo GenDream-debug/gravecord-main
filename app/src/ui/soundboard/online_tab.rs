@@ -405,7 +405,10 @@ fn render_online_tile<V: 'static>(
                             )
                             .child(
                                 div()
-                                    .id(SharedString::from(format!("psb-onl-set-leave-{}", item.id)))
+                                    .id(SharedString::from(format!(
+                                        "psb-onl-set-leave-{}",
+                                        item.id
+                                    )))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -662,7 +665,10 @@ fn render_online_call_event_row<V: 'static>(
                     .flex_none()
                     .child(
                         div()
-                            .id(SharedString::from(format!("psb-onl-ce-prev-{}", kind.key())))
+                            .id(SharedString::from(format!(
+                                "psb-onl-ce-prev-{}",
+                                kind.key()
+                            )))
                             .px(px(6.))
                             .py(px(2.))
                             .rounded(px(4.))

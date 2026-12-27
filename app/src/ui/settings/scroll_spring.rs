@@ -31,6 +31,11 @@ impl ScrollSpring {
     /// and only moves its target.
     pub(in crate::ui) fn start(&mut self, from: f64, to: f64) {
         super::super::smooth_scroll::cancel();
+        self.aim(from, to);
+    }
+
+    /// [`Self::start`] for a scroller the mouse wheel is not moving: a wheel glide on another scroller keeps going.
+    pub(in crate::ui) fn aim(&mut self, from: f64, to: f64) {
         self.target = to;
         self.from = from;
         self.accumulator = 0.;

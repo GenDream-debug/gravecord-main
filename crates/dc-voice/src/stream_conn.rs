@@ -163,6 +163,14 @@ pub enum StreamSource {
 }
 
 impl StreamSource {
+    fn kind_label(&self) -> &'static str {
+        match self {
+            Self::Screen(_) => "screen",
+            Self::Device(_) => "device",
+            Self::Synthetic { .. } => "synthetic",
+        }
+    }
+
     fn limits(&self) -> Limits {
         match self {
             Self::Screen(s) => Limits {
@@ -524,18 +532,15 @@ impl Capture {
         match self {
             Self::Screen(worker) => {
                 let bt709 = worker.local_bt709_flag();
+                let trace = LocalHubTrace::default();
                 worker.set_local_sink(Some(Arc::new(move |picture| {
-                    if hub.has_sink() {
-                        hub.deliver(RemoteFrame {
-                            user: owner,
-                            source: VideoSource::Stream(owner),
-                            picture,
-                            colour: dc_media::Colour {
-                                bt709: bt709.load(Ordering::Acquire),
-                                ..dc_media::Colour::default()
-                            },
-                        });
-                    }
+                    deliver_local_preview(
+                        &hub,
+                        owner,
+                        picture,
+                        bt709.load(Ordering::Acquire),
+                        &trace,
+                    );
                 })));
                 true
             }
@@ -643,6 +648,57 @@ impl Capture {
             #[cfg(feature = "sim")]
             Self::Sim(share) => share.source.finished().then(|| capture_end_reason(false)),
         }
+    }
+}
+
+/// One-shot diagnostic latches for local stream preview handoff into [`VideoHub`].
+#[derive(Default)]
+struct LocalHubTrace {
+    delivered: AtomicBool,
+    no_sink: AtomicBool,
+}
+
+impl LocalHubTrace {
+    fn claim(flag: &AtomicBool) -> bool {
+        !flag.load(Ordering::Relaxed) && !flag.swap(true, Ordering::Relaxed)
+    }
+
+    fn record_delivered(&self) -> bool {
+        Self::claim(&self.delivered)
+    }
+
+    fn record_no_sink(&self) -> bool {
+        Self::claim(&self.no_sink)
+    }
+}
+
+fn deliver_local_preview(
+    hub: &VideoHub,
+    owner: u64,
+    picture: dc_media::Picture,
+    bt709: bool,
+    trace: &LocalHubTrace,
+) -> bool {
+    if hub.has_sink() {
+        let (width, height) = (picture.width, picture.height);
+        hub.deliver(RemoteFrame {
+            user: owner,
+            source: VideoSource::Stream(owner),
+            picture,
+            colour: dc_media::Colour {
+                bt709,
+                ..dc_media::Colour::default()
+            },
+        });
+        if trace.record_delivered() {
+            debug!(width, height, "stream local preview delivered to video hub");
+        }
+        true
+    } else {
+        if trace.record_no_sink() {
+            debug!("stream local preview dropped: no video sink");
+        }
+        false
     }
 }
 
@@ -1838,6 +1894,12 @@ pub(crate) async fn run(
                         shown_locally = started.show_locally(hub.clone(), owner);
                         last_local_preview = controls.borrow().local_preview;
                         started.set_local_preview_enabled(last_local_preview);
+                        debug!(
+                            shown_locally,
+                            local_preview = last_local_preview,
+                            has_video_sink = hub.has_sink(),
+                            "stream capture ready"
+                        );
                         capture = Some(started);
                     }
                     if let Some(stop) = &mut capture_stop && stop.finished(now)? {
@@ -1927,6 +1989,13 @@ pub(crate) async fn run(
                         _clip_guard = tap.clone().map(dc_clips::TapGuard);
                         #[cfg(feature = "sim")]
                         let simulated = crate::sim::active().then(|| crate::sim::plan(&join.session_id));
+                        debug!(
+                            source = source.kind_label(),
+                            codec = initial_codec.wire_name(),
+                            enabled,
+                            waiting,
+                            "stream capture starting"
+                        );
                         capture_task = Some(tokio::task::spawn_blocking(move || {
                             #[cfg(feature = "sim")]
                             if let Some(plan) = simulated {
@@ -2129,6 +2198,16 @@ pub(crate) async fn run(
                         && sender.periodic_keyframe_due(now)
                     {
                         send_watch.forced(Force::Periodic);
+                        capture.force_keyframe();
+                    } else if secure
+                        && !clients.is_empty()
+                        && !controls.borrow().paused
+                        && overrides.keyframe_interval_ms.is_none()
+                        && let (Some(sender), Some(capture)) = (sender.as_mut(), &capture)
+                        && sender.recovery_keyframe_due(now)
+                    {
+                        clip_keyframe_asked = Some(now);
+                        send_watch.forced(Force::Recovery);
                         capture.force_keyframe();
                     }
                     if let (Some(sender), Some(capture)) = (sender.as_ref(), &capture)
@@ -2448,6 +2527,7 @@ pub(crate) async fn run(
                         let watch = send_watch.take();
                         debug!(
                             plis_received = keyframes.plis,
+                            firs_received = keyframes.firs,
                             rtx_not_in_history = keyframes.rtx_not_in_history,
                             requests_honored = keyframes.honored,
                             requests_already_answered = keyframes.answered_already,
@@ -3591,6 +3671,7 @@ enum Force {
     Viewer,
     NewViewer,
     Periodic,
+    Recovery,
     Clip,
     Awaiting,
     Escalated,
@@ -5639,5 +5720,105 @@ mod tests {
         .unwrap_err();
         assert_eq!(denied_attempts, 1);
         assert_eq!(device_start_error(&err), DEVICE_CAPTURE_DENIED);
+    }
+
+    #[test]
+    fn local_preview_handoff_tracks_no_sink_and_first_delivery_once() {
+        let hub = VideoHub::new();
+        let trace = LocalHubTrace::default();
+        let make_picture = || {
+            dc_media::Picture::from_bytes(4, 2, dc_media::Layout::I420, vec![128u8; 4 * 2 * 3 / 2])
+        };
+
+        // Without a registered video sink, handoff drops cleanly and latches `no_sink` once.
+        assert!(!deliver_local_preview(
+            &hub,
+            77,
+            make_picture(),
+            false,
+            &trace
+        ));
+        assert!(!trace.record_no_sink());
+        assert!(!deliver_local_preview(
+            &hub,
+            77,
+            make_picture(),
+            false,
+            &trace
+        ));
+
+        // Once a UI sink attaches, frames deliver to the own stream tile and latch `delivered` once.
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink_seen = seen.clone();
+        hub.set_sink(Some(Arc::new(move |frame| {
+            sink_seen.lock().unwrap().push((
+                frame.user,
+                frame.source,
+                frame.picture.width,
+                frame.picture.height,
+                frame.colour.bt709,
+            ));
+        })));
+        assert!(deliver_local_preview(
+            &hub,
+            77,
+            make_picture(),
+            true,
+            &trace
+        ));
+        assert!(!trace.record_delivered());
+        assert!(deliver_local_preview(
+            &hub,
+            77,
+            make_picture(),
+            false,
+            &trace
+        ));
+
+        let frames = seen.lock().unwrap();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0], (77, VideoSource::Stream(77), 4, 2, true));
+        assert_eq!(frames[1], (77, VideoSource::Stream(77), 4, 2, false));
+    }
+
+    #[test]
+    fn stream_source_kind_label_identifies_capture_variant() {
+        let screen = StreamSource::Screen(screen::Settings {
+            source: screen::SourceId::Display(1),
+            width: 1280,
+            height: 720,
+            fps: 30,
+            bitrate: screen::BITRATE_STANDARD,
+            cursor: true,
+            audio: false,
+            max_resolution: Some((1280, 720)),
+            codec: dc_media::VideoCodec::H264,
+            overrides: screen::Overrides::default(),
+        });
+        assert_eq!(screen.kind_label(), "screen");
+
+        let device = StreamSource::Device(DeviceSource {
+            settings: dc_media::camera::DeviceStreamSettings {
+                device_id: "cam0".into(),
+                width: 1280,
+                height: 720,
+                fps: 30,
+                bitrate: screen::BITRATE_STANDARD,
+                max_resolution: Some((1280, 720)),
+                codec: dc_media::VideoCodec::H264,
+                overrides: screen::Overrides::default(),
+            },
+            audio_device: None,
+            sound: false,
+        });
+        assert_eq!(device.kind_label(), "device");
+
+        let synthetic = StreamSource::Synthetic {
+            width: 640,
+            height: 360,
+            fps: 15,
+            bitrate: screen::BITRATE_MIN,
+        };
+        assert_eq!(synthetic.kind_label(), "synthetic");
     }
 }

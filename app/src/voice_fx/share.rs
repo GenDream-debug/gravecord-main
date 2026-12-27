@@ -88,9 +88,7 @@ pub fn encode_voice_fx_share(recipe: &VoiceFxRecipe) -> Result<String, &'static 
 pub fn parse_voice_fx_share(content: &str) -> Option<SharedVoiceFx> {
     let start = content.find(VOICE_FX_SHARE_PREFIX)?;
     let rest = &content[start + VOICE_FX_SHARE_PREFIX.len()..];
-    let encoded_end = rest
-        .find(|c: char| c.is_whitespace())
-        .unwrap_or(rest.len());
+    let encoded_end = rest.find(|c: char| c.is_whitespace()).unwrap_or(rest.len());
     let encoded = &rest[..encoded_end];
     if encoded.is_empty() || VOICE_FX_SHARE_PREFIX.len() + encoded.len() > MAX_SHARE_TOKEN_LEN {
         return None;
@@ -108,7 +106,9 @@ pub fn parse_voice_fx_share(content: &str) -> Option<SharedVoiceFx> {
     parsed.emoji = sanitize_label(&parsed.emoji, 12, "🎛️");
     if !parsed.accent_color.starts_with('#')
         || parsed.accent_color.len() != 7
-        || !parsed.accent_color[1..].bytes().all(|b| b.is_ascii_hexdigit())
+        || !parsed.accent_color[1..]
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit())
     {
         parsed.accent_color = "#34d399".to_owned();
     }
@@ -124,9 +124,7 @@ pub fn strip_voice_fx_share_token(content: &str) -> String {
     let rest = &content[start + VOICE_FX_SHARE_PREFIX.len()..];
     let end = start
         + VOICE_FX_SHARE_PREFIX.len()
-        + rest
-            .find(|c: char| c.is_whitespace())
-            .unwrap_or(rest.len());
+        + rest.find(|c: char| c.is_whitespace()).unwrap_or(rest.len());
     let before = content[..start].trim_end();
     let after = content[end..].trim_start();
     match (before.is_empty(), after.is_empty()) {
@@ -164,7 +162,9 @@ mod tests {
     fn share_rejects_untrusted_malformed_or_unsupported_tokens() {
         assert!(parse_voice_fx_share("gravecord-vfx:v2:AAAA").is_none());
         assert!(parse_voice_fx_share("gravecord-vfx:v1:!!!not-base64!!!").is_none());
-        assert!(parse_voice_fx_share(&format!("{VOICE_FX_SHARE_PREFIX}{}", "A".repeat(2000))).is_none());
+        assert!(
+            parse_voice_fx_share(&format!("{VOICE_FX_SHARE_PREFIX}{}", "A".repeat(2000))).is_none()
+        );
         let bad_ver = URL_SAFE_NO_PAD.encode(br##"{"v":99,"name":"X","category":"C","emoji":"E","accent_color":"#112233","params":{}}"##);
         assert!(parse_voice_fx_share(&format!("{VOICE_FX_SHARE_PREFIX}{bad_ver}")).is_none());
     }

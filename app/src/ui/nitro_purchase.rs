@@ -1388,6 +1388,26 @@ pub(super) const HANDOFF_KEY: &str = "nitro:handoff";
 impl Root {
     /// "Subscribe" and "Gift Nitro": Select Plan, or Send a Gift.
     pub(super) fn open_purchase(&mut self, gift: bool, cx: &mut Context<Self>) {
+        let recipient = gift && self.current_dm().is_some_and(|dm| dm.kind == 1);
+        let recipient_user = self
+            .current_dm()
+            .filter(|dm| gift && dm.kind == 1)
+            .and_then(|dm| dm.recipients.first().copied());
+        self.open_purchase_to(gift, recipient, recipient_user, cx);
+    }
+
+    /// Send a Gift with `user` as the recipient (module 95369 with `giftRecipient`), as from their DM.
+    pub(super) fn open_gift_for(&mut self, user: dc_state::Id, cx: &mut Context<Self>) {
+        self.open_purchase_to(true, true, Some(user), cx);
+    }
+
+    fn open_purchase_to(
+        &mut self,
+        gift: bool,
+        recipient: bool,
+        recipient_user: Option<dc_state::Id>,
+        cx: &mut Context<Self>,
+    ) {
         // Module 195759: pre-purchase gate when account is unclaimed (`email.is_none()`).
         #[cfg(not(feature = "capture"))]
         if self.stores.account.email.is_none() {
@@ -1401,11 +1421,6 @@ impl Root {
             return;
         }
         self.request_nitro();
-        let recipient = gift && self.current_dm().is_some_and(|dm| dm.kind == 1);
-        let recipient_user = self
-            .current_dm()
-            .filter(|dm| gift && dm.kind == 1)
-            .and_then(|dm| dm.recipients.first().copied());
         if gift {
             self.gift_box_begin_open(cx);
             // The Gifting badge progress banner reads the signed-in user's badge catalog (module 806677 `z`).
@@ -1470,7 +1485,6 @@ impl Root {
                 let mut editor = Editor::new(style, cx);
                 editor.set_max_height(px(85.));
                 editor.set_max_utf16(GIFT_MESSAGE_LIMIT);
-                editor.set_reports_all_edits(true);
                 editor.set_text(DEFAULT_GIFT_MESSAGE);
                 editor
             });
@@ -1794,7 +1808,7 @@ impl Root {
                                     .items_center()
                                     .text_size(px(11.))
                                     .font_weight(FontWeight(700.))
-                                    .text_color(color("--white"))
+                                    .text_color(color("--control-primary-text-default"))
                                     .child(badge.label())
                             })),
                     )
@@ -1855,7 +1869,12 @@ impl Root {
                 .on_click(scrim_close)
                 .child(modal.posed(pose)),
         )
-        .with_priority(5)
+        // Over the Checkpoint overlay (priority 15) when opened from it, as the official modal stack opens it there.
+        .with_priority(if self.checkpoint_2026.is_some() {
+            16
+        } else {
+            5
+        })
         .into_any_element()
     }
 
@@ -2321,7 +2340,7 @@ impl Root {
                 .w_full()
                 .p(px(14.))
                 .rounded(px(12.))
-                .bg(color("--background-base-lower"))
+                .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                 .border_1()
                 .border_color(color("--border-subtle"))
                 .flex()
@@ -2846,7 +2865,7 @@ impl Root {
             } else {
                 "--border-subtle"
             }))
-            .bg(color("--background-base-lowest"))
+            .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
             .cursor_pointer()
             .flex()
             .items_center()
@@ -2924,7 +2943,7 @@ impl Root {
                                     .px(px(8.))
                                     .py(px(5.))
                                     .rounded(px(6.))
-                                    .bg(color("--background-base-lowest"))
+                                    .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
                                     .child(ed)
                             }))
                             .child(
@@ -3089,7 +3108,9 @@ impl Root {
             .rounded(px(8.))
             .border_1()
             .border_color(color("--border-subtle"))
-            .bg(color("--background-base-lowest"))
+            .bg(crate::ui::settings::client_theme::solid(
+                "--background-base-lowest",
+            ))
             .overflow_hidden()
             .cursor_text()
             .when_some(message, |this, editor| {
@@ -3368,7 +3389,7 @@ impl Root {
             .text_size(px(16.))
             .line_height(px(20.))
             .font_weight(FontWeight(500.))
-            .text_color(color("--white"))
+            .text_color(color("--control-primary-text-default"))
             .child(dc_intl::tr("Select"));
         let footer = div()
             .flex_none()
@@ -3782,7 +3803,9 @@ impl Root {
                     .rounded(px(8.))
                     .border_1()
                     .border_color(color("--border-subtle"))
-                    .bg(color("--background-base-lower"))
+                    .bg(crate::ui::settings::client_theme::solid(
+                        "--background-base-lower",
+                    ))
                     .flex()
                     .items_start()
                     .gap(px(8.))
@@ -3864,7 +3887,7 @@ impl Root {
             .text_size(px(16.))
             .line_height(px(20.))
             .font_weight(FontWeight(500.))
-            .text_color(color("--white"))
+            .text_color(color("--control-primary-text-default"))
             .child(dc_intl::tr("Select"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.nitro_enter_review_or_payment(cx);
@@ -4056,7 +4079,9 @@ impl Root {
                 .rounded(px(4.))
                 .border_1()
                 .border_color(color("--border-subtle"))
-                .bg(color("--background-base-lower"))
+                .bg(crate::ui::settings::client_theme::solid(
+                    "--background-base-lower",
+                ))
                 .flex()
                 .items_center()
                 .text_size(px(10.))
@@ -4180,7 +4205,9 @@ impl Root {
                 .rounded(px(8.))
                 .border_1()
                 .border_color(color("--border-subtle"))
-                .bg(color("--background-base-lower"))
+                .bg(crate::ui::settings::client_theme::solid(
+                    "--background-base-lower",
+                ))
                 .flex()
                 .flex_col()
                 .gap(px(8.))
@@ -4231,7 +4258,7 @@ impl Root {
                     .justify_center()
                     .text_size(px(14.))
                     .font_weight(FontWeight(600.))
-                    .text_color(color("--white"))
+                    .text_color(color("--control-primary-text-default"))
                     .child(if provider == PaymentProviderStep::BrowserHandoff {
                         dc_intl::t("4Qvmmj")
                     } else {
@@ -4554,7 +4581,7 @@ impl Root {
                     .justify_center()
                     .text_size(px(14.))
                     .font_weight(FontWeight(600.))
-                    .text_color(color("--white"))
+                    .text_color(color("--control-primary-text-default"))
                     .child(dc_intl::t("hnRau6"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         let Some(p) = this.nitro.purchase.as_mut() else {
@@ -4719,7 +4746,7 @@ impl Root {
                     .justify_center()
                     .text_size(px(14.))
                     .font_weight(FontWeight(600.))
-                    .text_color(color("--white"))
+                    .text_color(color("--control-primary-text-default"))
                     .child(primary_label)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.close_purchase();
@@ -5042,7 +5069,9 @@ impl Root {
                     .px(px(16.))
                     .py(px(12.))
                     .rounded(px(6.))
-                    .bg(color("--background-base-low"))
+                    .bg(crate::ui::settings::client_theme::solid(
+                        "--background-base-low",
+                    ))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -6043,7 +6072,7 @@ impl Root {
                     .mt(px(4.))
                     .p(px(14.))
                     .rounded(px(8.))
-                    .bg(color("--background-base-lower"))
+                    .bg(crate::ui::settings::client_theme::solid("--background-base-lower"))
                     .border_1()
                     .border_color(color("--border-subtle"))
                     .flex()
@@ -6413,7 +6442,7 @@ impl Root {
                     .items_center()
                     .text_size(px(14.))
                     .font_weight(FontWeight(600.))
-                    .text_color(color("--white"))
+                    .text_color(color("--control-primary-text-default"))
                     .child(dc_intl::t("g8vPzy")),
             )
             .into_any_element();
@@ -6550,7 +6579,6 @@ impl Root {
             let mut ed = Editor::new(super::editor_style(), cx);
             ed.set_scrolling_single_line();
             ed.set_placeholder("Search friends".to_owned());
-            ed.set_reports_all_edits(true);
             ed
         });
         let sub = cx.subscribe(&editor, |this, _, event: &EditorEvent, cx| match event {

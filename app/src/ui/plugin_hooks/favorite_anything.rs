@@ -276,7 +276,9 @@ impl Root {
                         div()
                             .size(px(48.))
                             .rounded(px(6.))
-                            .bg(color("--background-base-low"))
+                            .bg(crate::ui::settings::client_theme::solid(
+                                "--background-base-low",
+                            ))
                             .overflow_hidden()
                             .flex()
                             .items_center()

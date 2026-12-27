@@ -23,11 +23,11 @@ mod wishlist;
 
 use super::motion::Posed as _;
 use super::shop::data::{self as shop_data, Product};
-use super::{Root, SANS, color, kerning};
+use super::{Root, color, kerning};
 use crate::editor::{Editor, EditorEvent};
 use crate::net::Request;
 use crate::parity::Parity;
-use dc_state::{Id, User};
+use dc_state::{Id, User, permissions};
 use gpui::{
     AnyElement, Context, Entity, FontWeight, IntoElement, SharedString, Subscription, Window,
     anchored, deferred, div, hsla, img, prelude::*, px,
@@ -446,7 +446,6 @@ pub(super) fn profile_field_style(
 pub(super) fn configure_profile_field(editor: &mut Editor) {
     editor.set_scrolling_single_line();
     editor.set_keeps_text(true);
-    editor.set_reports_all_edits(true);
 }
 
 /// The bio field is the multi-line Slate editor of module 786826, not a one-line input: a bio keeps its line breaks
@@ -457,7 +456,6 @@ pub(super) fn configure_bio_editor(editor: &mut Editor) {
     editor.set_single_line(false);
     editor.set_enter_inserts_newline(false);
     editor.set_keeps_text(true);
-    editor.set_reports_all_edits(true);
 }
 
 /// The bio as committed (927071 `tC` `onCommit`: `bio: e.trim()`), with `String.prototype.trim`'s white space:
@@ -568,6 +566,19 @@ pub(super) fn bio_length_error(bio: &str, max_length: usize) -> Option<String> {
 }
 
 impl Root {
+    /// Clears any active selection anchored inside the profile editor preview.
+    pub(super) fn clear_profile_editor_selection(&self) {
+        let is_editor = self
+            .selection
+            .borrow()
+            .anchor()
+            .and_then(|pos| crate::inline::profile_surface(pos.key))
+            .is_some_and(|(_, surface)| surface == crate::inline::PROFILE_EDITOR);
+        if is_editor {
+            self.selection.borrow_mut().clear();
+        }
+    }
+
     /// 927071: Enter or blur commits a field. Escape restores the value from focus.
     fn profile_editor_watch_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = self.profile_editor.as_ref() else {
@@ -585,6 +596,7 @@ impl Root {
         let handle = bio.read(cx).focus_handle(cx);
         let watch = vec![
             cx.on_focus(&name_focus, window, |this, _, cx| {
+                this.clear_profile_editor_selection();
                 if let Some(open) = this.profile_editor.as_mut() {
                     open.name_edit.start(open.name.read(cx).text());
                 }
@@ -621,6 +633,7 @@ impl Root {
                 },
             ),
             cx.on_focus(&pronouns_focus, window, |this, _, cx| {
+                this.clear_profile_editor_selection();
                 if let Some(open) = this.profile_editor.as_mut() {
                     let committed = open
                         .pending
@@ -663,6 +676,7 @@ impl Root {
                 },
             ),
             cx.on_focus(&handle, window, |this, _, cx| {
+                this.clear_profile_editor_selection();
                 if let Some(open) = this.profile_editor.as_mut() {
                     let committed = open
                         .pending
@@ -747,7 +761,9 @@ impl Root {
                 editor
             })
         };
-        let name = field(24., 32., 600., dc_intl::tr("Display name"), cx);
+        // The main profile's emptied name shows the username in its place (`fallbackDisplayName` of module 957383
+        // `uR`), as the main entry of the profile select also sets it.
+        let name = field(24., 32., 600., &me.username, cx);
         let pronouns = field(14., 18., 400., dc_intl::tr("Add pronouns"), cx);
         let bio = field(
             14.,
@@ -871,6 +887,17 @@ impl Root {
         if let Some(cached) = self.fetched.get(&format!("profile:{user_id}")).cloned() {
             self.profile_editor_apply_profile(&cached, true, cx);
         }
+        // Clear any stale wishlist fetch failure from an earlier open so the retry does not render an error state.
+        for suffix in ["wishlistprofile", "wishlist", "gifts"] {
+            let key = format!("{FETCH_PREFIX}{suffix}");
+            if self
+                .fetched
+                .get(&key)
+                .is_some_and(|body| body["fetch_failed"] == true)
+            {
+                self.fetched.remove(&key);
+            }
+        }
         for (key, route) in [
             (key, profile_route(user_id, guild)),
             (
@@ -931,8 +958,10 @@ impl Root {
             open.picker = None;
         } else if open.color_picker.is_some() {
             open.color_picker = None;
-        } else if open.styles.is_some() {
-            open.styles = None;
+        } else if let Some(styles) = open.styles.as_mut() {
+            if styles.picking.take().is_none() {
+                open.styles = None;
+            }
         } else if open.badge_customize_open {
             open.badge_customize_open = false;
         } else if open.tag_select_open {
@@ -949,7 +978,27 @@ impl Root {
         true
     }
 
+    /// `canChangeDisplayName` of the name field (module 957383 `uR`): the main profile's name always, a server
+    /// nickname with Change Nickname or Manage Nicknames there. `None` until the server is known
+    /// (`permissionsLoaded: false`).
+    pub(super) fn profile_editor_name_allowed(&self, guild: Option<Id>) -> Option<bool> {
+        let Some(guild) = guild else {
+            return Some(true);
+        };
+        self.stores.guild(guild)?;
+        Some(self.my_permission_any(
+            guild,
+            None,
+            permissions::CHANGE_NICKNAME | permissions::MANAGE_NICKNAMES,
+        ))
+    }
+
     fn profile_editor_set_name(&mut self, text: &str) {
+        let guild = self.profile_editor.as_ref().and_then(|open| open.guild);
+        // A disabled name field takes no edits (`disabled: !canChangeDisplayName`).
+        if self.profile_editor_name_allowed(guild) != Some(true) {
+            return;
+        }
         let Some(open) = self.profile_editor.as_mut() else {
             return;
         };
@@ -964,8 +1013,10 @@ impl Root {
                 .and_then(|m| m.nick.as_deref()),
             None => me.global_name.as_deref(),
         };
+        // A server nickname starts empty, so a typed name is a nickname even when it is the global name
+        // (`setPendingChanges` of module 84540 compares it with the member's own nick only).
         let fallback = if open.guild.is_some() {
-            me.display_name()
+            ""
         } else {
             &me.username
         };
@@ -1057,10 +1108,29 @@ impl Root {
         if let Some(uri) = &preset.banner_uri {
             self.better_image_editor_note_pending("BANNER", &guild_key, Some(uri));
         }
-        name_ed.update(cx, |editor, _| editor.set_text(&preset.global_name));
+        let guild = self.profile_editor.as_ref().and_then(|open| open.guild);
+        if self.profile_editor_name_allowed(guild) == Some(true) {
+            // A preset saved on a server with no nickname holds the global name the field used to show: it stays
+            // no nickname rather than pinning that name.
+            let name = match (guild, self.stores.current_user.as_ref()) {
+                (Some(guild), Some(me))
+                    if self
+                        .stores
+                        .members
+                        .get(guild, me.id)
+                        .and_then(|member| member.nick.as_deref())
+                        .is_none()
+                        && preset.global_name == me.display_name() =>
+                {
+                    String::new()
+                }
+                _ => preset.global_name.clone(),
+            };
+            name_ed.update(cx, |editor, _| editor.set_text(&name));
+            self.profile_editor_set_name(&name);
+        }
         bio_ed.update(cx, |editor, _| editor.set_text(&preset.bio));
         pro_ed.update(cx, |editor, _| editor.set_text(&preset.pronouns));
-        self.profile_editor_set_name(&preset.global_name);
         cx.notify();
     }
 
@@ -1225,11 +1295,25 @@ impl Root {
                 }
             }
         }
+        // The member the reply brought holds the server nickname the field could not know when it opened (READY's
+        // own members never reach the member store).
+        let reply_nick = guild
+            .filter(|_| body["guild_member"].is_object())
+            .zip(self.stores.current_user.as_ref().map(|me| me.id))
+            .and_then(|(guild_id, me)| self.stores.members.get(guild_id, me))
+            .map(|member| member.nick.clone().unwrap_or_default());
         let now = super::profile_effects::wall_now_ms();
         let mut parsed = parse_saved_from_profile(body, main_cached.as_ref(), guild, now);
         let Some(open) = self.profile_editor.as_mut() else {
             return;
         };
+        if let Some(nick) = reply_nick
+            && open.pending.nickname.is_none()
+            && !open.name_edit.editing()
+        {
+            let name_field = open.name.clone();
+            name_field.update(cx, |editor, _| editor.set_text(&nick));
+        }
         parsed.widgets = std::mem::take(&mut open.saved.widgets);
         open.saved = parsed;
         if let Some(widgets) = parsed_widgets {
@@ -1260,7 +1344,11 @@ impl Root {
         cx.notify();
     }
 
-    fn profile_editor_commit_save(&mut self, response_body: &Value, _cx: &mut Context<Self>) {
+    pub(super) fn profile_editor_commit_save(
+        &mut self,
+        response_body: &Value,
+        _cx: &mut Context<Self>,
+    ) {
         let Some(open) = self.profile_editor.as_mut() else {
             return;
         };
@@ -1336,6 +1424,19 @@ impl Root {
         let Some(me_id) = self.stores.current_user.as_ref().map(|user| user.id) else {
             return;
         };
+        let saved_decoration = pending.avatar_decoration.map(|choice| {
+            choice.map(|sku_id| {
+                dc_state::collectibles::AvatarDecoration::from_value(
+                    &response_body["avatar_decoration_data"],
+                )
+                .filter(|deco| deco.sku_id == sku_id)
+                .unwrap_or(dc_state::collectibles::AvatarDecoration {
+                    sku_id,
+                    asset: None,
+                    expires_at: None,
+                })
+            })
+        });
         if let Some(user) = self.stores.current_user.as_mut() {
             if guild.is_none()
                 && let Some(name) = &pending.global_name
@@ -1343,15 +1444,9 @@ impl Root {
                 user.global_name = name.clone();
             }
             if guild.is_none()
-                && let Some(decoration) = pending.avatar_decoration
+                && let Some(decoration) = saved_decoration.clone()
             {
-                user.avatar_decoration = decoration.map(|sku_id| {
-                    Box::new(dc_state::collectibles::AvatarDecoration {
-                        sku_id,
-                        asset: None,
-                        expires_at: None,
-                    })
-                });
+                user.avatar_decoration = decoration.map(Box::new);
             }
             if guild.is_none()
                 && let Some(plate) = pending.nameplate
@@ -1374,30 +1469,50 @@ impl Root {
             }
             self.stores.users.insert(me_id, user.clone());
         }
-        if let Some(guild_id) = guild
-            && let Some(mut member) = self.stores.members.get(guild_id, me_id).cloned()
-        {
+        if let Some(guild_id) = guild {
+            let mut member = self.stores.members.get(guild_id, me_id).cloned();
             let mut dirty = false;
-            if let Some(nick) = &pending.nickname {
-                member.nick = nick.clone();
-                dirty = true;
+            if pending.nickname.is_some()
+                || saved_decoration.is_some()
+                || pending.display_name_styles.is_some()
+            {
+                let member = member.get_or_insert_with(|| dc_state::members::Member {
+                    user: self.stores.current_user.clone().unwrap_or_default(),
+                    nick: None,
+                    avatar: None,
+                    avatar_decoration: None,
+                    roles: self
+                        .stores
+                        .guild(guild_id)
+                        .map(|g| g.my_roles.clone())
+                        .unwrap_or_default(),
+                    joined_at: None,
+                    pending: false,
+                    display_name_styles: None,
+                    timeout_until: None,
+                    unusual_dm_activity_until: None,
+                    flags: 0,
+                    premium_since: None,
+                });
+                if let Some(nick) = &pending.nickname {
+                    member.nick = nick.clone();
+                    dirty = true;
+                }
+                if let Some(decoration) = &saved_decoration {
+                    member.avatar_decoration = decoration.clone();
+                    dirty = true;
+                }
+                if let Some(styles) = &pending.display_name_styles {
+                    member.display_name_styles = styles.clone();
+                    dirty = true;
+                }
             }
-            if let Some(decoration) = &pending.avatar_decoration {
-                member.avatar_decoration =
-                    decoration.map(|sku_id| dc_state::collectibles::AvatarDecoration {
-                        sku_id,
-                        asset: None,
-                        expires_at: None,
-                    });
-                dirty = true;
-            }
-            if let Some(styles) = &pending.display_name_styles {
-                member.display_name_styles = styles.clone();
-                dirty = true;
-            }
-            if dirty {
+            if dirty && let Some(member) = member {
                 self.stores.members.upsert(guild_id, member);
             }
+        }
+        if pending.avatar_decoration.is_some() {
+            self.data_revision = self.data_revision.wrapping_add(1);
         }
 
         for key in [format!("profile:{me_id}"), format!("{FETCH_PREFIX}profile")] {
@@ -1468,7 +1583,8 @@ impl Root {
             }
             self.request_profile_cards(me_id);
         }
-        if pending.primary_guild_id.is_some() {
+        if pending.primary_guild_id.is_some() || matches!(pending.avatar_decoration, Some(Some(_)))
+        {
             self.request_profile_images(me_id);
         }
         if badges_changed {
@@ -1696,6 +1812,21 @@ impl Root {
         user
     }
 
+    /// The name the profile being edited shows (`nY` of module 927071): a server nickname first.
+    pub(super) fn profile_editor_shown_name(&self, user: &User) -> String {
+        let nick = self.profile_editor.as_ref().and_then(|open| {
+            let guild = open.guild?;
+            open.pending.nickname.clone().unwrap_or_else(|| {
+                self.stores
+                    .members
+                    .get(guild, user.id)
+                    .and_then(|member| member.nick.clone())
+            })
+        });
+        nick.filter(|nick| !nick.is_empty())
+            .unwrap_or_else(|| user.display_name().to_owned())
+    }
+
     pub(super) fn profile_editor_layer(
         &mut self,
         window: &mut Window,
@@ -1703,13 +1834,19 @@ impl Root {
     ) -> Option<AnyElement> {
         let viewport = window.viewport_size();
         let panel_collapsed = self.profile_editor.as_ref()?.panel_collapsed;
-        let geometry = geometry::Geometry::of_with_collapse(
+        let mut geometry = geometry::Geometry::of_with_collapse(
             f32::from(viewport.width),
             f32::from(viewport.height),
             panel_collapsed,
         );
+        if geometry.radius > 0. {
+            geometry.radius = super::theme_radius(geometry.radius);
+        }
         self.profile_editor.as_mut()?.geometry = geometry;
         self.profile_editor_watch_fields(window, cx);
+        if self.profile_editor_inline_focused(window, cx) {
+            self.clear_profile_editor_selection();
+        }
         let user = self.profile_editor_user();
         self.profile_editor_request_art(&user);
         // `modalHeaderButtons_ZhNJfE`: 8px from the top (below the title bar under 785px) and the right.
@@ -1722,7 +1859,7 @@ impl Root {
                 div()
                     .id("profile-editor-close-button")
                     .size(px(32.))
-                    .rounded(px(8.))
+                    .rounded(px(crate::ui::theme_radius(8.)))
                     .bg(color("--control-secondary-background-default"))
                     .hover(|style| style.bg(color("--control-secondary-background-hover")))
                     .flex()
@@ -1764,7 +1901,7 @@ impl Root {
                 .top(px(geometry.close_top()))
                 .right(px(48.))
                 .size(px(32.))
-                .rounded(px(8.))
+                .rounded(px(crate::ui::theme_radius(8.)))
                 .backdrop_blur(px(4.))
                 .bg(color("--control-secondary-background-default"))
                 .hover(|style| style.bg(color("--control-secondary-background-hover")))
@@ -1808,9 +1945,11 @@ impl Root {
             .h(px(geometry.height))
             .rounded(px(geometry.radius))
             .when(!framed, |root| root.overflow_hidden())
-            .bg(color("--background-base-lower"))
+            .bg(crate::ui::settings::client_theme::solid(
+                "--background-base-lower",
+            ))
             .flex()
-            .font_family(SANS)
+            .font_family(super::ui_font())
             .font_features(kerning())
             .on_click(|_, _, cx| cx.stop_propagation());
         let root = if geometry.panel_over {
@@ -2345,7 +2484,7 @@ impl Root {
                 )))
                 .px(px(8.))
                 .py(px(6.))
-                .rounded(px(6.))
+                .rounded(px(crate::ui::theme_radius(6.)))
                 .hover(|s| s.bg(color("--interactive-background-hover")))
                 .flex()
                 .items_center()
@@ -2378,7 +2517,7 @@ impl Root {
                         div()
                             .id(SharedString::from(format!("pe-badge-up-{bid}")))
                             .size(px(24.))
-                            .rounded(px(4.))
+                            .rounded(px(crate::ui::theme_radius(4.)))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -2409,7 +2548,7 @@ impl Root {
                         div()
                             .id(SharedString::from(format!("pe-badge-down-{bid}")))
                             .size(px(24.))
-                            .rounded(px(4.))
+                            .rounded(px(crate::ui::theme_radius(4.)))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -2439,7 +2578,7 @@ impl Root {
                         div()
                             .id(SharedString::from(format!("pe-badge-vis-{bid}")))
                             .size(px(24.))
-                            .rounded(px(4.))
+                            .rounded(px(crate::ui::theme_radius(4.)))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -2473,7 +2612,7 @@ impl Root {
                     div()
                         .id(SharedString::from(format!("pe-badge-more-{bid}")))
                         .size(px(24.))
-                        .rounded(px(4.))
+                        .rounded(px(crate::ui::theme_radius(4.)))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -2500,7 +2639,7 @@ impl Root {
         let list_body: AnyElement = if empty_badges {
             div()
                 .p(px(12.))
-                .rounded(px(8.))
+                .rounded(px(crate::ui::theme_radius(8.)))
                 .bg(color("--background-surface-high"))
                 .flex()
                 .flex_col()
@@ -2519,7 +2658,7 @@ impl Root {
                         .id("pe-badge-view-directory")
                         .h(px(30.))
                         .px(px(12.))
-                        .rounded(px(6.))
+                        .rounded(px(crate::ui::theme_radius(6.)))
                         .bg(color("--control-primary-background-default"))
                         .hover(|s| s.bg(color("--control-primary-background-hover")))
                         .flex()
@@ -2572,7 +2711,7 @@ impl Root {
             .w(px(300.))
             .max_h(px(460.))
             .p(px(12.))
-            .rounded(px(8.))
+            .rounded(px(crate::ui::theme_radius(8.)))
             .bg(color("--background-surface-higher"))
             .border_1()
             .border_color(color("--border-subtle"))
@@ -2614,7 +2753,7 @@ impl Root {
                         div()
                             .id("pe-badge-popout-close")
                             .size(px(24.))
-                            .rounded(px(4.))
+                            .rounded(px(crate::ui::theme_radius(4.)))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -2633,7 +2772,7 @@ impl Root {
                 col.child(
                     div()
                         .p(px(8.))
-                        .rounded(px(6.))
+                        .rounded(px(crate::ui::theme_radius(6.)))
                         .bg(color("--background-surface-high"))
                         .border_1()
                         .border_color(color("--border-subtle"))
@@ -2655,7 +2794,7 @@ impl Root {
                                 .id("pe-badge-get-nitro")
                                 .h(px(26.))
                                 .px(px(10.))
-                                .rounded(px(6.))
+                                .rounded(px(crate::ui::theme_radius(6.)))
                                 .bg(color("--control-primary-background-default"))
                                 .hover(|s| s.bg(color("--control-primary-background-hover")))
                                 .flex()
@@ -2819,6 +2958,19 @@ fn apply_saved_to_profile_json(
         }
     }
     banner::sync_equipped(root, section_key, pending);
+    if let Some(decoration) = &pending.avatar_decoration {
+        let value = match decoration {
+            Some(sku_id) => serde_json::json!({ "sku_id": sku_id.to_string() }),
+            None => Value::Null,
+        };
+        if guild.is_some() {
+            if root["guild_member"].is_object() {
+                root["guild_member"]["avatar_decoration_data"] = value;
+            }
+        } else if root["user"].is_object() {
+            root["user"]["avatar_decoration_data"] = value;
+        }
+    }
     if guild.is_none()
         && let Some(name) = &pending.global_name
     {
@@ -3272,6 +3424,9 @@ pub(super) fn profile_save_error_message(is_guild: bool, guild_tag_error: Option
     dc_intl::t("84MExs").to_owned()
 }
 
+/// `customColorPicker_BorJ2C` at 254x314 in the banner-color capture.
+const COLOUR_POPOUT_SIZE: (f32, f32) = (254., 314.);
+
 /// The colour popout's origin in the editor's coordinates (`265872`: `position: "right"`, `align: "top"`,
 /// `autoInvert: true`, `nudgeAlignIntoViewport: true`), clamped inside the editor.
 fn colour_popout_origin(
@@ -3280,8 +3435,7 @@ fn colour_popout_origin(
     (editor_left, editor_top): (f32, f32),
     (editor_width, editor_height): (f32, f32),
 ) -> (f32, f32) {
-    // `customColorPicker_BorJ2C` at 254x314 in the banner-color capture.
-    let (width, height) = (254., 314.);
+    let (width, height) = COLOUR_POPOUT_SIZE;
     let right_x = anchor_right + spacing - editor_left;
     let x = if right_x + width <= editor_width {
         right_x

@@ -481,13 +481,19 @@ mod tests {
         );
 
         assert_eq!(member_time_in_channel_secs(Some(1000), 1000, true), Some(0));
-        assert_eq!(member_time_in_channel_secs(Some(1000), 1065, true), Some(65));
+        assert_eq!(
+            member_time_in_channel_secs(Some(1000), 1065, true),
+            Some(65)
+        );
         assert_eq!(member_time_in_channel_secs(Some(1000), 1065, false), None);
         assert_eq!(member_time_in_channel_secs(Some(0), 1065, true), None);
         assert_eq!(member_time_in_channel_secs(Some(2000), 1065, true), None);
         assert_eq!(format_jitter_ms(0.0), "0.0 ms");
         assert_eq!(format_jitter_ms(4.25), "4.2 ms");
         assert_eq!(format_jitter_ms(f32::NAN), "0.0 ms");
-        assert_eq!(format_resolution_fps_measured(1280, 720, 0), "1280×720 · 0 fps");
+        assert_eq!(
+            format_resolution_fps_measured(1280, 720, 0),
+            "1280×720 · 0 fps"
+        );
     }
 }

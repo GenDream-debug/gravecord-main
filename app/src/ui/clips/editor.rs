@@ -170,7 +170,6 @@ impl Editor {
         let title = cx.new(|cx| {
             let mut field = Field::new(editor_style(), cx);
             field.set_keeps_text(true);
-            field.set_reports_all_edits(true);
             field.set_scrolling_single_line();
             field.set_max_utf16(200);
             field
@@ -221,10 +220,7 @@ impl Editor {
     }
 
     fn audio_engine() -> &'static dc_voice::voice_player::Engine {
-        if crate::storage::is_capture_run() || cfg!(test) {
-            dc_voice::voice_player::set_silent(true);
-        }
-        dc_voice::voice_player::engine()
+        crate::sounds::voice_player()
     }
 
     fn audio_key(&self) -> String {

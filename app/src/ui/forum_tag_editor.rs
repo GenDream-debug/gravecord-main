@@ -373,7 +373,9 @@ impl Root {
                             .h(px(42.))
                             .px(px(10.))
                             .rounded(px(8.))
-                            .bg(color("--background-base-lowest"))
+                            .bg(crate::ui::settings::client_theme::solid(
+                                "--background-base-lowest",
+                            ))
                             .border_1()
                             .border_color(color("--border-subtle"))
                             .flex()
@@ -385,7 +387,9 @@ impl Root {
                                     .size(px(26.))
                                     .flex_none()
                                     .rounded(px(6.))
-                                    .bg(color("--background-base-lower"))
+                                    .bg(crate::ui::settings::client_theme::solid(
+                                        "--background-base-lower",
+                                    ))
                                     .cursor_pointer()
                                     .flex()
                                     .items_center()
@@ -569,7 +573,7 @@ impl Root {
                                     .items_center()
                                     .text_size(px(14.))
                                     .font_weight(FontWeight(600.))
-                                    .text_color(color("--white"))
+                                    .text_color(color("--control-primary-text-default"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.submit_forum_tag_editor(cx);
                                     }))

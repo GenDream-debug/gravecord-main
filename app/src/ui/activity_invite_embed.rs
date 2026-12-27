@@ -1150,7 +1150,7 @@ impl Root {
                                             .items_center()
                                             .text_size(px(13.))
                                             .font_weight(FontWeight(600.))
-                                            .text_color(color("--white"))
+                                            .text_color(color("--control-primary-text-default"))
                                             .child(label)
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.put_app_toast(label.to_owned(), true, cx);
@@ -1489,7 +1489,9 @@ impl Root {
                         .py(px(14.))
                         .border_t_1()
                         .border_color(color("--border-subtle"))
-                        .bg(color("--background-base-lower"))
+                        .bg(crate::ui::settings::client_theme::solid(
+                            "--background-base-lower",
+                        ))
                         .rounded_b(px(12.))
                         .flex()
                         .justify_end()
@@ -1506,7 +1508,7 @@ impl Root {
                                 .items_center()
                                 .text_size(px(14.))
                                 .font_weight(FontWeight(600.))
-                                .text_color(color("--white"))
+                                .text_color(color("--control-primary-text-default"))
                                 .child(dc_intl::t("BddRzS"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.activity_invite_modal = None;
@@ -1904,7 +1906,9 @@ impl Root {
                         .rounded(px(8.))
                         .border_1()
                         .border_color(color("--border-subtle"))
-                        .bg(color("--background-base-lower"))
+                        .bg(crate::ui::settings::client_theme::solid(
+                            "--background-base-lower",
+                        ))
                         .flex()
                         .items_center()
                         .gap(px(8.))

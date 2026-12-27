@@ -176,8 +176,8 @@ fn collect_dir_files(
             if *total_bytes > MAX_BACKUP_BYTES {
                 return Err("Backup exceeds 256 MiB maximum size.".to_owned());
             }
-            let data = fs::read(&path)
-                .map_err(|e| format!("Failed reading '{}': {e}", path.display()))?;
+            let data =
+                fs::read(&path).map_err(|e| format!("Failed reading '{}': {e}", path.display()))?;
             out.push((rel_str, data));
         }
     }
@@ -216,10 +216,9 @@ pub fn export_backup_archive(
 ) -> Result<BackupExportReport, String> {
     let storage_path = data_dir.join("storage.json");
     let raw_storage: Value = if storage_path.is_file() {
-        let bytes = fs::read(&storage_path)
-            .map_err(|e| format!("Failed reading storage.json: {e}"))?;
-        serde_json::from_slice(&bytes)
-            .map_err(|e| format!("Failed parsing storage.json: {e}"))?
+        let bytes =
+            fs::read(&storage_path).map_err(|e| format!("Failed reading storage.json: {e}"))?;
+        serde_json::from_slice(&bytes).map_err(|e| format!("Failed parsing storage.json: {e}"))?
     } else {
         Value::Object(Map::new())
     };
@@ -231,7 +230,12 @@ pub fn export_backup_archive(
 
     let mut total_bytes = storage_bytes.len() as u64;
     let mut media: Vec<(String, Vec<u8>)> = Vec::new();
-    collect_dir_files(data_dir, PRIVATE_SOUNDBOARD_DIR_NAME, &mut media, &mut total_bytes)?;
+    collect_dir_files(
+        data_dir,
+        PRIVATE_SOUNDBOARD_DIR_NAME,
+        &mut media,
+        &mut total_bytes,
+    )?;
     collect_dir_files(data_dir, "banners", &mut media, &mut total_bytes)?;
 
     let created_at_unix = std::time::SystemTime::now()
@@ -298,8 +302,8 @@ pub fn restore_backup_archive(
     archive_path: &Path,
     data_dir: &Path,
 ) -> Result<BackupRestoreReport, String> {
-    let meta = fs::metadata(archive_path)
-        .map_err(|e| format!("Could not read backup file: {e}"))?;
+    let meta =
+        fs::metadata(archive_path).map_err(|e| format!("Could not read backup file: {e}"))?;
     if meta.len() > MAX_BACKUP_BYTES {
         return Err("Backup archive exceeds 256 MiB maximum size.".to_owned());
     }
@@ -339,8 +343,7 @@ pub fn restore_backup_archive(
         return Err("Backup storage.json root must be a JSON object.".to_owned());
     };
 
-    fs::create_dir_all(data_dir)
-        .map_err(|e| format!("Failed creating data directory: {e}"))?;
+    fs::create_dir_all(data_dir).map_err(|e| format!("Failed creating data directory: {e}"))?;
     let live_storage_path = data_dir.join("storage.json");
 
     // Safety backup BEFORE any destructive write.
@@ -432,7 +435,11 @@ mod tests {
         assert_eq!(out["local_self:42"]["nameplate_palette"], "crimson");
         assert_eq!(out["local_qol:42"]["presets"][0]["name"], "Gaming");
         assert!(out["plugins"]["SomePlugin"].get("apiKey").is_none());
-        assert!(out["plugins"]["SomePlugin"]["nested"].get("oauth_token").is_none());
+        assert!(
+            out["plugins"]["SomePlugin"]["nested"]
+                .get("oauth_token")
+                .is_none()
+        );
         assert_eq!(out["plugins"]["SomePlugin"]["nested"]["keep_me"], 42);
     }
 
@@ -485,7 +492,8 @@ mod tests {
             fs::read(dst.join("banners").join("hero.png")).unwrap(),
             b"\x89PNG\r\n\x1a\n"
         );
-        let merged: Value = serde_json::from_slice(&fs::read(dst.join("storage.json")).unwrap()).unwrap();
+        let merged: Value =
+            serde_json::from_slice(&fs::read(dst.join("storage.json")).unwrap()).unwrap();
         assert_eq!(merged["installation_id_v3"], "live-device-id");
         assert_eq!(merged["audio.voice_fx"], "studio_warmth");
         assert!(merged.get("purchase_token").is_none());

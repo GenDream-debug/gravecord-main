@@ -1554,22 +1554,30 @@ mod tests {
 
         // Game starts -> switch to Gaming look.
         let games = vec!["Elden Ring".to_owned()];
-        let next = ctrl.evaluate(&current, &presets, false, &games).expect("equip game");
+        let next = ctrl
+            .evaluate(&current, &presets, false, &games)
+            .expect("equip game");
         assert_eq!(next, game_look);
         current = next;
 
         // Focus Mode activates while gaming -> Focus overrides Game rule.
-        let next = ctrl.evaluate(&current, &presets, true, &games).expect("equip focus");
+        let next = ctrl
+            .evaluate(&current, &presets, true, &games)
+            .expect("equip focus");
         assert_eq!(next, focus_look);
         current = next;
 
         // Focus Mode ends while still gaming -> falls back to Gaming rule.
-        let next = ctrl.evaluate(&current, &presets, false, &games).expect("back to game");
+        let next = ctrl
+            .evaluate(&current, &presets, false, &games)
+            .expect("back to game");
         assert_eq!(next, game_look);
         current = next;
 
         // Game closes -> restores original base outfit.
-        let next = ctrl.evaluate(&current, &presets, false, &[]).expect("restore base");
+        let next = ctrl
+            .evaluate(&current, &presets, false, &[])
+            .expect("restore base");
         assert_eq!(next, base);
     }
 }

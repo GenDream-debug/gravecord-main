@@ -34,7 +34,11 @@ mod enumerate;
 #[path = "enumerate_linux.rs"]
 mod enumerate;
 #[cfg(windows)]
+mod exclusive;
+#[cfg(windows)]
 mod gdi;
+#[cfg(any(target_os = "linux", test))]
+mod gst_diag;
 #[cfg(target_os = "linux")]
 mod portal;
 #[cfg(any(windows, target_os = "linux"))]

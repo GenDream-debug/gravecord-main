@@ -74,7 +74,6 @@ const HERO_FRAME: &str = "quests:hero-frame";
 
 /// The page area starts 375px from the left: the rail and the 303px sidebar.
 const GUTTER: f32 = 8.;
-const HEADER: f32 = 49.;
 const HERO_HEIGHT: f32 = 500.;
 const SORT_MENU_HEIGHT: f32 = 208.;
 const FILTER_MENU_HEIGHT: f32 = 348.;
@@ -428,6 +427,7 @@ impl Root {
                 favorites: false,
                 nitro: false,
                 guild_guide: false,
+                guild_space: false,
                 channel_browser: false,
                 discover: None,
                 quests: true,
@@ -446,6 +446,7 @@ impl Root {
         self.shop.open = false;
         self.nitro_open = false;
         self.guild_guide_open = false;
+        self.guild_space_open = false;
         self.channel_browser_open = false;
         self.guild = None;
         self.channel = None;
@@ -2733,6 +2734,18 @@ impl Root {
             }))
             .pr(px(GUTTER))
             .child(body);
+        // midnight's `.headerBar_tSk_LE` and `.scroller_jkJlMe`.
+        if let Some(layout) = super::theme_layout() {
+            let header = self.quests_header(cx);
+            let body = div()
+                .relative()
+                .flex_1()
+                .min_h(px(0.))
+                .child(scroller)
+                .child(gutter_scrollbar(scroll))
+                .into_any_element();
+            return self.theme_page_panels(layout, header, body, cx);
+        }
         div()
             .flex_1()
             .min_w(px(0.))
@@ -2796,12 +2809,16 @@ impl Root {
             .relative()
             .flex_none()
             .w_full()
-            .h(px(HEADER))
+            .h(px(super::channel_header_height()))
             .pl(px(16.))
             .pr(px(12.))
-            .border_b_1()
-            .border_color(color("--background-mod-subtle"))
-            .bg(color("--background-base-lower"))
+            // A floating-panel theme's header is a panel with a border of its own.
+            .when(super::theme_layout().is_none(), |header| {
+                header
+                    .border_b_1()
+                    .border_color(color("--background-mod-subtle"))
+                    .bg(color("--background-base-lower"))
+            })
             .flex()
             .items_center()
             .child(icon("home_quests", 24., "--text-strong"))
@@ -3533,7 +3550,9 @@ impl Root {
             .h(px(side))
             .rounded(px(16.))
             .overflow_hidden()
-            .bg(color("--background-base-lowest"))
+            .bg(crate::ui::settings::client_theme::solid(
+                "--background-base-lowest",
+            ))
             .children(picture.map(|picture| {
                 div()
                     .absolute()
@@ -4787,7 +4806,9 @@ impl Root {
                                 .rounded(px(16.))
                                 .border_1()
                                 .border_color(color("--border-subtle"))
-                                .bg(color("--background-base-lowest"))
+                                .bg(crate::ui::settings::client_theme::solid(
+                                    "--background-base-lowest",
+                                ))
                                 .flex()
                                 .flex_col()
                                 .gap(px(8.))
@@ -4926,7 +4947,9 @@ impl Root {
                     .rounded_full()
                     .border_2()
                     .border_color(ring_border)
-                    .bg(color("--background-base-lowest"))
+                    .bg(crate::ui::settings::client_theme::solid(
+                        "--background-base-lowest",
+                    ))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -5045,7 +5068,7 @@ impl Root {
                             .items_center()
                             .text_size(px(13.))
                             .font_weight(gpui::FontWeight(600.))
-                            .text_color(color("--white"))
+                            .text_color(color("--control-primary-text-default"))
                             .child(modal.cta_label.clone())
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 if !cta_link_footer.is_empty() {

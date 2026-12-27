@@ -119,6 +119,9 @@ where
 /// The OS name the detectable list uses for Windows (`os: "win32"`).
 pub const WINDOWS: &str = "win32";
 
+/// The OS name the detectable list uses for Linux.
+const LINUX: &str = "linux";
+
 /// The OS name used by `detectables.json` on the build target platform.
 pub const CURRENT_OS: &str = if cfg!(windows) {
     "win32"
@@ -127,6 +130,20 @@ pub const CURRENT_OS: &str = if cfg!(windows) {
 } else {
     "linux"
 };
+
+/// Whether an entry for `listed` is of use on `os`: Linux runs the games of Windows too, with Wine or Proton.
+pub fn runs_on(listed: &str, os: &str) -> bool {
+    listed == os || (os == LINUX && listed == WINDOWS)
+}
+
+/// The system a process of `os` was made for: on Linux a program of Windows keeps its name.
+fn made_for<'a>(exe_name: &str, os: &'a str) -> &'a str {
+    if os == LINUX && exe_name.ends_with(".exe") {
+        WINDOWS
+    } else {
+        os
+    }
+}
 
 /// One `executables` entry of a detectable game (`lg` in module 327891). `name` is lower-cased on read, as the web
 /// side lower-cases it for every comparison.
@@ -235,7 +252,7 @@ impl DetectableGame {
     }
 
     /// Reads a detectable games JSON array directly from raw bytes without building an intermediate `Value` tree.
-    /// When `target_os` is `Some(os)`, only executables matching that OS are kept in memory.
+    /// When `target_os` is `Some(os)`, only executables that run on it ([`runs_on`]) are kept in memory.
     pub fn list_from_bytes_for_os(bytes: &[u8], target_os: Option<&str>) -> Option<Vec<Self>> {
         let entries: Vec<RawDetectableEntry> = serde_json::from_slice(bytes).ok()?;
         Some(parse_raw_games_for_os(entries, target_os))
@@ -348,7 +365,7 @@ impl RawDetectableGame {
                     };
                     let os = exe.os?;
                     if let Some(wanted) = target_os
-                        && os.as_ref() != wanted
+                        && !runs_on(&os, wanted)
                     {
                         return None;
                     }
@@ -806,6 +823,7 @@ impl Detectables {
             } else {
                 file_name(&exe_path).to_owned()
             };
+            let os = made_for(&exe_name, os);
             let found = self.find_with_cmdline(
                 &exe_path,
                 &bare_name,
@@ -894,7 +912,9 @@ impl Detectables {
             if exe_path.contains('/') && is_system_path(&exe_path) {
                 continue;
             }
-            if self.should_block(None, &exe_path, os) || !seen_paths.insert(exe_path.clone()) {
+            let made_for = made_for(file_name(&exe_path), os);
+            if self.should_block(None, &exe_path, made_for) || !seen_paths.insert(exe_path.clone())
+            {
                 continue;
             }
             let exe_name = file_name(&exe_path).to_owned();
@@ -949,7 +969,7 @@ impl Index {
                         }
                     }
                 }
-                for executable in game.executables.iter().filter(|e| e.os.as_ref() == os) {
+                for executable in game.executables.iter().filter(|e| runs_on(&e.os, os)) {
                     if !non_game && executable.is_launcher {
                         launchers.insert(executable.name.clone());
                     }
@@ -1098,6 +1118,30 @@ mod tests {
         let apps = [process(1, "/Applications/Minecraft.app")];
         assert!(list.scan(&apps, WINDOWS).games.is_empty());
         assert_eq!(list.scan(&apps, "darwin").games.len(), 1);
+    }
+
+    #[test]
+    fn linux_finds_the_games_of_windows_that_wine_runs() {
+        let lists = lists();
+        let processes = [
+            process(1, r"S:\common\Dotted\bin\game.exe"),
+            process(2, r"Z:\home\a\Minecraft.exe"),
+            // A program of Linux is not what an entry for Windows means.
+            process(3, "/usr/bin/minecraft"),
+        ];
+        let index = Index::build(&lists, LINUX);
+        let found: Vec<(u32, String)> = lists
+            .scan_with_index(&processes, LINUX, &index)
+            .games
+            .into_iter()
+            .map(|game| (game.pid, game.name))
+            .collect();
+        assert_eq!(
+            found,
+            [(1, "Dotted".to_owned()), (2, "Minecraft".to_owned())]
+        );
+        // An entry for Linux stays one for Linux alone.
+        assert!(runs_on("linux", LINUX) && !runs_on("linux", WINDOWS) && !runs_on("darwin", LINUX));
     }
 
     #[test]

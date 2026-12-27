@@ -412,7 +412,9 @@ impl Root {
                                             .size(px(80.))
                                             .rounded_full()
                                             .overflow_hidden()
-                                            .bg(color("--background-base-lower"))
+                                            .bg(crate::ui::settings::client_theme::solid(
+                                                "--background-base-lower",
+                                            ))
                                             .flex()
                                             .items_center()
                                             .justify_center()
@@ -687,7 +689,9 @@ impl Root {
                                     .h(px(40.))
                                     .px(px(12.))
                                     .rounded(px(8.))
-                                    .bg(color("--background-base-lowest"))
+                                    .bg(crate::ui::settings::client_theme::solid(
+                                        "--background-base-lowest",
+                                    ))
                                     .border_1()
                                     .border_color(if modal.error.is_some() {
                                         color("--status-danger")

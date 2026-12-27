@@ -861,7 +861,9 @@ impl Root {
                     .rounded(px(8.))
                     .border_1()
                     .border_color(color("--border-subtle"))
-                    .bg(color("--background-base-lowest"))
+                    .bg(crate::ui::settings::client_theme::solid(
+                        "--background-base-lowest",
+                    ))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -1220,7 +1222,7 @@ impl Root {
                     .justify_center()
                     .text_size(px(18.))
                     .font_weight(FontWeight(700.))
-                    .text_color(color("--white"))
+                    .text_color(color("--control-primary-text-default"))
                     .child(guardian_initial),
             )
             .child(
@@ -1301,7 +1303,7 @@ impl Root {
                         .items_center()
                         .text_size(px(14.))
                         .font_weight(FontWeight(600.))
-                        .text_color(color("--white"))
+                        .text_color(color("--control-primary-text-default"))
                         .child(dc_intl::t("WAI6xu"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.family_center.request_connection = None;
@@ -1350,7 +1352,7 @@ impl Root {
                         .items_center()
                         .text_size(px(14.))
                         .font_weight(FontWeight(600.))
-                        .text_color(color("--white"))
+                        .text_color(color("--control-primary-text-default"))
                         .child(fc_copy("3oUE4o", "Confirm Your Age"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.family_center.request_connection = None;
@@ -1391,7 +1393,7 @@ impl Root {
                         .items_center()
                         .text_size(px(14.))
                         .font_weight(FontWeight(600.))
-                        .text_color(color("--white"))
+                        .text_color(color("--control-primary-text-default"))
                         .child(dc_intl::t("NX+WJN"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.family_center.request_connection = None;
@@ -1450,7 +1452,7 @@ impl Root {
                             .items_center()
                             .text_size(px(14.))
                             .font_weight(FontWeight(600.))
-                            .text_color(color("--white"))
+                            .text_color(color("--control-primary-text-default"))
                             .child(dc_intl::t("cpT0Cq"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.family_center.request_connection = None;
@@ -1512,7 +1514,7 @@ impl Root {
                             .items_center()
                             .text_size(px(14.))
                             .font_weight(FontWeight(600.))
-                            .text_color(color("--white"))
+                            .text_color(color("--control-primary-text-default"))
                             .child(dc_intl::t("WAI6xu"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.family_center.request_connection = None;
@@ -1612,7 +1614,7 @@ impl Root {
                                     .items_center()
                                     .text_size(px(14.))
                                     .font_weight(FontWeight(600.))
-                                    .text_color(color("--white"))
+                                    .text_color(color("--control-primary-text-default"))
                                     .child(fc_copy("ISg34l", "Send Connection Request"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if let Some(m) =
@@ -1788,7 +1790,7 @@ impl Root {
                                                     .justify_center()
                                                     .text_size(px(18.))
                                                     .font_weight(FontWeight(700.))
-                                                    .text_color(color("--white"))
+                                                    .text_color(color("--control-primary-text-default"))
                                                     .child(teen_initial),
                                             )
                                             .child(icon(
@@ -1885,7 +1887,7 @@ impl Root {
                                             .justify_center()
                                             .text_size(px(14.))
                                             .font_weight(FontWeight(600.))
-                                            .text_color(color("--white"))
+                                            .text_color(color("--control-primary-text-default"))
                                             .child(fc_copy("wI/jo3", "Accept Request"))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 if let Some(m) =
@@ -2503,7 +2505,9 @@ impl Root {
                                     .py(px(16.))
                                     .border_t_1()
                                     .border_color(color("--border-subtle"))
-                                    .bg(color("--background-base-lower"))
+                                    .bg(crate::ui::settings::client_theme::solid(
+                                        "--background-base-lower",
+                                    ))
                                     .rounded_b(px(12.))
                                     .flex()
                                     .gap(px(8.))
@@ -2831,7 +2835,7 @@ impl Root {
                                             .justify_center()
                                             .text_size(px(14.))
                                             .font_weight(FontWeight(600.))
-                                            .text_color(color("--white"))
+                                            .text_color(color("--control-primary-text-default"))
                                             .child(dc_intl::t(if revealed {
                                                 "wg2xwQ"
                                             } else {
@@ -3406,7 +3410,7 @@ impl Root {
                                             .justify_center()
                                             .text_size(px(14.))
                                             .font_weight(FontWeight(600.))
-                                            .text_color(color("--white"))
+                                            .text_color(color("--control-primary-text-default"))
                                             .child(dc_intl::t(if is_edit {
                                                 "TDc9mW"
                                             } else {

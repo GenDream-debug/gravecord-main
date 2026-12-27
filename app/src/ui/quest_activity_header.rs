@@ -70,7 +70,9 @@ impl Root {
             .h(px(48.))
             .px(px(12.))
             .rounded(px(10.))
-            .bg(color("--background-base-lowest"))
+            .bg(crate::ui::settings::client_theme::solid(
+                "--background-base-lowest",
+            ))
             .border_1()
             .border_color(color("--border-subtle"))
             .flex()
@@ -174,7 +176,7 @@ impl Root {
                             .items_center()
                             .text_size(px(12.))
                             .font_weight(FontWeight(600.))
-                            .text_color(color("--white"))
+                            .text_color(color("--control-primary-text-default"))
                             .child(dc_intl::t("l7E81v"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let _ = this.requests.send(enroll_quest_request(&quest_id));
@@ -250,7 +252,7 @@ impl Root {
                                 .justify_center()
                                 .text_size(px(13.))
                                 .font_weight(FontWeight(600.))
-                                .text_color(color("--white"))
+                                .text_color(color("--control-primary-text-default"))
                                 .child(dc_intl::t("8+TMEJ"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     if let Some(s) = this.quest_activity_header.as_mut() {
@@ -331,7 +333,9 @@ impl Root {
                                 .rounded_full()
                                 .border_2()
                                 .border_color(color("--status-positive"))
-                                .bg(color("--background-base-lower"))
+                                .bg(crate::ui::settings::client_theme::solid(
+                                    "--background-base-lower",
+                                ))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -501,7 +505,7 @@ impl Root {
                                     .justify_center()
                                     .text_size(px(14.))
                                     .font_weight(FontWeight(600.))
-                                    .text_color(color("--white"))
+                                    .text_color(color("--control-primary-text-default"))
                                     .child(dc_intl::t("l7E81v"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let _ = this

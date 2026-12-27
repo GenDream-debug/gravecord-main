@@ -1335,6 +1335,7 @@ impl Root {
                 max_width: bubble_max_w,
                 prompt: None,
                 click_to_edit: data.is_me,
+                select: None,
             },
             window,
             cx,

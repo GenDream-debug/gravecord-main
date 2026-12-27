@@ -411,7 +411,9 @@ impl Root {
                     .rounded(px(8.))
                     .border_1()
                     .border_color(color("--border-subtle"))
-                    .bg(color("--background-base-low"))
+                    .bg(crate::ui::settings::client_theme::solid(
+                        "--background-base-low",
+                    ))
                     .cursor_pointer()
                     .hover(|style| {
                         style
@@ -448,7 +450,9 @@ impl Root {
                                     .rounded(px(12.))
                                     .border(px(4.))
                                     .border_color(color("--background-base-low"))
-                                    .bg(color("--background-base-lowest"))
+                                    .bg(crate::ui::settings::client_theme::solid(
+                                        "--background-base-lowest",
+                                    ))
                                     .overflow_hidden()
                                     .children(icon_image.map(|image| {
                                         img(image)
@@ -1067,8 +1071,8 @@ impl Root {
             let colors = self.discover.apps.banner_colors.get(&id).copied();
             colors.or_else(|| {
                 let picture = icon_image.as_ref()?;
-                let decoded = image::load_from_memory(picture.bytes()).ok()?;
-                let first = crate::palette::avatar_palette(decoded.to_rgba8().as_raw())
+                let decoded = crate::pictures::load(picture.bytes())?;
+                let first = crate::palette::avatar_palette(decoded.into_rgba8().as_raw())
                     .first()
                     .copied()?;
                 let pair = banner_gradient_colors(first);
@@ -1233,7 +1237,9 @@ impl Root {
                     .h(px(main_w * 9. / 16.))
                     .rounded(px(5.))
                     .overflow_hidden()
-                    .bg(color("--background-base-lowest"))
+                    .bg(crate::ui::settings::client_theme::solid(
+                        "--background-base-lowest",
+                    ))
                     .children(carousel_image_handle.map(|image| {
                         img(image)
                             .size_full()
@@ -1320,263 +1326,228 @@ impl Root {
                     ),
             )
             .child(
-                div().w_full().flex().justify_center().child(
-                    div()
-                        .w_full()
-                        .max_w(px(1248.))
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div().h(px(52.)).flex_none().pl(px(28.)).child(
-                                div()
-                                    .mt(px(-52.))
-                                    .size(px(104.))
-                                    .rounded(px(24.))
-                                    .border(px(4.))
-                                    .border_color(color("--background-base-low"))
-                                    .bg(color("--background-base-low"))
-                                    .overflow_hidden()
-                                    .children(icon_image.map(|image| {
-                                        img(image)
-                                            .size_full()
-                                            .rounded(px(20.))
-                                            .object_fit(ObjectFit::Cover)
-                                    })),
-                            ),
-                        )
-                        .child(
-                            div()
-                                .pl(px(32.))
-                                .pr(px(32.))
-                                .pt(px(20.))
-                                .h(px(80.))
-                                .flex_none()
-                                .flex()
-                                .justify_between()
-                                .child(
-                                    text(32., 40., 600., "--text-strong")
-                                        .flex_1()
-                                        .min_w(px(0.))
-                                        .mr(px(16.))
-                                        .truncate()
-                                        .child(app.name.clone()),
-                                )
-                                .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(1248.))
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div().h(px(52.)).flex_none().pl(px(28.)).child(
                                     div()
-                                        .flex_none()
-                                        .flex()
-                                        .gap(px(8.))
-                                        .when(app.embedded, |this| {
-                                            this.child(
+                                        .mt(px(-52.))
+                                        .size(px(104.))
+                                        .rounded(px(24.))
+                                        .border(px(4.))
+                                        .border_color(color("--background-base-low"))
+                                        .bg(crate::ui::settings::client_theme::solid("--background-base-low"))
+                                        .overflow_hidden()
+                                        .children(icon_image.map(|image| {
+                                            img(image)
+                                                .size_full()
+                                                .rounded(px(20.))
+                                                .object_fit(ObjectFit::Cover)
+                                        })),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .pl(px(32.))
+                                    .pr(px(32.))
+                                    .pt(px(20.))
+                                    .h(px(80.))
+                                    .flex_none()
+                                    .flex()
+                                    .justify_between()
+                                    .child(
+                                        text(32., 40., 600., "--text-strong")
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .mr(px(16.))
+                                            .truncate()
+                                            .child(app.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .flex()
+                                            .gap(px(8.))
+                                            .when(app.embedded, |this| {
+                                                this.child(
+                                                    self.app_button(
+                                                        "discover-launch",
+                                                        "Launch",
+                                                        Some(40.),
+                                                        true,
+                                                        cx,
+                                                    )
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            this.launch_activity(
+                                                                &id.to_string(),
+                                                                cx,
+                                                            )
+                                                        },
+                                                    )),
+                                                )
+                                            })
+                                            .child(
                                                 self.app_button(
-                                                    "discover-launch",
-                                                    "Launch",
+                                                    "discover-add",
+                                                    "Add App",
                                                     Some(40.),
-                                                    true,
+                                                    false,
                                                     cx,
                                                 )
                                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.launch_activity(&id.to_string(), cx)
+                                                    this.app_add(id, cx)
                                                 })),
                                             )
-                                        })
-                                        .child(
-                                            self.app_button(
-                                                "discover-add",
-                                                "Add App",
-                                                Some(40.),
-                                                false,
-                                                cx,
-                                            )
-                                            .on_click(
-                                                cx.listener(move |this, _, _, cx| {
-                                                    this.app_add(id, cx)
-                                                }),
-                                            ),
-                                        )
-                                        .child(
-                                            self.app_icon_button(
-                                                "discover-link",
-                                                "discover_link",
-                                                40.,
-                                            )
-                                            .on_click(
-                                                cx.listener(move |_, _, _, cx| {
+                                            .child(
+                                                self.app_icon_button(
+                                                    "discover-link",
+                                                    "discover_link",
+                                                    40.,
+                                                )
+                                                .on_click(cx.listener(move |_, _, _, cx| {
                                                     cx.write_to_clipboard(
                                                         ClipboardItem::new_string(app_link(id)),
                                                     );
-                                                }),
-                                            ),
-                                        )
-                                        .child(
-                                            self.app_icon_button(
-                                                "discover-more",
-                                                "discover_more",
-                                                40.,
+                                                })),
                                             )
-                                            .relative()
-                                            .child(self.anchor_probe("discover-more"))
-                                            .on_click(
-                                                cx.listener(move |this, _, _, cx| {
-                                                    this.app_more_menu("discover-more", id, cx)
-                                                }),
-                                            ),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .pl(px(32.))
-                                .pr(px(32.))
-                                .pb(px(32.))
-                                .flex()
-                                .gap(px(48.))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(0.))
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(32.))
-                                        .child(carousel)
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .flex_col()
-                                                .gap(px(8.))
-                                                .child(
-                                                    text(20., 24., 600., "--text-strong")
-                                                        .child("Overview"),
+                                            .child(
+                                                self.app_icon_button(
+                                                    "discover-more",
+                                                    "discover_more",
+                                                    40.,
                                                 )
+                                                .relative()
+                                                .child(self.anchor_probe("discover-more"))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.app_more_menu("discover-more", id, cx)
+                                                })),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .pl(px(32.))
+                                    .pr(px(32.))
+                                    .pb(px(32.))
+                                    .flex()
+                                    .gap(px(48.))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(32.))
+                                            .child(carousel)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(8.))
+                                    .child(text(20., 24., 600., "--text-strong").child("Overview"))
+                                    .child(
+                                        div()
+                                            .id("discover-overview")
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(8.))
+                                            .when(long && !open, |this| {
+                                                this.max_h(px(272.)).overflow_hidden()
+                                            })
+                                            .child(paragraphs),
+                                    )
+                                    .when(long, |this| {
+                                        this.child(
+                                            div()
+                                                .id("discover-show-more")
+                                                .w_full()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .gap(px(8.))
+                                                .cursor_pointer()
                                                 .child(
                                                     div()
-                                                        .id("discover-overview")
-                                                        .flex()
-                                                        .flex_col()
-                                                        .gap(px(8.))
-                                                        .when(long && !open, |this| {
-                                                            this.max_h(px(272.)).overflow_hidden()
-                                                        })
-                                                        .child(paragraphs),
+                                                        .flex_1()
+                                                        .h(px(1.))
+                                                        .bg(gpui::rgba(0x97979f70)),
                                                 )
-                                                .when(long, |this| {
-                                                    this.child(
-                                                        div()
-                                                            .id("discover-show-more")
-                                                            .w_full()
-                                                            .flex()
-                                                            .items_center()
-                                                            .justify_center()
-                                                            .gap(px(8.))
-                                                            .cursor_pointer()
-                                                            .child(
-                                                                div()
-                                                                    .flex_1()
-                                                                    .h(px(1.))
-                                                                    .bg(gpui::rgba(0x97979f70)),
-                                                            )
-                                                            .on_click(cx.listener(
-                                                                |this, _, _, cx| {
-                                                                    this.discover
-                                                                        .apps
-                                                                        .overview_open = !this
-                                                                        .discover
-                                                                        .apps
-                                                                        .overview_open;
-                                                                    cx.notify();
-                                                                },
-                                                            ))
-                                                            .child(
-                                                                text(
-                                                                    16.,
-                                                                    20.,
-                                                                    600.,
-                                                                    "--text-muted",
-                                                                )
-                                                                .child(if open {
-                                                                    "Show less"
-                                                                } else {
-                                                                    "Show more"
-                                                                }),
-                                                            )
-                                                            .child(icon(
-                                                                "discover_show_more",
-                                                                18.,
-                                                                "--text-default",
-                                                            ))
-                                                            .child(
-                                                                div()
-                                                                    .flex_1()
-                                                                    .h(px(1.))
-                                                                    .bg(gpui::rgba(0x97979f70)),
-                                                            ),
-                                                    )
-                                                }),
-                                        )
-                                        .when(!commands.is_empty(), |this| {
-                                            this.child(app_section(
-                                                "Popular Slash Commands",
-                                                div().flex().flex_col().gap(px(16.)).children(
-                                                    commands.iter().map(|(name, description)| {
-                                                        div()
-                                                            .flex()
-                                                            .items_baseline()
-                                                            .gap(px(16.))
-                                                            .child(
-                                                                text(
-                                                                    14.,
-                                                                    18.667,
-                                                                    400.,
-                                                                    "--text-strong",
-                                                                )
-                                                                .flex_none()
-                                                                .px(px(4.))
-                                                                .py(px(2.))
-                                                                .rounded(px(4.))
-                                                                .border_1()
-                                                                .border_color(color(
-                                                                    "--border-subtle",
-                                                                ))
-                                                                .bg(color(
-                                                                    "--background-base-lowest",
-                                                                ))
-                                                                .font_family(crate::ui::MONO)
-                                                                .child(format!("/{name}")),
-                                                            )
-                                                            .child(
-                                                                text(
-                                                                    16.,
-                                                                    20.,
-                                                                    400.,
-                                                                    "--text-default",
-                                                                )
-                                                                .min_w(px(0.))
-                                                                .child(description.clone()),
-                                                            )
-                                                    }),
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.discover.apps.overview_open =
+                                                        !this.discover.apps.overview_open;
+                                                    cx.notify();
+                                                }))
+                                                .child(text(16., 20., 600., "--text-muted").child(
+                                                    if open { "Show less" } else { "Show more" },
+                                                ))
+                                                .child(icon(
+                                                    "discover_show_more",
+                                                    18.,
+                                                    "--text-default",
+                                                ))
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .h(px(1.))
+                                                        .bg(gpui::rgba(0x97979f70)),
                                                 ),
-                                            ))
-                                        })
-                                        .when(!permissions.is_empty(), |this| {
-                                            this.child(app_section(
-                                                "Permissions",
+                                        )
+                                    }),
+                            )
+                            .when(!commands.is_empty(), |this| {
+                                this.child(app_section(
+                                    "Popular Slash Commands",
+                                    div().flex().flex_col().gap(px(16.)).children(
+                                        commands.iter().map(|(name, description)| {
+                                            div()
+                                                .flex()
+                                                .items_baseline()
+                                                .gap(px(16.))
+                                                .child(
+                                                    text(14., 18.667, 400., "--text-strong")
+                                                        .flex_none()
+                                                        .px(px(4.))
+                                                        .py(px(2.))
+                                                        .rounded(px(4.))
+                                                        .border_1()
+                                                        .border_color(color("--border-subtle"))
+                                                        .bg(crate::ui::settings::client_theme::solid("--background-base-lowest"))
+                                                        .font_family(crate::ui::MONO)
+                                                        .child(format!("/{name}")),
+                                                )
+                                                .child(
+                                                    text(16., 20., 400., "--text-default")
+                                                        .min_w(px(0.))
+                                                        .child(description.clone()),
+                                                )
+                                        }),
+                                    ),
+                                ))
+                            })
+                            .when(!permissions.is_empty(), |this| {
+                                this.child(app_section(
+                                    "Permissions",
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(12.))
+                                        .child(
+                                            text(12., 16., 600., "--text-strong")
+                                                .child("Required Permissions"),
+                                        )
+                                        .child(div().grid().grid_cols(3).gap(px(10.)).children(
+                                            permissions.iter().map(|label| {
                                                 div()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .gap(px(12.))
-                                                    .child(
-                                                        text(12., 16., 600., "--text-strong")
-                                                            .child("Required Permissions"),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .grid()
-                                                            .grid_cols(3)
-                                                            .gap(px(10.))
-                                                            .children(permissions.iter().map(
-                                                                |label| {
-                                                                    div()
                                                     .flex()
                                                     .child(icon(
                                                         "discover_permission_check",
@@ -1587,37 +1558,35 @@ impl Root {
                                                         text(14., 18., 400., "--text-default")
                                                             .child(*label),
                                                     )
-                                                                },
-                                                            )),
-                                                    ),
-                                            ))
-                                        })
-                                        .child(self.app_data_access(data_intents, privacy_url, cx))
-                                        .when(!similar.is_empty(), |this| {
-                                            this.child(
-                                                div()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .gap(px(16.))
-                                                    .child(
-                                                        text(14., 18., 600., "--text-strong")
-                                                            .child("You Might Also Like"),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .grid()
-                                                            .grid_cols(2)
-                                                            .gap(px(16.))
-                                                            .children(similar.iter().take(4).map(
-                                                                |app| self.similar_card(app, cx),
-                                                            )),
-                                                    ),
-                                            )
-                                        }),
+                                            }),
+                                        )),
+                                ))
+                            })
+                            .child(self.app_data_access(data_intents, privacy_url, cx))
+                            .when(!similar.is_empty(), |this| {
+                                this.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(16.))
+                                        .child(
+                                            text(14., 18., 600., "--text-strong")
+                                                .child("You Might Also Like"),
+                                        )
+                                        .child(
+                                            div().grid().grid_cols(2).gap(px(16.)).children(
+                                                similar
+                                                    .iter()
+                                                    .take(4)
+                                                    .map(|app| self.similar_card(app, cx)),
+                                            ),
+                                        ),
                                 )
-                                .child(sidebar),
+                            }),
+                    )
+                    .child(sidebar),
                         ),
-                ),
+                    ),
             )
             .into_any_element()
     }
@@ -1763,7 +1732,9 @@ impl Root {
             .id(SharedString::from(format!("discover-similar-{id}")))
             .p(px(16.))
             .rounded(px(8.))
-            .bg(color("--background-base-lower"))
+            .bg(crate::ui::settings::client_theme::solid(
+                "--background-base-lower",
+            ))
             .flex()
             .flex_col()
             .gap(px(16.))
@@ -1837,7 +1808,9 @@ fn app_section(title: &'static str, content: impl IntoElement) -> AnyElement {
                 .rounded(px(8.))
                 .border_1()
                 .border_color(color("--border-subtle"))
-                .bg(color("--background-base-lower"))
+                .bg(crate::ui::settings::client_theme::solid(
+                    "--background-base-lower",
+                ))
                 .child(content),
         )
         .into_any_element()

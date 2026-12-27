@@ -43,16 +43,21 @@ pub(super) const ENABLE: &str = "clips_enable";
 pub(super) const DECOUPLED: &str = "clips_decoupled";
 pub(super) const DECOUPLED_MIC: &str = "clips_decoupled_mic";
 pub(super) const AUTOCLIP: &str = "clips_enable_autoclipping";
+pub(super) const VOICE_COMMAND: &str = "clips_voice_command";
 pub(super) const REMINDERS: &str = "clips_enable_reminders";
 pub(super) const AUTO_FIT_UPLOADS: &str = "clips_auto_fit_uploads";
 
 pub(super) fn is_clips_setting(key: &str) -> bool {
-    key == ENABLE
-        || key == DECOUPLED
-        || key == DECOUPLED_MIC
-        || key == AUTOCLIP
-        || key == REMINDERS
-        || key == AUTO_FIT_UPLOADS
+    matches!(
+        key,
+        ENABLE
+            | DECOUPLED
+            | DECOUPLED_MIC
+            | AUTOCLIP
+            | VOICE_COMMAND
+            | REMINDERS
+            | AUTO_FIT_UPLOADS
+    )
 }
 const GENERAL_CATEGORY: &str = "clips_general_category";
 const CAPTURE_CATEGORY: &str = "clips_capture_settings_category";
@@ -289,6 +294,8 @@ pub(super) struct ClipsSettings {
     pub clip_signals: ClipSignals,
     pub debug_tooltips_enabled: bool,
     pub enable_autoclipping: Option<bool>,
+    /// Not in the official client: "gravecord, clip that" saves a clip.
+    pub voice_command_enabled: bool,
     pub show_pov_clips_in_gallery: bool,
 }
 
@@ -314,6 +321,7 @@ impl Default for ClipsSettings {
             },
             debug_tooltips_enabled: false,
             enable_autoclipping: None,
+            voice_command_enabled: false,
             show_pov_clips_in_gallery: false,
         }
     }
@@ -449,6 +457,10 @@ impl ClipsStore {
                 defaults.debug_tooltips_enabled,
             ),
             enable_autoclipping: settings["enableAutoclipping"].as_bool(),
+            voice_command_enabled: flag(
+                &settings["voiceCommandEnabled"],
+                defaults.voice_command_enabled,
+            ),
             show_pov_clips_in_gallery: flag(
                 &settings["showPovClipsInGallery"],
                 defaults.show_pov_clips_in_gallery,
@@ -503,6 +515,10 @@ impl ClipsStore {
         fields.insert(
             "enableAutoclipping".into(),
             json!(settings.enable_autoclipping),
+        );
+        fields.insert(
+            "voiceCommandEnabled".into(),
+            json!(settings.voice_command_enabled),
         );
         fields.insert(
             "showPovClipsInGallery".into(),
@@ -896,6 +912,15 @@ const AUTOCLIP_DESCRIPTION: Runs = &[(
     "Automatically save highlights when voice reactions or exciting moments happen (Requires Discord Nitro).",
     false,
 )];
+const VOICE_COMMAND_DESCRIPTION: Runs = &[(
+    "Say \"gravecord, clip that\". It listens only while clips are running, and nothing leaves your PC.",
+    false,
+)];
+/// The same while clips without a stream leave the microphone closed.
+const VOICE_COMMAND_CALL_DESCRIPTION: Runs = &[(
+    "Say \"gravecord, clip that\". It listens only while clips are running, and nothing leaves your PC. Outside a call it needs \"Record my microphone\".",
+    false,
+)];
 const STORAGE_DESCRIPTION: Runs = &[("Choose where to store your clips.", false)];
 /// `Z+MfqT`, in `CLIPS_QUALITY_INFOBOX`.
 const QUALITY_NOTE: &str = "Please note that clips are currently captured at the same quality as your stream when streaming.";
@@ -1001,6 +1026,11 @@ impl Root {
     /// Whether the user's own microphone is recorded into no-stream clips outside a voice call.
     pub(in crate::ui) fn clips_decoupled_mic_enabled(&self) -> bool {
         self.clips.store.settings.decoupled_clips_mic_enabled
+    }
+
+    /// Whether "gravecord, clip that" saves a clip.
+    pub(in crate::ui) fn clips_voice_command_enabled(&self) -> bool {
+        self.clips.store.settings.voice_command_enabled
     }
 
     /// Updates the standalone clip microphone setting and applies it immediately without a restart.
@@ -1147,6 +1177,25 @@ impl Root {
                         AUTOCLIP_DESCRIPTION,
                         autoclip_on,
                         !enabled || !has_nitro,
+                        PANEL - 42.,
+                        window,
+                        cx,
+                    ))
+                    .child(div().h(px(1.)).bg(color("--border-subtle")))
+                    .child(self.switch_row(
+                        VOICE_COMMAND,
+                        "Save clips with your voice",
+                        false,
+                        if self.clips_voice_command_enabled()
+                            && self.clips_decoupled_enabled()
+                            && !self.clips_decoupled_mic_enabled()
+                        {
+                            VOICE_COMMAND_CALL_DESCRIPTION
+                        } else {
+                            VOICE_COMMAND_DESCRIPTION
+                        },
+                        self.clips_voice_command_enabled(),
+                        !enabled,
                         PANEL - 42.,
                         window,
                         cx,
@@ -2004,13 +2053,7 @@ impl Root {
     /// The Enable Clipping and Enable Reminders switches (`yO`, `Mt`): a click on the generated switch row wrote
     /// its new value into `setting_choices`; it moves into the store. True when `key` is one of these.
     pub(in crate::ui) fn clips_setting_changed(&mut self, key: &'static str) -> bool {
-        if key != ENABLE
-            && key != DECOUPLED
-            && key != DECOUPLED_MIC
-            && key != AUTOCLIP
-            && key != REMINDERS
-            && key != AUTO_FIT_UPLOADS
-        {
+        if !is_clips_setting(key) {
             return false;
         }
         let on = matches!(self.setting_choices.remove(key), Some(Choice::On(true)));
@@ -2033,6 +2076,8 @@ impl Root {
             if self.stores.account.premium_type == Some(2) {
                 self.clips.store.settings.enable_autoclipping = Some(on);
             }
+        } else if key == VOICE_COMMAND {
+            self.clips.store.settings.voice_command_enabled = on;
         } else {
             self.clips.store.settings.reminders_enabled = on;
         }
@@ -2401,6 +2446,7 @@ mod tests {
         assert!(settings.clip_signals.enable_distributed_signals);
         assert!(settings.clip_signals.enable_game_signals);
         assert_eq!(settings.enable_autoclipping, None);
+        assert!(!settings.voice_command_enabled);
         assert_eq!(ClipsStore::default().enabled_source, EnabledSource::Unset);
     }
 
@@ -2409,6 +2455,7 @@ mod tests {
         let mut store = ClipsStore::default();
         store.set_enabled(true);
         store.settings.clips_length = ClipLength::Minutes2;
+        store.settings.voice_command_enabled = true;
         store.settings.clips_quality = ClipsQuality {
             resolution: Resolution::Source,
             frame_rate: FrameRate::Fps30,

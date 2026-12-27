@@ -461,6 +461,7 @@ impl Root {
         let dragging = self.dmc.resize_drag.is_some();
         div()
             .id("dm-call-resize")
+            .touch_drag()
             .absolute()
             .left_0()
             .right_0()

@@ -1292,20 +1292,12 @@ impl Root {
                             .bg(color("--background-surface-higher"))
                             .border_1()
                             .border_color(color("--border-subtle"))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .flex_none()
-                                    .child(icon("picker_search", 13., "--text-muted")),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .child(editor),
-                            )
+                            .child(div().flex().items_center().flex_none().child(icon(
+                                "picker_search",
+                                13.,
+                                "--text-muted",
+                            )))
+                            .child(div().flex_1().min_w_0().overflow_hidden().child(editor))
                             .when(has_query, |r| {
                                 r.child(
                                     div()

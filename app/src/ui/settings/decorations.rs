@@ -457,10 +457,8 @@ impl Root {
                 !self.local.catalog.frames.contains_key(&card.sku) && card.picture.is_empty()
             }
             Kind::Effect => {
-                let candidates = catalog::effect_preview_urls(
-                    card,
-                    self.local.catalog.effects.get(&card.sku),
-                );
+                let candidates =
+                    catalog::effect_preview_urls(card, self.local.catalog.effects.get(&card.sku));
                 candidates.is_empty()
                     || candidates.iter().all(|url| {
                         let key = format!("local-preview:{url}");
@@ -1276,8 +1274,7 @@ impl Root {
             .children(fx);
 
         if target_editable {
-            let popover_active =
-                self.local.banner_popover_open || self.local.avatar_popover_open;
+            let popover_active = self.local.banner_popover_open || self.local.avatar_popover_open;
             let mut left_pills = div()
                 .absolute()
                 .top(px(8.))
@@ -2066,12 +2063,7 @@ impl Root {
         }
 
         if target_editable {
-            let mut actions = div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(5.));
+            let mut actions = div().w_full().flex().flex_row().items_center().gap(px(5.));
             if is_self {
                 actions = actions.child(
                     uniform_action_button(
@@ -2423,7 +2415,9 @@ impl Root {
                             .local
                             .catalog
                             .cached_matching()
-                            .filter(|card| card.sku == eq_sku || !this.is_broken_observed_card(card, true))
+                            .filter(|card| {
+                                card.sku == eq_sku || !this.is_broken_observed_card(card, true)
+                            })
                             .position(|card| card.sku == eq_sku)
                         {
                             this.local.page = pos / PAGE;
@@ -3749,33 +3743,23 @@ impl Root {
                 .flex()
                 .flex_col();
 
-            card = card
-                .child(
-                    div()
-                        .relative()
-                        .w_full()
-                        .child(self.outfit_portrait(&preset, (card_w - 16.).max(40.), window, cx))
-                        .when(is_active, |d| {
-                            d.child(
-                                div()
-                                    .absolute()
-                                    .top(px(8.))
-                                    .right(px(8.))
-                                    .child(
-                                        chip("Equipped ✓", 0x23a559ee, 0xffffffff)
-                                            .border_1()
-                                            .border_color(rgba(0x0b0d14aa))
-                                            .shadow_sm(),
-                                    ),
-                            )
-                        }),
-                );
-            let mut body = div()
-                .mt_auto()
-                .p(px(10.))
-                .flex()
-                .flex_col()
-                .gap(px(8.));
+            card = card.child(
+                div()
+                    .relative()
+                    .w_full()
+                    .child(self.outfit_portrait(&preset, (card_w - 16.).max(40.), window, cx))
+                    .when(is_active, |d| {
+                        d.child(
+                            div().absolute().top(px(8.)).right(px(8.)).child(
+                                chip("Equipped ✓", 0x23a559ee, 0xffffffff)
+                                    .border_1()
+                                    .border_color(rgba(0x0b0d14aa))
+                                    .shadow_sm(),
+                            ),
+                        )
+                    }),
+            );
+            let mut body = div().mt_auto().p(px(10.)).flex().flex_col().gap(px(8.));
             if is_renaming {
                 body = body.child(
                     row()
@@ -3979,7 +3963,10 @@ impl Root {
                             })
                             .child(
                                 div()
-                                    .id(SharedString::from(format!("outfit-rule-btn-{}", preset.id)))
+                                    .id(SharedString::from(format!(
+                                        "outfit-rule-btn-{}",
+                                        preset.id
+                                    )))
                                     .px(px(6.))
                                     .py(px(2.))
                                     .rounded(px(5.))

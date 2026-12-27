@@ -32,7 +32,9 @@ pub fn sanitize_zip_entry_path(raw: &str) -> Result<Option<PathBuf>, String> {
     }
     let lower = raw.to_ascii_lowercase();
     if lower.contains("file://") {
-        return Err(format!("ZIP entry '{raw}' contains forbidden file:// reference."));
+        return Err(format!(
+            "ZIP entry '{raw}' contains forbidden file:// reference."
+        ));
     }
     if raw.ends_with('/') || raw.ends_with('\\') {
         return Ok(None);
@@ -267,7 +269,8 @@ pub fn read_zip(
             return Err("ZIP archive exceeds maximum allowed uncompressed size.".to_owned());
         }
 
-        if local_offset + 30 > bytes.len() || &bytes[local_offset..local_offset + 4] != b"PK\x03\x04"
+        if local_offset + 30 > bytes.len()
+            || &bytes[local_offset..local_offset + 4] != b"PK\x03\x04"
         {
             return Err(format!("Invalid local header for ZIP entry '{name}'."));
         }
@@ -294,7 +297,8 @@ pub fn read_zip(
                 comp_slice.to_vec()
             }
             METHOD_DEFLATED => {
-                let mut decoder = DeflateDecoder::new(comp_slice).take(uncomp_size.saturating_add(1));
+                let mut decoder =
+                    DeflateDecoder::new(comp_slice).take(uncomp_size.saturating_add(1));
                 let mut decoded = Vec::with_capacity(uncomp_size.min(16 * 1024 * 1024) as usize);
                 decoder
                     .read_to_end(&mut decoded)

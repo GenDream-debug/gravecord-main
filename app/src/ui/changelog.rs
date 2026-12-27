@@ -376,7 +376,7 @@ impl Root {
                                 .items_center()
                                 .text_size(px(14.))
                                 .font_weight(FontWeight(600.))
-                                .text_color(color("--white"))
+                                .text_color(color("--control-primary-text-default"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.close_changelog_modal();
                                     cx.notify();
@@ -401,7 +401,9 @@ impl Root {
                                 .rounded(px(8.))
                                 .overflow_hidden()
                                 .relative()
-                                .bg(color("--background-base-lowest"))
+                                .bg(crate::ui::settings::client_theme::solid(
+                                    "--background-base-lowest",
+                                ))
                                 .border_1()
                                 .border_color(color("--border-subtle"))
                                 .cursor_pointer()
@@ -437,7 +439,9 @@ impl Root {
                                 .h(px(200.))
                                 .rounded(px(8.))
                                 .overflow_hidden()
-                                .bg(color("--background-base-lowest"))
+                                .bg(crate::ui::settings::client_theme::solid(
+                                    "--background-base-lowest",
+                                ))
                                 .children(pic.map(|p| {
                                     img(p)
                                         .size_full()

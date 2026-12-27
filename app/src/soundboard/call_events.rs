@@ -133,7 +133,8 @@ impl CallEventTxGate {
         if !self.tx_volume.is_finite() || !self.slot_gain.is_finite() {
             return None;
         }
-        let gain = (self.tx_volume.clamp(0.0, 1.0) * self.slot_gain.clamp(0.0, 2.0)).clamp(0.0, 2.0);
+        let gain =
+            (self.tx_volume.clamp(0.0, 1.0) * self.slot_gain.clamp(0.0, 2.0)).clamp(0.0, 2.0);
         (gain > 0.0).then_some(gain)
     }
 }
@@ -456,7 +457,13 @@ impl CallEventLifecycle {
                 }),
                 Some(er),
                 Some(cr),
-            ) => lg == session_gen && self.session_gen == session_gen && li == identity && lr == er && cr == er,
+            ) => {
+                lg == session_gen
+                    && self.session_gen == session_gen
+                    && li == identity
+                    && lr == er
+                    && cr == er
+            }
             (
                 Some(LeavingState::ExitSound {
                     session_gen: lg,
@@ -502,9 +509,7 @@ impl CallEventLifecycle {
 #[cfg(test)]
 mod friend_event_tests {
     use super::*;
-    use crate::soundboard::contract::{
-        CallEventSlotKind, CallEventSoundSlot, CallEventSounds,
-    };
+    use crate::soundboard::contract::{CallEventSlotKind, CallEventSoundSlot, CallEventSounds};
 
     fn assigned_slot(file: &str, gain: f32) -> CallEventSoundSlot {
         CallEventSoundSlot {
@@ -725,18 +730,66 @@ mod tests {
         assert!(allowed_gate().tx_gain().is_some());
 
         for g in [
-            { let mut x = allowed_gate(); x.self_mute = true; x },
-            { let mut x = allowed_gate(); x.self_deaf = true; x },
-            { let mut x = allowed_gate(); x.engine_mute = true; x },
-            { let mut x = allowed_gate(); x.is_stage = true; x },
-            { let mut x = allowed_gate(); x.external_soundboard_on = false; x },
-            { let mut x = allowed_gate(); x.global_plugins_bypassed = true; x },
-            { let mut x = allowed_gate(); x.private_tx_allowed = false; x },
-            { let mut x = allowed_gate(); x.soundboard_disabled = true; x },
-            { let mut x = allowed_gate(); x.transport_ready = false; x },
-            { let mut x = allowed_gate(); x.has_pcm = false; x },
-            { let mut x = allowed_gate(); x.tx_volume = 0.0; x },
-            { let mut x = allowed_gate(); x.slot_gain = 0.0; x },
+            {
+                let mut x = allowed_gate();
+                x.self_mute = true;
+                x
+            },
+            {
+                let mut x = allowed_gate();
+                x.self_deaf = true;
+                x
+            },
+            {
+                let mut x = allowed_gate();
+                x.engine_mute = true;
+                x
+            },
+            {
+                let mut x = allowed_gate();
+                x.is_stage = true;
+                x
+            },
+            {
+                let mut x = allowed_gate();
+                x.external_soundboard_on = false;
+                x
+            },
+            {
+                let mut x = allowed_gate();
+                x.global_plugins_bypassed = true;
+                x
+            },
+            {
+                let mut x = allowed_gate();
+                x.private_tx_allowed = false;
+                x
+            },
+            {
+                let mut x = allowed_gate();
+                x.soundboard_disabled = true;
+                x
+            },
+            {
+                let mut x = allowed_gate();
+                x.transport_ready = false;
+                x
+            },
+            {
+                let mut x = allowed_gate();
+                x.has_pcm = false;
+                x
+            },
+            {
+                let mut x = allowed_gate();
+                x.tx_volume = 0.0;
+                x
+            },
+            {
+                let mut x = allowed_gate();
+                x.slot_gain = 0.0;
+                x
+            },
         ] {
             assert!(g.tx_gain().is_none());
         }

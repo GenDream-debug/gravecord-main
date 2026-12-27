@@ -241,20 +241,24 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
         friend_sounds_expanded,
     } = props;
 
-    let friend_overrides_list: Vec<(u64, String, crate::soundboard::contract::FriendCallEventSounds)> =
-        lib.call_event_sounds
-            .friend_overrides
-            .iter()
-            .filter_map(|(uid_str, entry)| {
-                let uid = uid_str.parse::<u64>().ok()?;
-                let name = if entry.display_name.trim().is_empty() {
-                    format!("User {uid}")
-                } else {
-                    entry.display_name.clone()
-                };
-                Some((uid, name, entry.clone()))
-            })
-            .collect();
+    let friend_overrides_list: Vec<(
+        u64,
+        String,
+        crate::soundboard::contract::FriendCallEventSounds,
+    )> = lib
+        .call_event_sounds
+        .friend_overrides
+        .iter()
+        .filter_map(|(uid_str, entry)| {
+            let uid = uid_str.parse::<u64>().ok()?;
+            let name = if entry.display_name.trim().is_empty() {
+                format!("User {uid}")
+            } else {
+                entry.display_name.clone()
+            };
+            Some((uid, name, entry.clone()))
+        })
+        .collect();
     let friend_sounds_count = friend_overrides_list.len();
 
     let total_count = lib.sounds.len();
@@ -516,9 +520,9 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
                 let on_clean = on_action.clone();
                 let on_record = on_action.clone();
                 let on_export_pack = on_action.clone();
-    let on_import_pack = on_action.clone();
-    let export_cat = selected_category.to_owned();
-    let on_share_pack = on_action.clone();
+                let on_import_pack = on_action.clone();
+                let export_cat = selected_category.to_owned();
+                let on_share_pack = on_action.clone();
                 let has_shareable_cat = {
                     let c = selected_category.trim();
                     !c.is_empty() && !c.eq_ignore_ascii_case("All")
@@ -613,9 +617,7 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
                         .text_size(px(11.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(color("--text-default"))
-                        .tooltip(|_, cx| {
-                            cx.new(|_| ActionTooltip("Export Pack (.gcpack)")).into()
-                        })
+                        .tooltip(|_, cx| cx.new(|_| ActionTooltip("Export Pack (.gcpack)")).into())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             on_export_pack(
                                 this,
@@ -644,9 +646,7 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
                         .text_size(px(11.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(color("--text-default"))
-                        .tooltip(|_, cx| {
-                            cx.new(|_| ActionTooltip("Import Pack (.gcpack)")).into()
-                        })
+                        .tooltip(|_, cx| cx.new(|_| ActionTooltip("Import Pack (.gcpack)")).into())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             on_import_pack(this, SoundboardUiAction::ImportPackDialog, window, cx);
                         }))
@@ -715,8 +715,8 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
                 .children(visible_categories.into_iter().map(|cat| {
                     let is_selected = selected_category.eq_ignore_ascii_case(&cat);
                     let is_custom = !is_favorites && !is_builtin_category(&cat);
-                    let is_renaming =
-                        is_custom && renaming_category.is_some_and(|r| r.eq_ignore_ascii_case(&cat));
+                    let is_renaming = is_custom
+                        && renaming_category.is_some_and(|r| r.eq_ignore_ascii_case(&cat));
                     if is_renaming && let Some(editor) = rename_category_editor.clone() {
                         let on_save = on_action.clone();
                         let on_cancel = on_action.clone();
@@ -749,7 +749,8 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
                                         cx.new(|_| ActionTooltip("Save category name")).into()
                                     })
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        let new_name = save_editor.read(cx).text().trim().to_owned();
+                                        let new_name =
+                                            save_editor.read(cx).text().trim().to_owned();
                                         on_save(
                                             this,
                                             SoundboardUiAction::RenameCategory {
@@ -886,14 +887,10 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
                                     })
                                     .opacity(if is_selected { 0.55 } else { 0.0 })
                                     .group_hover(grp, |s| s.opacity(1.0))
-                                    .hover(|s| {
-                                        s.bg(rgba(0xED42_4588)).text_color(gpui::white())
-                                    })
+                                    .hover(|s| s.bg(rgba(0xED42_4588)).text_color(gpui::white()))
                                     .tooltip(|_, cx| {
                                         cx.new(|_| {
-                                            ActionTooltip(
-                                                "Remove category (keeps sounds in Memes)",
-                                            )
+                                            ActionTooltip("Remove category (keeps sounds in Memes)")
                                         })
                                         .into()
                                     })
@@ -907,9 +904,7 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
                                         cx.stop_propagation();
                                         on_del(
                                             this,
-                                            SoundboardUiAction::DeleteCategory(
-                                                cat_for_del.clone(),
-                                            ),
+                                            SoundboardUiAction::DeleteCategory(cat_for_del.clone()),
                                             window,
                                             cx,
                                         );
@@ -1051,9 +1046,7 @@ pub(in crate::ui) fn render_unified_soundboard_popout<V: 'static>(
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(color("--text-muted"))
                                         .hover(|s| s.text_color(color("--text-strong")))
-                                        .tooltip(|_, cx| {
-                                            cx.new(|_| ActionTooltip("Cancel")).into()
-                                        })
+                                        .tooltip(|_, cx| cx.new(|_| ActionTooltip("Cancel")).into())
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             on_cat_cancel(
                                                 this,

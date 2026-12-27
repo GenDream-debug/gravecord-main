@@ -562,6 +562,7 @@ pub(super) fn noise_mode_label(mode: NoiseSuppressionMode) -> Option<SharedStrin
         NoiseSuppressionMode::KrispBalanced => Some(SharedString::from("Krisp Balanced")),
         NoiseSuppressionMode::KrispAggressive => Some(SharedString::from("Krisp Aggressive")),
         NoiseSuppressionMode::KrispStudio => Some(SharedString::from("Krisp Studio")),
+        NoiseSuppressionMode::Dpdfnet => Some(SharedString::from("DPDFNet")),
         NoiseSuppressionMode::HybridAdaptive => Some(SharedString::from("Hybrid Adaptive")),
         NoiseSuppressionMode::TotalIsolation => Some(SharedString::from("Total Isolation")),
     }
@@ -642,9 +643,12 @@ pub(super) fn extract_participant_live_stats(
     now_unix_secs: u64,
     stats: Option<&RtcStatsSnapshot>,
 ) -> ParticipantLiveStats {
-    let time_in_channel_secs =
-        member_time_in_channel_secs(member_connected_at_unix_secs, now_unix_secs, duration_permitted)
-            .or_else(|| is_me.then_some(self_call_duration_secs).flatten());
+    let time_in_channel_secs = member_time_in_channel_secs(
+        member_connected_at_unix_secs,
+        now_unix_secs,
+        duration_permitted,
+    )
+    .or_else(|| is_me.then_some(self_call_duration_secs).flatten());
 
     let connected_stats = stats.filter(|s| s.connected);
 
@@ -664,7 +668,12 @@ pub(super) fn extract_participant_live_stats(
     let camera = if is_me {
         if audio.camera_on {
             connected_stats.and_then(|s| {
-                if let Some(v) = s.outbound.video.as_ref().filter(|v| v.width > 0 && v.height > 0) {
+                if let Some(v) = s
+                    .outbound
+                    .video
+                    .as_ref()
+                    .filter(|v| v.width > 0 && v.height > 0)
+                {
                     Some(MediaStreamStats {
                         width: v.width,
                         height: v.height,
@@ -1589,7 +1598,10 @@ mod tests {
         assert_eq!(within_sec.time_in_channel_secs, Some(125));
 
         let switched = cache.get_or_refresh(
-            LiveStatsCacheKey { user_id: 30, ..key_a },
+            LiveStatsCacheKey {
+                user_id: 30,
+                ..key_a
+            },
             t0 + Duration::from_millis(550),
             super::super::contract::VoiceActivityState::Idle,
             || {

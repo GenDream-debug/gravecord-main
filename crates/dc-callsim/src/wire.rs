@@ -391,6 +391,8 @@ pub(crate) struct SourceStats {
     base: Option<u16>,
     cycles: u32,
     max: u16,
+    timestamp: u32,
+    pub timestamp_rewinds: u64,
     received: u64,
     expected_prior: u64,
     received_prior: u64,
@@ -407,6 +409,8 @@ impl SourceStats {
             base: None,
             cycles: 0,
             max: 0,
+            timestamp: 0,
+            timestamp_rewinds: 0,
             received: 0,
             expected_prior: 0,
             received_prior: 0,
@@ -423,6 +427,7 @@ impl SourceStats {
             None => {
                 self.base = Some(sequence);
                 self.max = sequence;
+                self.timestamp = timestamp;
             }
             Some(_) => {
                 let delta = sequence.wrapping_sub(self.max);
@@ -431,6 +436,12 @@ impl SourceStats {
                         self.cycles += 1 << 16;
                     }
                     self.max = sequence;
+                    // Count only sequence-forward packets. A fragment can have
+                    // the same timestamp, and both RTP counters can wrap.
+                    if (timestamp.wrapping_sub(self.timestamp) as i32) < 0 {
+                        self.timestamp_rewinds += 1;
+                    }
+                    self.timestamp = timestamp;
                 }
             }
         }
@@ -547,6 +558,19 @@ mod tests {
             tampered[20] ^= 1;
             assert!(server.open_rtp(&tampered).is_none());
         }
+    }
+
+    #[test]
+    fn a_clock_rewind_is_distinct_from_a_late_packet_or_wrap() {
+        let mut stats = SourceStats::new(90_000);
+        let now = std::time::Instant::now();
+        stats.observe(65534, u32::MAX - 45, now);
+        stats.observe(65535, u32::MAX - 45, now);
+        stats.observe(0, 1000, now);
+        stats.observe(65535, u32::MAX - 45, now);
+        assert_eq!(stats.timestamp_rewinds, 0);
+        stats.observe(1, 30, now);
+        assert_eq!(stats.timestamp_rewinds, 1);
     }
 
     #[test]
