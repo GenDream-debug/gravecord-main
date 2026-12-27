@@ -165,7 +165,7 @@ mod tests {
         assert!(parse_voice_fx_share("gravecord-vfx:v2:AAAA").is_none());
         assert!(parse_voice_fx_share("gravecord-vfx:v1:!!!not-base64!!!").is_none());
         assert!(parse_voice_fx_share(&format!("{VOICE_FX_SHARE_PREFIX}{}", "A".repeat(2000))).is_none());
-        let bad_ver = URL_SAFE_NO_PAD.encode(br#"{"v":99,"name":"X","category":"C","emoji":"E","accent_color":"#112233","params":{}}"#);
+        let bad_ver = URL_SAFE_NO_PAD.encode(br##"{"v":99,"name":"X","category":"C","emoji":"E","accent_color":"#112233","params":{}}"##);
         assert!(parse_voice_fx_share(&format!("{VOICE_FX_SHARE_PREFIX}{bad_ver}")).is_none());
     }
 }
