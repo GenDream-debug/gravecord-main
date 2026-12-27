@@ -84,6 +84,45 @@ jobs:
           restore-keys: |
             cargo-deps-${{ runner.os }}-
 
+      - name: Configure LLVM lld-link linker
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $lldPath = $null
+          $cmd = Get-Command lld-link -ErrorAction SilentlyContinue
+          if ($cmd) {
+            $lldPath = $cmd.Source
+          }
+          if (-not $lldPath) {
+            $candidates = New-Object System.Collections.Generic.List[string]
+            $candidates.Add("C:\Program Files\LLVM\bin\lld-link.exe")
+            $candidates.Add("C:\Program Files (x86)\LLVM\bin\lld-link.exe")
+            $vsWhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+            if (Test-Path $vsWhere) {
+              & $vsWhere -products * -property installationPath 2>$null | ForEach-Object {
+                if ($_) {
+                  $candidates.Add((Join-Path $_.Trim() "VC\Tools\Llvm\x64\bin\lld-link.exe"))
+                }
+              }
+            }
+            $vsGlob = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\*\*\VC\Tools\Llvm\x64\bin\lld-link.exe" -ErrorAction SilentlyContinue
+            foreach ($item in $vsGlob) {
+              $candidates.Add($item.FullName)
+            }
+            foreach ($candidate in $candidates) {
+              if (Test-Path $candidate) {
+                $lldPath = $candidate
+                break
+              }
+            }
+          }
+          if ($lldPath) {
+            Write-Host "Using lld-link: $lldPath"
+            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lldPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          } else {
+            Write-Host "lld-link not found; falling back to MSVC link.exe."
+          }
+
       - name: Run targeted core crate tests
         shell: pwsh
         run: |
@@ -96,16 +135,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "dc-voice voice_fx tests failed" }
           cargo +stable test --locked -p dc-voice --test voice_fx_rt_alloc -- --nocapture
           if ($LASTEXITCODE -ne 0) { throw "dc-voice rt_alloc test failed" }
-          cargo +stable test --locked -p dc-release -p dc-setup -- --nocapture
-          if ($LASTEXITCODE -ne 0) { throw "dc-release / dc-setup tests failed" }
+          cargo +stable test --locked -p dc-release -p dc-setup -p xtask -- --nocapture
+          if ($LASTEXITCODE -ne 0) { throw "dc-release / dc-setup / xtask tests failed" }
 
       - name: Run targeted gravecord unit tests
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          cargo +stable test --locked -p gravecord --lib voice_fx -- --nocapture
+          cargo +stable test --locked -p gravecord --bin gravecord voice_fx -- --nocapture
           if ($LASTEXITCODE -ne 0) { throw "gravecord voice_fx tests failed" }
-          cargo +stable test --locked -p gravecord --lib updater -- --nocapture
+          cargo +stable test --locked -p gravecord --bin gravecord updater -- --nocapture
           if ($LASTEXITCODE -ne 0) { throw "gravecord updater tests failed" }
-          cargo +stable test --locked -p gravecord --lib backup_archive -- --nocapture
+          cargo +stable test --locked -p gravecord --bin gravecord backup_archive -- --nocapture
           if ($LASTEXITCODE -ne 0) { throw "gravecord backup_archive tests failed" }
+          cargo +stable test --locked -p gravecord --bin gravecord overlay -- --nocapture
+          if ($LASTEXITCODE -ne 0) { throw "gravecord overlay tests failed" }

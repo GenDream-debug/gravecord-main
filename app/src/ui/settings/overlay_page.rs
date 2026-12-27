@@ -1486,20 +1486,18 @@ impl Root {
                                 .items_center()
                                 .gap(px(8.))
                                 .flex_shrink_0()
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!(
-                                            "overlay-rule-toggle-{}",
-                                            rule.id
-                                        )))
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.overlay_set_target_enabled(
-                                                &id_toggle, !enabled, cx,
-                                            );
-                                        }))
-                                        .child(plain_switch(enabled && master_on)),
-                                )
+                                .child(super::render::plain_switch_with(
+                                    SharedString::from(format!(
+                                        "overlay-rule-toggle-{}",
+                                        rule.id
+                                    )),
+                                    enabled && master_on,
+                                    false,
+                                    move |this, next, cx| {
+                                        this.overlay_set_target_enabled(&id_toggle, next, cx);
+                                    },
+                                    cx,
+                                ))
                                 .child(
                                     div()
                                         .id(SharedString::from(format!(

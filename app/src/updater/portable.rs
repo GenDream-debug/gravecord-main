@@ -653,10 +653,11 @@ pub fn apply_portable_update(
 
 #[cfg(test)]
 pub(super) fn pe() -> Vec<u8> {
-    let mut b = vec![0; 68];
+    let mut b = vec![0; 128];
     b[..2].copy_from_slice(b"MZ");
-    b[60] = 64;
-    b[64..].copy_from_slice(b"PE\0\0");
+    b[60..64].copy_from_slice(&64u32.to_le_bytes());
+    b[64..68].copy_from_slice(b"PE\0\0");
+    b[68..70].copy_from_slice(&0x8664u16.to_le_bytes());
     b
 }
 #[cfg(test)]
@@ -688,13 +689,53 @@ mod tests {
     }
     #[test]
     fn bom_and_dist_prefix() {
+        let hex = "ab".repeat(32);
+        // Valid BOM + exact complete filename succeeds.
         assert_eq!(
-            parse_sha256sums(
-                &format!("\u{feff}{}  *./dist\\a file.zip\r\n", "ab".repeat(32)),
-                "a file.zip"
-            ),
+            parse_sha256sums(&format!("\u{feff}{hex}  *a file.zip\r\n"), "a file.zip"),
             Some([0xab; 32])
         );
+        // Path-prefix tricks must be rejected.
+        assert_eq!(
+            parse_sha256sums(&format!("\u{feff}{hex}  *./dist\\a file.zip\r\n"), "a file.zip"),
+            None
+        );
+        assert_eq!(
+            parse_sha256sums(&format!("{hex}  ../a file.zip\n"), "a file.zip"),
+            None
+        );
+        // Duplicate entries for the same filename must be rejected.
+        let other = "cd".repeat(32);
+        assert_eq!(
+            parse_sha256sums(
+                &format!("{hex}  a file.zip\n{other}  a file.zip\n"),
+                "a file.zip"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn pe_rejects_truncated_and_non_amd64() {
+        let dir = temp_dir("pe-arch");
+        let trunc = dir.join("trunc.exe");
+        let mut short_pe = vec![0u8; 68];
+        short_pe[..2].copy_from_slice(b"MZ");
+        short_pe[60..64].copy_from_slice(&64u32.to_le_bytes());
+        short_pe[64..68].copy_from_slice(b"PE\0\0");
+        std::fs::write(&trunc, short_pe).unwrap();
+        assert!(verify_pe_header(&trunc).is_err());
+
+        let x86 = dir.join("x86.exe");
+        let mut x86_pe = pe();
+        x86_pe[68..70].copy_from_slice(&0x014cu16.to_le_bytes());
+        std::fs::write(&x86, x86_pe).unwrap();
+        assert!(verify_pe_header(&x86).is_err());
+
+        let amd64 = dir.join("amd64.exe");
+        std::fs::write(&amd64, pe()).unwrap();
+        assert!(verify_pe_header(&amd64).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
     fn make_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut out = Vec::new();

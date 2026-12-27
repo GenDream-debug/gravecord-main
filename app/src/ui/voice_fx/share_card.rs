@@ -8,7 +8,7 @@
 
 use super::super::{Root, color};
 use crate::voice_fx::share::{SharedVoiceFx, VOICE_FX_SHARE_PREFIX, parse_voice_fx_share};
-use dc_state::message::Message;
+use dc_state::Message;
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px};
 
 impl Root {
