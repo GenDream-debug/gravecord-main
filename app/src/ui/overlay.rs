@@ -930,7 +930,7 @@ impl Root {
                 if enable_overlay.is_none() && enable_overlay_v3.is_none() {
                     return None;
                 }
-                let raw_exe = game.exe_path.clone().unwrap_or_default();
+                let raw_exe = game.exe_path.clone();
                 let name = game.name.clone().unwrap_or_default();
                 let resolved_exe = crate::games::resolve_game_exe_path(game);
                 Some(dc_overlay::targets::LegacyOverlayChoice {
@@ -1113,10 +1113,7 @@ impl Root {
                     == Some(rule.id.as_str())
             })
             || self.detect.store.running_games().iter().any(|g| {
-                g.exe_path
-                    .as_deref()
-                    .and_then(dc_overlay::targets::normalize_exe_path)
-                    .as_deref()
+                dc_overlay::targets::normalize_exe_path(&g.exe_path).as_deref()
                     == Some(rule.id.as_str())
             });
         let dummy = decision::EligibilityDecision {
@@ -1132,16 +1129,13 @@ impl Root {
 
     /// Explicit opt-in enablement for a `Game`: checks ONLY `self.overlay.targets` rules.
     pub(in crate::ui) fn overlay_game_enablement(&self, game: &Game) -> decision::GameEnablement {
-        if game.is_launcher {
+        if game.is_launcher || game.exe_path.is_empty() {
             return decision::GameEnablement::default();
         }
-        let Some(raw) = game.exe_path.as_deref() else {
-            return decision::GameEnablement::default();
-        };
         let enabled = self
             .overlay
             .targets
-            .find_by_path(raw)
+            .find_by_path(&game.exe_path)
             .is_some_and(|rule| rule.enabled);
         decision::GameEnablement {
             oop: enabled,

@@ -796,11 +796,11 @@ fn append_steam_detected_games(
 }
 
 /// Resolves a game's real full executable path when available, never returning synthetic URIs.
-pub(in crate::ui) fn resolve_game_exe_path(game: &Game) -> Option<String> {
-    if let Some(raw) = game.exe_path.as_deref()
-        && dc_overlay::targets::normalize_exe_path(raw).is_some()
+pub(crate) fn resolve_game_exe_path(game: &dc_state::running_games::Game) -> Option<String> {
+    if !game.exe_path.is_empty()
+        && dc_overlay::targets::normalize_exe_path(&game.exe_path).is_some()
     {
-        return dc_overlay::targets::clean_display_path(raw);
+        return dc_overlay::targets::clean_display_path(&game.exe_path);
     }
     if let Some(pid) = game.pid {
         let ident = dc_detect::query_process_identity(pid);

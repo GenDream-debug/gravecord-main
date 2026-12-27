@@ -16478,19 +16478,7 @@ impl Root {
         for (seg_idx, seg) in segments.into_iter().enumerate() {
             match seg {
                 crate::plugins::markdown_tables::Segment::Markdown(md) => {
-                    let stripped_vfx_share;
-        let raw_content = if raw_content.contains(crate::voice_fx::VOICE_FX_SHARE_PREFIX)
-            && crate::voice_fx::share::parse_voice_fx_share(raw_content).is_some()
-        {
-            stripped_vfx_share = crate::voice_fx::share::strip_voice_fx_share_token(raw_content);
-            if stripped_vfx_share.is_empty() {
-                return div();
-            }
-            stripped_vfx_share.as_str()
-        } else {
-            raw_content
-        };
-        let blocks = plugin_hooks::fake_nitro::transform_blocks(
+                    let blocks = plugin_hooks::fake_nitro::transform_blocks(
                         parse_with(&md, fix_gap),
                         message,
                         &self.stores,
