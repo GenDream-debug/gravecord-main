@@ -75,52 +75,56 @@ pub fn staging_dir_for(exe_dir: &Path) -> PathBuf {
     exe_dir.join(STAGING_DIR_NAME)
 }
 
-/// Parses a `SHA256SUMS.txt` or single-hash `.sha256` file for `asset_name`.
+/// Strictly parses a `SHA256SUMS.txt` file for an exact complete `asset_name`.
+/// Rejects path-prefix tricks, malformed digests, duplicate entries, and conflicting hashes.
 pub fn parse_sha256sums(text: &str, asset_name: &str) -> Option<[u8; 32]> {
     let wanted = asset_name.trim().to_ascii_lowercase();
-    let mut single_hash: Option<[u8; 32]> = None;
-    let mut non_empty_lines = 0usize;
+    let mut found: Option<[u8; 32]> = None;
+    let mut seen_exact = 0usize;
 
     for raw_line in text.lines() {
         let line = raw_line.trim().trim_start_matches('\u{feff}').trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        non_empty_lines += 1;
         let mut parts = line.split_whitespace();
-        let Some(hex) = parts.next() else {
+        let hex = parts.next()?;
+        if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             continue;
-        };
+        }
         let Ok(hash) = super::decode_hash(hex) else {
-            continue;
+            return None;
         };
-        if let Some(file_part) = line
+        let Some(file_part) = line
             .strip_prefix(hex)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-        {
-            let cleaned = file_part
-                .trim_start_matches('*')
-                .rsplit(['/', '\\'])
-                .next()
-                .unwrap_or(file_part)
-                .to_ascii_lowercase();
-            if cleaned == wanted {
-                return Some(hash);
+        else {
+            continue;
+        };
+        let cleaned = file_part.trim_start_matches('*');
+        // Reject path separators or traversal tricks: require an exact complete filename.
+        if cleaned.contains('/') || cleaned.contains('\\') || cleaned.contains("..") {
+            continue;
+        }
+        if cleaned.to_ascii_lowercase() == wanted {
+            seen_exact += 1;
+            if seen_exact > 1 {
+                return None; // Duplicate entry for the same filename is rejected.
             }
-        } else {
-            single_hash = Some(hash);
+            found = Some(hash);
         }
     }
-    if non_empty_lines == 1 {
-        return single_hash;
-    }
-    None
+    found
 }
 
-/// Verifies that `path` starts with a Windows PE `MZ` header and is non-empty.
+/// Verifies that `path` is a bounded x64 (AMD64) Windows PE executable.
 pub fn verify_pe_header(path: &Path) -> Result<()> {
     let mut file = File::open(path).context("could not open executable for PE check")?;
+    let file_len = file.metadata()?.len();
+    if file_len < 128 {
+        bail!("executable is too small to be a valid PE");
+    }
     let mut magic = [0u8; 2];
     file.read_exact(&mut magic)
         .context("executable is truncated")?;
@@ -128,16 +132,24 @@ pub fn verify_pe_header(path: &Path) -> Result<()> {
         bail!("staged executable does not have a valid Windows PE (MZ) header");
     }
     file.seek(SeekFrom::Start(0x3c))?;
-    let mut bytes = [0; 4];
+    let mut bytes = [0u8; 4];
     file.read_exact(&mut bytes)?;
-    let offset = u32::from_le_bytes(bytes);
-    if offset < 64 {
-        bail!("invalid PE offset");
+    let offset = u32::from_le_bytes(bytes) as u64;
+    if offset < 64 || offset.saturating_add(24) > file_len {
+        bail!("invalid or out-of-bounds PE offset");
     }
-    file.seek(SeekFrom::Start(offset.into()))?;
+    file.seek(SeekFrom::Start(offset))?;
     file.read_exact(&mut bytes)?;
     if &bytes != b"PE\0\0" {
         bail!("missing PE signature");
+    }
+    let mut machine = [0u8; 2];
+    file.read_exact(&mut machine)?;
+    if u16::from_le_bytes(machine) != 0x8664 {
+        bail!(
+            "unsupported PE machine architecture 0x{:04x} (expected AMD64 0x8664)",
+            u16::from_le_bytes(machine)
+        );
     }
     Ok(())
 }

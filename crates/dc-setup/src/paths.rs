@@ -210,6 +210,8 @@ pub struct Options {
     pub desktop: bool,
     pub launch: bool,
     pub purge_data: bool,
+    /// Set by the in-app updater when it already created an atomic `storage.json.bak`.
+    pub storage_backed_up: bool,
     pub reg_key: Option<String>,
     pub shortcut_name: Option<String>,
     /// Overrides `%LOCALAPPDATA%\gravecord` as the folder the uninstaller may offer to delete.
@@ -340,6 +342,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Options, St
             "--desktop" => options.desktop = true,
             "--launch" => options.launch = true,
             "--purge-data" => options.purge_data = true,
+            "--storage-backed-up" => options.storage_backed_up = true,
             "--dir" => options.dir = Some(value(&flag, &mut args)?.into()),
             "--data-dir" => options.data_dir = Some(value(&flag, &mut args)?.into()),
             "--reg-key" => options.reg_key = Some(value(&flag, &mut args)?),

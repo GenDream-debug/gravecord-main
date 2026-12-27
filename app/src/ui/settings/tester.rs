@@ -506,11 +506,11 @@ impl Root {
             crate::provenance::short()
         );
         let mode_badge = if status.portable {
-            "PORTABLE"
+            "Install Type: Portable"
         } else if !status.not_installed {
-            "INSTALLED"
+            "Install Type: Windows Setup"
         } else {
-            "DEV"
+            "Install Type: Development"
         };
 
         let app_icon = div()

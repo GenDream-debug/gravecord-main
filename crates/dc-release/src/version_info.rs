@@ -4,7 +4,7 @@
 //! `OUT_DIR` and compile it with the rest of their resources.
 
 /// The repository the binaries are built from.
-pub const REPOSITORY: &str = "https://github.com/LoreanXavier/gravecord";
+pub const REPOSITORY: &str = "https://github.com/GenDream-debug/gravecord-main";
 pub const PRODUCT: &str = "gravecord";
 pub const COPYRIGHT: &str =
     "Copyright (C) gravecord contributors. Licensed under GPL-3.0-or-later.";

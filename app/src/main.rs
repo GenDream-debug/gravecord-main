@@ -14,6 +14,7 @@ mod deep_link;
 mod editor;
 mod editor_atoms;
 mod fonts;
+mod fork_release_key;
 mod games;
 mod hardware;
 #[cfg(feature = "capture")]

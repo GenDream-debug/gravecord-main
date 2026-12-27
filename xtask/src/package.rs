@@ -659,7 +659,7 @@ fn portable_readme(version: &str) -> String {
          and replace this folder with the new one; your settings stay where they are. gravecord-setup.exe installs\r\n\
          a copy that updates itself instead.\r\n\
          \r\n\
-         Source and license (GPL-3.0-or-later): https://github.com/LoreanXavier/gravecord\r\n"
+         Source and license (GPL-3.0-or-later): https://github.com/GenDream-debug/gravecord-main\r\n"
     )
 }
 
