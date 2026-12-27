@@ -69,6 +69,7 @@ mod video_clip;
 mod video_container;
 mod video_source;
 mod video_vod;
+mod voice_fx;
 mod webauthn;
 #[cfg(feature = "capture")]
 mod webhook_demo;

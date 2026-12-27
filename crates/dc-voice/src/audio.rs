@@ -630,10 +630,20 @@ fn run(
                 recorder.record(crate::recorder::Track::Microphone, &frame);
             }
             let active_capture = gate.capture();
-            let active_loopback = gate.loopback();
+            let active_loopback =
+                gate.loopback() || (prefs().processing.voice_fx_monitor() && gate.playback());
             let before = frame;
-            let gate_open = (active_capture || active_loopback)
-                && process_frame(&mut frame, &mut processor, &mut voice, &prefs().processing);
+            let (gate_open, post_gate) = if active_capture || active_loopback {
+                process_frame_with_post_gate(
+                    &mut frame,
+                    &mut processor,
+                    &mut voice,
+                    &prefs().processing,
+                    true,
+                )
+            } else {
+                (false, frame)
+            };
             if active_capture {
                 send.frame(&before, &frame, gate_open);
             }
@@ -649,11 +659,22 @@ fn run(
                     open: gate_open,
                 });
             }
-            if active_loopback && let Some(send) = call_loopback.as_deref_mut() {
-                // Mic Test plays what the processors made of the microphone, whatever voice activity or push to talk
-                // would send: the official engine's loopback (`setLoopback`, module 31595) takes the processing
-                // options only, and the input mode belongs to the call's connection (`setInputMode`).
-                let _ = send.push(crate::to_stereo(&frame));
+            if active_loopback
+                && gate.playback()
+                && let Some(send) = call_loopback.as_deref_mut()
+            {
+                // Hear Myself / Mic Test taps the clean post-gate frame before SoundboardTx and
+                // silences automatically on deafen.
+                let mut monitor = if prefs().processing.audition_active() {
+                    let mut m = post_gate;
+                    processor.apply_audition_fx(&mut m, &prefs().processing);
+                    m
+                } else {
+                    let mut m = frame;
+                    crate::voice_fx::monitor_limit(&mut m);
+                    m
+                };
+                let _ = send.push(crate::to_stereo(&monitor));
             }
         }
         if now >= tally_at {
@@ -860,8 +881,20 @@ pub(crate) fn process_frame_inner(
     processing: &crate::process::ProcessingPrefs,
     update_meter: bool,
 ) -> bool {
+    process_frame_with_post_gate(frame, processor, voice, processing, update_meter).0
+}
+
+/// Runs `suppression / AGC / voice gate`, snapshots the clean post-gate frame for local audition,
+/// then applies outgoing Voice FX exactly once before `SoundboardTx`.
+pub(crate) fn process_frame_with_post_gate(
+    frame: &mut Frame,
+    processor: &mut crate::process::Processor,
+    voice: &mut crate::gate::Gate,
+    processing: &crate::process::ProcessingPrefs,
+    update_meter: bool,
+) -> (bool, Frame) {
     let raw_db = frame_rms_db(frame);
-    processor.capture(frame, processing);
+    let ran_pre_fx = processor.capture_pre_fx(frame, processing);
     let denoised_db = frame_rms_db(frame);
     let hard_gate_active = !processing.test_bypass() && processor.hard_gate_active();
     let hard_gate_open = processor.last_gate_open();
@@ -872,6 +905,10 @@ pub(crate) fn process_frame_inner(
         hard_gate_active,
         hard_gate_open,
     );
+    let post_gate = *frame;
+    if ran_pre_fx {
+        processor.apply_voice_fx(frame, processing);
+    }
     if update_meter {
         processing.set_meter(level, open);
         processing.set_noise_telemetry(
@@ -883,7 +920,7 @@ pub(crate) fn process_frame_inner(
             processor.last_snr_db(),
         );
     }
-    open
+    (open, post_gate)
 }
 
 struct Streams {

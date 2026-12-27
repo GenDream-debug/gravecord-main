@@ -2179,6 +2179,12 @@ impl Root {
                                         s.bg(color("--interactive-background-hover"))
                                     }
                                 })
+                                .on_mouse_down(
+                                    gpui::MouseButton::Right,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.select_voice_fx(dc_voice::VoiceFxPreset::Off, cx);
+                                    }),
+                                )
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.toggle_panel_popout(
                                         super::voice_panel::Popout::VoiceFx,

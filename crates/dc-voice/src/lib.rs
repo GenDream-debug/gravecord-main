@@ -121,7 +121,10 @@ mod transport_cc;
 mod vad_lab;
 mod video;
 pub mod voice_fx;
-pub use voice_fx::{VoiceFxPreset, VoiceFxProcessor};
+pub use voice_fx::{
+    CROSSFADE_SAMPLES, CompiledVoiceFx, VOICE_FX_RECIPE_VERSION, VoiceFxCategory, VoiceFxMeta,
+    VoiceFxParams, VoiceFxPreset, VoiceFxProcessor, VoiceFxRecipe,
+};
 pub mod voice_player;
 pub mod voice_recorder;
 pub mod voice_wave;

@@ -522,6 +522,7 @@ mod view_as_role;
 mod violation_appeal;
 mod violation_detail;
 mod voice;
+mod voice_fx;
 mod voice_alerts;
 mod voice_badge;
 mod voice_blocked;
@@ -16435,6 +16436,18 @@ impl Root {
         } else {
             source
         };
+        let stripped_vfx_share;
+        let source = if source.contains(crate::voice_fx::VOICE_FX_SHARE_PREFIX)
+            && crate::voice_fx::share::parse_voice_fx_share(source).is_some()
+        {
+            stripped_vfx_share = crate::voice_fx::share::strip_voice_fx_share_token(source);
+            if stripped_vfx_share.is_empty() {
+                return div().into_any_element();
+            }
+            stripped_vfx_share.as_str()
+        } else {
+            source
+        };
         let Some((segments, hide_toggle)) = self.markdown_table_segments(source) else {
             return self
                 .content_colored(message, self.content_text_color(message))
@@ -16465,7 +16478,19 @@ impl Root {
         for (seg_idx, seg) in segments.into_iter().enumerate() {
             match seg {
                 crate::plugins::markdown_tables::Segment::Markdown(md) => {
-                    let blocks = plugin_hooks::fake_nitro::transform_blocks(
+                    let stripped_vfx_share;
+        let raw_content = if raw_content.contains(crate::voice_fx::VOICE_FX_SHARE_PREFIX)
+            && crate::voice_fx::share::parse_voice_fx_share(raw_content).is_some()
+        {
+            stripped_vfx_share = crate::voice_fx::share::strip_voice_fx_share_token(raw_content);
+            if stripped_vfx_share.is_empty() {
+                return div();
+            }
+            stripped_vfx_share.as_str()
+        } else {
+            raw_content
+        };
+        let blocks = plugin_hooks::fake_nitro::transform_blocks(
                         parse_with(&md, fix_gap),
                         message,
                         &self.stores,
@@ -16618,6 +16643,18 @@ impl Root {
                 return div();
             }
             stripped_sound_share.as_str()
+        } else {
+            raw_content
+        };
+        let stripped_vfx_share;
+        let raw_content = if raw_content.contains(crate::voice_fx::VOICE_FX_SHARE_PREFIX)
+            && crate::voice_fx::share::parse_voice_fx_share(raw_content).is_some()
+        {
+            stripped_vfx_share = crate::voice_fx::share::strip_voice_fx_share_token(raw_content);
+            if stripped_vfx_share.is_empty() {
+                return div();
+            }
+            stripped_vfx_share.as_str()
         } else {
             raw_content
         };
@@ -17174,6 +17211,7 @@ impl Root {
                         .children(self.invisible_chat_accessory(message, cx))
                         .children(self.local_cosmetics_message_accessory(message, cx))
                         .children(self.private_sound_message_accessory(message, cx))
+                        .children(self.voice_fx_message_accessory(message, cx))
                         .children(self.song_link_accessory(message, cx))
                         .children(self.unit_converter_accessory(message, cx))
                         .into_any_element(),

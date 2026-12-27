@@ -1348,17 +1348,24 @@ impl Root {
 
     fn voice_fx_popout(&self, cx: &mut Context<Self>) -> AnyElement {
         let active = self.voice_fx_preset();
+        let monitor_on = dc_voice::prefs().processing.voice_fx_monitor();
+        let audition_on = dc_voice::prefs().processing.audition_active();
+        let self_deaf = self.self_deaf;
+        let saved_recipes = crate::voice_fx::VoiceFxStore::load().saved_recipes;
+        let catalog = crate::voice_fx::catalog::load_cached_catalog()
+            .unwrap_or_else(crate::voice_fx::catalog::load_embedded_catalog);
+
         let header = div()
             .flex()
             .items_center()
             .justify_between()
-            .pb(px(4.))
+            .pb(px(6.))
             .child(
                 div()
-                    .text_size(px(13.))
+                    .text_size(px(14.))
                     .font_weight(FontWeight(600.))
                     .text_color(color("--text-strong"))
-                    .child("Voice FX"),
+                    .child("Voice FX & VoiceLab"),
             )
             .when(active != dc_voice::VoiceFxPreset::Off, |h| {
                 h.child(
@@ -1376,16 +1383,265 @@ impl Root {
                         .text_color(color("--text-default"))
                         .hover(|s| s.bg(color("--interactive-background-hover")))
                         .on_click(cx.listener(|this, _, _, cx| {
+                            dc_voice::prefs().processing.set_audition_voice_fx(None);
                             this.select_voice_fx(dc_voice::VoiceFxPreset::Off, cx);
                         }))
                         .child("Off"),
                 )
             });
 
-        let rows = div()
+        let saved_section = (!saved_recipes.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .pb(px(6.))
+                .child(
+                    div()
+                        .px(px(6.))
+                        .py(px(2.))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight(700.))
+                        .text_color(color("--text-muted"))
+                        .child("SAVED VOICES"),
+                )
+                .children(saved_recipes.into_iter().map(|saved| {
+                    let id = saved.id.clone();
+                    let recipe_apply = saved.recipe.clone();
+                    let recipe_try = saved.recipe.clone();
+                    div()
+                        .id(gpui::SharedString::from(format!("vfx-saved-{id}")))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.))
+                        .px(px(8.))
+                        .py(px(5.))
+                        .rounded(px(6.))
+                        .hover(|s| s.bg(color("--interactive-background-hover")))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let mut store = crate::voice_fx::VoiceFxStore::load();
+                            store.set_active(&id);
+                            dc_voice::prefs().processing.set_audition_voice_fx(None);
+                            let compiled =
+                                dc_voice::CompiledVoiceFx::compile(&recipe_apply.params);
+                            dc_voice::prefs()
+                                .processing
+                                .set_tx_voice_fx_compiled(&compiled);
+                            this.close_panel_popout(cx);
+                        }))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(12.5))
+                                .text_color(color("--text-strong"))
+                                .child(format!(
+                                    "{} {}",
+                                    saved.recipe.meta.emoji, saved.recipe.meta.name
+                                )),
+                        )
+                        .child(
+                            div()
+                                .id(gpui::SharedString::from(format!(
+                                    "vfx-saved-try-{}",
+                                    saved.id
+                                )))
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded(px(4.))
+                                .bg(color("--background-mod-subtle"))
+                                .text_size(px(10.5))
+                                .text_color(color("--text-default"))
+                                .on_click(cx.listener(move |_this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    let compiled =
+                                        dc_voice::CompiledVoiceFx::compile(&recipe_try.params);
+                                    dc_voice::prefs()
+                                        .processing
+                                        .set_audition_voice_fx(Some(&compiled));
+                                    dc_voice::prefs().processing.set_voice_fx_monitor(true);
+                                    cx.notify();
+                                }))
+                                .child("Try"),
+                        )
+                }))
+        });
+
+        let online_section = div()
             .flex()
             .flex_col()
             .gap(px(2.))
+            .pt(px(6.))
+            .child(
+                div()
+                    .px(px(6.))
+                    .py(px(2.))
+                    .text_size(px(11.))
+                    .font_weight(FontWeight(700.))
+                    .text_color(color("--text-muted"))
+                    .child(format!("ONLINE CATALOG ({})", catalog.recipes.len())),
+            )
+            .children(catalog.recipes.into_iter().take(12).map(|recipe| {
+                let id_try = recipe.meta.id.clone();
+                let id_save = recipe.meta.id.clone();
+                let recipe_try = recipe.clone();
+                let recipe_save = recipe.clone();
+                div()
+                    .id(gpui::SharedString::from(format!(
+                        "vfx-online-{}",
+                        recipe.meta.id
+                    )))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(px(6.))
+                    .hover(|s| s.bg(color("--interactive-background-hover")))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(color("--text-default"))
+                            .child(format!("{} {}", recipe.meta.emoji, recipe.meta.name)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(4.))
+                            .flex_shrink_0()
+                            .child(
+                                div()
+                                    .id(gpui::SharedString::from(format!("vfx-ot-{id_try}")))
+                                    .px(px(5.))
+                                    .py(px(2.))
+                                    .rounded(px(4.))
+                                    .bg(color("--background-mod-subtle"))
+                                    .text_size(px(10.5))
+                                    .text_color(color("--text-default"))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |_this, _, _, cx| {
+                                        let compiled =
+                                            dc_voice::CompiledVoiceFx::compile(&recipe_try.params);
+                                        dc_voice::prefs()
+                                            .processing
+                                            .set_audition_voice_fx(Some(&compiled));
+                                        dc_voice::prefs().processing.set_voice_fx_monitor(true);
+                                        cx.notify();
+                                    }))
+                                    .child("Try"),
+                            )
+                            .child(
+                                div()
+                                    .id(gpui::SharedString::from(format!("vfx-os-{id_save}")))
+                                    .px(px(5.))
+                                    .py(px(2.))
+                                    .rounded(px(4.))
+                                    .bg(color("--control-primary-background-default"))
+                                    .text_size(px(10.5))
+                                    .text_color(gpui::white())
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let now_ms = std::time::SystemTime::now()
+                                            .duration_since(std::time::UNIX_EPOCH)
+                                            .map(|d| d.as_millis() as u64)
+                                            .unwrap_or(0);
+                                        let mut store = crate::voice_fx::VoiceFxStore::load();
+                                        store.upsert_saved(
+                                            recipe_save.clone(),
+                                            "online",
+                                            now_ms,
+                                        );
+                                        this.show_toast(
+                                            dc_intl::tr("Saved voice recipe to My Voices."),
+                                            crate::ui::saved::ToastIcon::Bookmark,
+                                            cx,
+                                        );
+                                        cx.notify();
+                                    }))
+                                    .child("Save"),
+                            ),
+                    )
+            }));
+
+        let sticky_footer = div()
+            .pt(px(6.))
+            .mt(px(4.))
+            .border_t_1()
+            .border_color(color("--border-subtle"))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(6.))
+            .child(
+                div()
+                    .id("voice-fx-hear-myself")
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .bg(if monitor_on && !self_deaf {
+                        color("--control-primary-background-default")
+                    } else {
+                        color("--background-mod-subtle")
+                    })
+                    .text_size(px(11.))
+                    .font_weight(FontWeight(600.))
+                    .text_color(if monitor_on && !self_deaf {
+                        gpui::white()
+                    } else {
+                        color("--text-default").into()
+                    })
+                    .on_click(cx.listener(move |_this, _, _, cx| {
+                        if self_deaf {
+                            dc_voice::prefs().processing.set_voice_fx_monitor(false);
+                        } else {
+                            let next = !dc_voice::prefs().processing.voice_fx_monitor();
+                            dc_voice::prefs().processing.set_voice_fx_monitor(next);
+                        }
+                        cx.notify();
+                    }))
+                    .child(if self_deaf {
+                        "Hear Myself (Deafened)"
+                    } else if monitor_on {
+                        "Hear Myself: ON"
+                    } else {
+                        "Hear Myself: OFF"
+                    }),
+            )
+            .when(audition_on, |f| {
+                f.child(
+                    div()
+                        .id("voice-fx-stop-preview")
+                        .px(px(8.))
+                        .py(px(4.))
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .bg(color("--background-mod-subtle"))
+                        .text_size(px(11.))
+                        .text_color(color("--text-feedback-warning"))
+                        .on_click(cx.listener(|_this, _, _, cx| {
+                            dc_voice::prefs().processing.set_audition_voice_fx(None);
+                            cx.notify();
+                        }))
+                        .child("Stop Preview"),
+                )
+            });
+
+        let rows = div()
+            .id("voice-fx-scroll")
+            .max_h(px((self.viewport.1 - POPOUT_BOTTOM - 160.).max(180.)))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .children(saved_section)
             .children(dc_voice::VoiceFxPreset::ALL.into_iter().map(|preset| {
                 let selected = active == preset;
                 div()
@@ -1405,6 +1661,7 @@ impl Root {
                     })
                     .hover(|s| s.bg(color("--interactive-background-hover")))
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        dc_voice::prefs().processing.set_audition_voice_fx(None);
                         this.select_voice_fx(preset, cx);
                         this.close_panel_popout(cx);
                     }))
@@ -1423,7 +1680,7 @@ impl Root {
                                         FontWeight(500.)
                                     })
                                     .text_color(color("--text-strong"))
-                                    .child(preset.label()),
+                                    .child(format!("{} {}", preset.emoji(), preset.label())),
                             )
                             .child(
                                 div()
@@ -1443,7 +1700,8 @@ impl Root {
                                 .child("✓"),
                         )
                     })
-            }));
+            }))
+            .child(online_section);
 
         div()
             .id("voice-fx-popout")
@@ -1469,6 +1727,7 @@ impl Root {
             .gap(px(6.))
             .child(header)
             .child(rows)
+            .child(sticky_footer)
             .into_any_element()
     }
 

@@ -86,6 +86,10 @@ pub struct ProcessingPrefs {
     bypass_dsp: AtomicBool,
     frame_us: AtomicU32,
     voice_fx: AtomicU8,
+    tx_voice_fx: crate::voice_fx::CompiledFxSlot,
+    audition_voice_fx: crate::voice_fx::CompiledFxSlot,
+    audition_active: AtomicBool,
+    voice_fx_monitor: AtomicBool,
 }
 
 impl Default for ProcessingPrefs {
@@ -124,6 +128,10 @@ impl ProcessingPrefs {
             bypass_dsp: AtomicBool::new(false),
             frame_us: AtomicU32::new(0),
             voice_fx: AtomicU8::new(crate::voice_fx::VoiceFxPreset::Off as u8),
+            tx_voice_fx: crate::voice_fx::CompiledFxSlot::new_bypass(),
+            audition_voice_fx: crate::voice_fx::CompiledFxSlot::new_bypass(),
+            audition_active: AtomicBool::new(false),
+            voice_fx_monitor: AtomicBool::new(false),
         }
     }
     pub fn suppression(&self) -> Suppression {
@@ -140,6 +148,45 @@ impl ProcessingPrefs {
     }
     pub fn set_voice_fx(&self, preset: crate::voice_fx::VoiceFxPreset) {
         self.voice_fx.store(preset as u8, Ordering::Release);
+        let compiled = crate::voice_fx::CompiledVoiceFx::from_preset(preset);
+        self.tx_voice_fx.store(&compiled);
+    }
+    pub fn set_tx_voice_fx_compiled(&self, fx: &crate::voice_fx::CompiledVoiceFx) {
+        self.tx_voice_fx.store(fx);
+    }
+    pub fn set_audition_voice_fx(&self, fx: Option<&crate::voice_fx::CompiledVoiceFx>) {
+        match fx {
+            Some(compiled) => {
+                self.audition_voice_fx.store(compiled);
+                self.audition_active.store(true, Ordering::Release);
+            }
+            None => {
+                self.audition_active.store(false, Ordering::Release);
+            }
+        }
+    }
+    pub fn audition_active(&self) -> bool {
+        self.audition_active.load(Ordering::Acquire)
+    }
+    pub fn voice_fx_monitor(&self) -> bool {
+        self.voice_fx_monitor.load(Ordering::Acquire)
+    }
+    pub fn set_voice_fx_monitor(&self, on: bool) {
+        self.voice_fx_monitor.store(on, Ordering::Release);
+    }
+    pub(crate) fn load_tx_voice_fx(
+        &self,
+        last_gen: &mut u64,
+        cache: &mut crate::voice_fx::CompiledVoiceFx,
+    ) {
+        self.tx_voice_fx.load_if_changed(last_gen, cache);
+    }
+    pub(crate) fn load_audition_voice_fx(
+        &self,
+        last_gen: &mut u64,
+        cache: &mut crate::voice_fx::CompiledVoiceFx,
+    ) {
+        self.audition_voice_fx.load_if_changed(last_gen, cache);
     }
     pub fn isolation_strength(&self) -> f32 {
         f32::from_bits(self.isolation_strength.load(Ordering::Acquire)).clamp(0.0, 1.0)
@@ -1109,6 +1156,11 @@ pub(crate) struct Processor {
     last_gate_open: bool,
     last_snr_db: f32,
     voice_fx: crate::voice_fx::VoiceFxProcessor,
+    tx_fx_gen: u64,
+    tx_fx_cache: crate::voice_fx::CompiledVoiceFx,
+    audition_fx: crate::voice_fx::VoiceFxProcessor,
+    audition_fx_gen: u64,
+    audition_fx_cache: crate::voice_fx::CompiledVoiceFx,
 }
 
 pub(crate) fn webrtc(config: Config) -> AudioProcessing {
@@ -1237,6 +1289,11 @@ impl Processor {
             last_gate_open: false,
             last_snr_db: 0.0,
             voice_fx: crate::voice_fx::VoiceFxProcessor::new(),
+            tx_fx_gen: u64::MAX,
+            tx_fx_cache: crate::voice_fx::CompiledVoiceFx::bypass(),
+            audition_fx: crate::voice_fx::VoiceFxProcessor::new(),
+            audition_fx_gen: u64::MAX,
+            audition_fx_cache: crate::voice_fx::CompiledVoiceFx::bypass(),
         }
     }
 
@@ -1339,6 +1396,9 @@ impl Processor {
         self.last_gate_open = false;
         self.last_snr_db = 0.0;
         self.voice_fx.reset();
+        self.audition_fx.reset();
+        self.tx_fx_gen = u64::MAX;
+        self.audition_fx_gen = u64::MAX;
         if self.room.is_some() {
             self.room = Some(crate::dereverb::Dereverb::new());
         }
@@ -1366,21 +1426,29 @@ impl Processor {
         }
     }
 
-    /// The microphone's frame, processed in place.
+    /// The microphone's frame, processed in place (pre-FX + Voice FX applied exactly once).
     pub fn capture(&mut self, frame: &mut Frame, prefs: &ProcessingPrefs) {
         let started = Instant::now();
+        if self.capture_pre_fx(frame, prefs) {
+            self.apply_voice_fx(frame, prefs);
+            self.last_sample = frame[959];
+        }
+        prefs.set_frame_us(started.elapsed().as_micros().min(u128::from(u32::MAX)) as u32);
+    }
+
+    /// Runs AEC, dereverb, noise suppression, AGC2, and hard-gate envelope WITHOUT Voice FX.
+    /// Returns `false` if `test_bypass` or no settings were active.
+    pub(crate) fn capture_pre_fx(&mut self, frame: &mut Frame, prefs: &ProcessingPrefs) -> bool {
         if prefs.test_bypass() {
             frame.iter_mut().for_each(clean);
             self.last_vad = 0.0;
             self.last_gate_open = true;
             self.last_snr_db = 0.0;
             self.last_sample = frame[959];
-            prefs.set_frame_us(started.elapsed().as_micros().min(u128::from(u32::MAX)) as u32);
-            return;
+            return false;
         }
         let Some((settings, switched)) = self.capture_before_gain(frame, prefs) else {
-            prefs.set_frame_us(started.elapsed().as_micros().min(u128::from(u32::MAX)) as u32);
-            return;
+            return false;
         };
         let hard_gate = settings.suppression.uses_hard_gate();
         // Lock AGC so it NEVER boosts silence or background noise when the gate is closed or AI VAD is low.
@@ -1425,20 +1493,29 @@ impl Processor {
                 *x = self.last_sample * (1.0 - mix) + *x * mix;
             }
         }
-        let voice_fx_preset = prefs.voice_fx();
-        self.voice_fx.process(frame, voice_fx_preset);
         if settings.suppression != Suppression::Off
             || settings.agc
             || settings.echo
             || settings.room_echo
-            || voice_fx_preset != crate::voice_fx::VoiceFxPreset::Off
         {
             for x in &mut *frame {
                 *x = bounded(*x);
             }
         }
         self.last_sample = frame[959];
-        prefs.set_frame_us(started.elapsed().as_micros().min(u128::from(u32::MAX)) as u32);
+        true
+    }
+
+    /// Applies the active outgoing Voice FX snapshot once (bit-identical in steady Off bypass).
+    pub(crate) fn apply_voice_fx(&mut self, frame: &mut Frame, prefs: &ProcessingPrefs) {
+        prefs.load_tx_voice_fx(&mut self.tx_fx_gen, &mut self.tx_fx_cache);
+        self.voice_fx.process_compiled(frame, &self.tx_fx_cache);
+        if !self.voice_fx.is_steady_bypass() {
+            for x in &mut *frame {
+                *x = bounded(*x);
+            }
+        }
+        self.last_sample = frame[959];
     }
 
     fn capture_before_gain(
@@ -1472,6 +1549,15 @@ impl Processor {
             .map(|s| f64::from(*s) * f64::from(*s))
             .sum::<f64>();
         Some((settings, switched))
+    }
+
+    /// Processes a local-only audition copy (Hear Myself / Try Live / VoiceLab preview) with level
+    /// limiting. Never modifies the outgoing transmitted frame.
+    pub fn apply_audition_fx(&mut self, frame: &mut Frame, prefs: &ProcessingPrefs) {
+        prefs.load_audition_voice_fx(&mut self.audition_fx_gen, &mut self.audition_fx_cache);
+        self.audition_fx
+            .process_compiled(frame, &self.audition_fx_cache);
+        crate::voice_fx::monitor_limit(frame);
     }
 
     /// Runs `capture`, returning the frame right after noise suppression (before gain control) and the denoiser's
@@ -1531,13 +1617,13 @@ impl Processor {
                 *x = self.last_sample * (1.0 - mix) + *x * mix;
             }
         }
-        let voice_fx_preset = prefs.voice_fx();
-        self.voice_fx.process(frame, voice_fx_preset);
+        prefs.load_tx_voice_fx(&mut self.tx_fx_gen, &mut self.tx_fx_cache);
+        self.voice_fx.process_compiled(frame, &self.tx_fx_cache);
         if settings.suppression != Suppression::Off
             || settings.agc
             || settings.echo
             || settings.room_echo
-            || voice_fx_preset != crate::voice_fx::VoiceFxPreset::Off
+            || !self.voice_fx.is_steady_bypass()
         {
             for x in &mut *frame {
                 *x = bounded(*x);

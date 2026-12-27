@@ -43,6 +43,11 @@ impl Microphone {
         let global = &prefs().processing;
         own.set_room_echo(global.room_echo());
         own.set_automatic_gain_control(global.automatic_gain_control());
+        own.set_voice_fx(global.voice_fx());
+        let mut last_gen = u64::MAX;
+        let mut fx = crate::voice_fx::CompiledVoiceFx::bypass();
+        global.load_tx_voice_fx(&mut last_gen, &mut fx);
+        own.set_tx_voice_fx_compiled(&fx);
         own.set_echo_cancellation(echo);
         own.set_suppression(if noise {
             crate::process::Suppression::DeepFilterNet
