@@ -211,8 +211,9 @@ pub struct GameFacts {
     pub excluded: bool,
 }
 
-/// `eY` (module 397369) for a game this process may draw over. `oop_supported` is `T6()` (the out-of-process module
-/// is loaded and supported); `legacy_global` is `OverlayStore6.legacyEnabled`.
+/// `eY` (module 397369) under Gravecord's explicit opt-in policy: a process appearing in the
+/// database or running games never grants the overlay automatically. Only an explicit
+/// `user_oop = Some(true)` (or explicit `user_legacy = Some(true)`) enables it.
 pub fn game_enablement(
     facts: &GameFacts,
     oop_supported: bool,
@@ -222,22 +223,366 @@ pub fn game_enablement(
         return GameEnablement::default();
     }
     let usable = oop_supported && !facts.excluded;
-    if facts.user_legacy.is_some() || facts.user_oop.is_some() {
-        return GameEnablement {
-            oop: facts.user_oop.unwrap_or(usable),
-            legacy: facts.user_legacy.unwrap_or(legacy_global),
-        };
-    }
-    if facts.in_database {
-        // `eH`: `enabled: r.overlay ?? false`, `enabledOOP: T6() && !excluded || false`.
-        return GameEnablement {
-            oop: usable,
-            legacy: facts.database_overlay.unwrap_or(false),
-        };
-    }
     GameEnablement {
-        oop: usable,
-        legacy: false,
+        oop: usable && facts.user_oop.unwrap_or(false),
+        legacy: facts.user_legacy.unwrap_or(false) && legacy_global,
+    }
+}
+
+/// Reason shared by the overlay renderer, diagnostics, and Settings UI explaining why the
+/// overlay is currently visible or hidden.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TargetEligibilityReason {
+    Eligible,
+    HarnessDemo,
+    RuntimeGatedOff,
+    MasterDisabled,
+    LoggedOut,
+    CaptureRestricted,
+    NoForegroundWindow,
+    DesktopModeActive,
+    DesktopModeDisabled,
+    UnassignedTarget,
+    RuleDisabled,
+    RuleMissingFile,
+    ProcessUnverifiable,
+    UnsupportedExclusiveFullscreen,
+    WindowMinimizedOrHidden,
+    WindowCoveredOrInvalidBounds,
+    OverlaySelfFocusedPreserved,
+}
+
+impl TargetEligibilityReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Eligible => "eligible",
+            Self::HarnessDemo => "harness_demo",
+            Self::RuntimeGatedOff => "runtime_gated_off",
+            Self::MasterDisabled => "master_disabled",
+            Self::LoggedOut => "logged_out",
+            Self::CaptureRestricted => "capture_restricted",
+            Self::NoForegroundWindow => "no_foreground_window",
+            Self::DesktopModeActive => "desktop_mode_active",
+            Self::DesktopModeDisabled => "desktop_mode_disabled",
+            Self::UnassignedTarget => "unassigned_target",
+            Self::RuleDisabled => "rule_disabled",
+            Self::RuleMissingFile => "rule_missing_file",
+            Self::ProcessUnverifiable => "process_unverifiable",
+            Self::UnsupportedExclusiveFullscreen => "unsupported_exclusive_fullscreen",
+            Self::WindowMinimizedOrHidden => "window_minimized_or_hidden",
+            Self::WindowCoveredOrInvalidBounds => "window_covered_or_invalid_bounds",
+            Self::OverlaySelfFocusedPreserved => "overlay_self_focused_preserved",
+        }
+    }
+
+    pub fn human_explanation(self) -> &'static str {
+        match self {
+            Self::Eligible => "Overlay visible over the selected window.",
+            Self::HarnessDemo => "Overlay active in isolated harness fixture mode.",
+            Self::RuntimeGatedOff => "Overlay runtime is disabled (GRAVECORD_OVERLAY=0 or unsupported).",
+            Self::MasterDisabled => "Master overlay switch is turned off.",
+            Self::LoggedOut => "Sign in to show the overlay.",
+            Self::CaptureRestricted => "Hidden due to capture protection or restriction.",
+            Self::NoForegroundWindow => "No eligible foreground window.",
+            Self::DesktopModeActive => "Desktop overlay is visible over the desktop.",
+            Self::DesktopModeDisabled => "Desktop overlay is turned off.",
+            Self::UnassignedTarget => "This app is not assigned in Games & Apps.",
+            Self::RuleDisabled => "Overlay is disabled for this app.",
+            Self::RuleMissingFile => "The assigned executable file could not be found.",
+            Self::ProcessUnverifiable => "Process identity could not be verified (elevated or inaccessible).",
+            Self::UnsupportedExclusiveFullscreen => {
+                "Exclusive fullscreen is not supported. Switch the app to windowed or borderless mode."
+            }
+            Self::WindowMinimizedOrHidden => "The selected window is minimized or hidden.",
+            Self::WindowCoveredOrInvalidBounds => "The selected window is covered, too small, or has invalid bounds.",
+            Self::OverlaySelfFocusedPreserved => "Overlay is unlocked and focused over the verified target.",
+        }
+    }
+}
+
+/// Verified foreground process/window snapshot passed into [`evaluate_eligibility`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForegroundTargetContext {
+    pub pid: u32,
+    pub hwnd: isize,
+    /// Full executable path verified for `(pid, process_creation_ticks)`.
+    pub exe_path: Option<String>,
+    /// True when opening the process handle or querying its identity was denied.
+    pub process_inaccessible: bool,
+    /// OS creation timestamp used to detect PID reuse.
+    pub process_creation_ticks: Option<u64>,
+    /// True ONLY for the real Windows desktop shell (`Progman` / desktop `WorkerW`).
+    pub is_desktop_shell: bool,
+    /// True when the overlay's own window currently has focus.
+    pub is_overlay_window: bool,
+    pub fullscreen: FullscreenType,
+    pub minimized: bool,
+    pub occluded_or_invalid_bounds: bool,
+    pub bounds: Option<Rect>,
+}
+
+/// Last verified underlying target preserved while the unlocked overlay itself holds focus.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerifiedTarget {
+    pub rule_id: String,
+    pub pid: u32,
+    pub hwnd: isize,
+    pub process_creation_ticks: Option<u64>,
+    pub bounds: Rect,
+}
+
+/// Inputs to the single unified overlay eligibility decision.
+#[derive(Clone, Copy, Debug)]
+pub struct EligibilityInputs<'a> {
+    pub runtime_enabled: bool,
+    pub master_enabled: bool,
+    pub logged_in: bool,
+    pub capture_restricted: bool,
+    pub desktop_enabled: bool,
+    pub overlay_unlocked: bool,
+    pub harness_demo_active: bool,
+    pub foreground: Option<&'a ForegroundTargetContext>,
+    pub last_verified_target: Option<&'a VerifiedTarget>,
+    pub rules: &'a crate::targets::OverlayTargetStore,
+}
+
+/// Active display mode returned by [`evaluate_eligibility`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ActiveOverlayMode {
+    Hidden,
+    TargetWindow {
+        rule_id: String,
+        pid: u32,
+        hwnd: isize,
+        bounds: Rect,
+    },
+    Desktop,
+    HarnessDemo,
+}
+
+/// Result of [`evaluate_eligibility`], shared by the renderer, diagnostics, and Settings UI.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EligibilityDecision {
+    pub show: bool,
+    pub mode: ActiveOverlayMode,
+    pub reason: TargetEligibilityReason,
+    pub matched_rule_id: Option<String>,
+    /// True when the runtime must immediately clear stale click-through/hover/focus state.
+    pub release_interaction: bool,
+}
+
+impl EligibilityDecision {
+    fn hidden(reason: TargetEligibilityReason) -> Self {
+        Self {
+            show: false,
+            mode: ActiveOverlayMode::Hidden,
+            reason,
+            matched_rule_id: None,
+            release_interaction: true,
+        }
+    }
+
+    fn hidden_for_rule(rule_id: String, reason: TargetEligibilityReason) -> Self {
+        Self {
+            show: false,
+            mode: ActiveOverlayMode::Hidden,
+            reason,
+            matched_rule_id: Some(rule_id),
+            release_interaction: true,
+        }
+    }
+}
+
+/// Evaluates whether the overlay should be shown, over which target, and why.
+///
+/// Desktop mode only activates when `fg.is_desktop_shell` is true AND `desktop_enabled` is true.
+/// It never acts as a fallback over unassigned, disabled, or unsupported foreground applications.
+pub fn evaluate_eligibility(inputs: &EligibilityInputs<'_>) -> EligibilityDecision {
+    if inputs.harness_demo_active {
+        return EligibilityDecision {
+            show: true,
+            mode: ActiveOverlayMode::HarnessDemo,
+            reason: TargetEligibilityReason::HarnessDemo,
+            matched_rule_id: None,
+            release_interaction: false,
+        };
+    }
+    if !inputs.runtime_enabled {
+        return EligibilityDecision::hidden(TargetEligibilityReason::RuntimeGatedOff);
+    }
+    if !inputs.logged_in {
+        return EligibilityDecision::hidden(TargetEligibilityReason::LoggedOut);
+    }
+    if inputs.capture_restricted {
+        return EligibilityDecision::hidden(TargetEligibilityReason::CaptureRestricted);
+    }
+    if !inputs.master_enabled {
+        return EligibilityDecision::hidden(TargetEligibilityReason::MasterDisabled);
+    }
+
+    let Some(fg) = inputs.foreground else {
+        return EligibilityDecision::hidden(TargetEligibilityReason::NoForegroundWindow);
+    };
+
+    if fg.is_overlay_window {
+        if inputs.overlay_unlocked
+            && let Some(prev) = inputs.last_verified_target
+            && let Some(rule) = inputs.rules.find_by_id(&prev.rule_id)
+            && rule.enabled
+        {
+            return EligibilityDecision {
+                show: true,
+                mode: ActiveOverlayMode::TargetWindow {
+                    rule_id: prev.rule_id.clone(),
+                    pid: prev.pid,
+                    hwnd: prev.hwnd,
+                    bounds: prev.bounds,
+                },
+                reason: TargetEligibilityReason::OverlaySelfFocusedPreserved,
+                matched_rule_id: Some(prev.rule_id.clone()),
+                release_interaction: false,
+            };
+        }
+        return EligibilityDecision::hidden(TargetEligibilityReason::NoForegroundWindow);
+    }
+
+    // Desktop mode is strictly opt-in and only applies when the actual Windows desktop is focused.
+    if fg.is_desktop_shell {
+        return if inputs.desktop_enabled {
+            EligibilityDecision {
+                show: true,
+                mode: ActiveOverlayMode::Desktop,
+                reason: TargetEligibilityReason::DesktopModeActive,
+                matched_rule_id: None,
+                release_interaction: false,
+            }
+        } else {
+            EligibilityDecision::hidden(TargetEligibilityReason::DesktopModeDisabled)
+        };
+    }
+
+    if fg.process_inaccessible {
+        return EligibilityDecision::hidden(TargetEligibilityReason::ProcessUnverifiable);
+    }
+    let Some(exe_path) = fg.exe_path.as_deref() else {
+        return EligibilityDecision::hidden(TargetEligibilityReason::ProcessUnverifiable);
+    };
+
+    let Some(rule) = inputs.rules.find_by_path(exe_path) else {
+        return EligibilityDecision::hidden(TargetEligibilityReason::UnassignedTarget);
+    };
+    let rule_id = rule.id.clone();
+
+    if !rule.enabled {
+        return EligibilityDecision::hidden_for_rule(rule_id, TargetEligibilityReason::RuleDisabled);
+    }
+    if fg.minimized || fg.fullscreen == FullscreenType::Minimized {
+        return EligibilityDecision::hidden_for_rule(
+            rule_id,
+            TargetEligibilityReason::WindowMinimizedOrHidden,
+        );
+    }
+    if fg.fullscreen == FullscreenType::Fullscreen {
+        return EligibilityDecision::hidden_for_rule(
+            rule_id,
+            TargetEligibilityReason::UnsupportedExclusiveFullscreen,
+        );
+    }
+    if fg.occluded_or_invalid_bounds {
+        return EligibilityDecision::hidden_for_rule(
+            rule_id,
+            TargetEligibilityReason::WindowCoveredOrInvalidBounds,
+        );
+    }
+    let Some(bounds) = fg.bounds else {
+        return EligibilityDecision::hidden_for_rule(
+            rule_id,
+            TargetEligibilityReason::WindowCoveredOrInvalidBounds,
+        );
+    };
+    if bounds.width < MIN_WIDTH as i32 || bounds.height < MIN_HEIGHT as i32 {
+        return EligibilityDecision::hidden_for_rule(
+            rule_id,
+            TargetEligibilityReason::WindowCoveredOrInvalidBounds,
+        );
+    }
+
+    EligibilityDecision {
+        show: true,
+        mode: ActiveOverlayMode::TargetWindow {
+            rule_id: rule_id.clone(),
+            pid: fg.pid,
+            hwnd: fg.hwnd,
+            bounds,
+        },
+        reason: TargetEligibilityReason::Eligible,
+        matched_rule_id: Some(rule_id),
+        release_interaction: false,
+    }
+}
+
+/// Live UI status of a saved rule, clearly distinguishing enabled rules from a visible overlay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuleLiveStatus {
+    OverlayVisible,
+    RunningEligible,
+    RunningUnsupportedFullscreen,
+    RunningInaccessible,
+    Inactive,
+    Disabled,
+    MissingFile,
+    MasterPaused,
+}
+
+impl RuleLiveStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::OverlayVisible => "Overlay visible",
+            Self::RunningEligible => "Running (inactive window)",
+            Self::RunningUnsupportedFullscreen => "Unsupported display mode",
+            Self::RunningInaccessible => "Unavailable (inaccessible process)",
+            Self::Inactive => "Not running",
+            Self::Disabled => "Disabled",
+            Self::MissingFile => "Missing file",
+            Self::MasterPaused => "Paused (master off)",
+        }
+    }
+}
+
+/// Computes the UI status badge for one rule given the latest runtime eligibility decision.
+pub fn rule_live_status(
+    rule: &crate::targets::OverlayTargetRule,
+    master_enabled: bool,
+    file_exists: bool,
+    is_running: bool,
+    decision: &EligibilityDecision,
+) -> RuleLiveStatus {
+    if !rule.enabled {
+        return RuleLiveStatus::Disabled;
+    }
+    if !file_exists {
+        return RuleLiveStatus::MissingFile;
+    }
+    if !master_enabled {
+        return RuleLiveStatus::MasterPaused;
+    }
+    if decision.matched_rule_id.as_deref() == Some(rule.id.as_str()) {
+        if decision.show {
+            return RuleLiveStatus::OverlayVisible;
+        }
+        return match decision.reason {
+            TargetEligibilityReason::UnsupportedExclusiveFullscreen => {
+                RuleLiveStatus::RunningUnsupportedFullscreen
+            }
+            TargetEligibilityReason::ProcessUnverifiable => RuleLiveStatus::RunningInaccessible,
+            _ if is_running => RuleLiveStatus::RunningEligible,
+            _ => RuleLiveStatus::Inactive,
+        };
+    }
+    if is_running {
+        RuleLiveStatus::RunningEligible
+    } else {
+        RuleLiveStatus::Inactive
     }
 }
 
@@ -516,14 +861,17 @@ mod tests {
     }
 
     #[test]
-    fn a_game_is_enabled_by_default_and_never_a_launcher() {
+    fn a_game_requires_explicit_opt_in_and_never_a_launcher() {
         let plain = GameFacts::default();
+        assert_eq!(game_enablement(&plain, true, true), GameEnablement::default());
+        let catalog_only = GameFacts {
+            in_database: true,
+            database_overlay: Some(true),
+            ..GameFacts::default()
+        };
         assert_eq!(
-            game_enablement(&plain, true, true),
-            GameEnablement {
-                oop: true,
-                legacy: false
-            }
+            game_enablement(&catalog_only, true, true),
+            GameEnablement::default()
         );
         let launcher = GameFacts {
             is_launcher: true,
@@ -534,13 +882,14 @@ mod tests {
             game_enablement(&launcher, true, true),
             GameEnablement::default()
         );
-        // Excluded from the out-of-process overlay, or no module: off unless the user says otherwise.
+        // Excluded from the out-of-process overlay, or no module: off even with explicit opt-in.
         let excluded = GameFacts {
             excluded: true,
+            user_oop: Some(true),
             ..GameFacts::default()
         };
         assert!(!game_enablement(&excluded, true, true).oop);
-        assert!(!game_enablement(&plain, false, true).oop);
+        assert!(!game_enablement(&GameFacts { user_oop: Some(true), ..plain }, false, true).oop);
     }
 
     #[test]
@@ -551,22 +900,22 @@ mod tests {
         };
         let enabled = game_enablement(&off, true, true);
         assert!(!enabled.oop);
-        // The legacy half follows the global legacy switch when only the v3 switch was set.
-        assert!(enabled.legacy);
+        assert!(!enabled.legacy);
         assert!(!row_switch(&off, true, true));
-        let database = GameFacts {
-            in_database: true,
-            database_overlay: Some(true),
+
+        let on = GameFacts {
+            user_oop: Some(true),
             ..GameFacts::default()
         };
         assert_eq!(
-            game_enablement(&database, true, false),
+            game_enablement(&on, true, false),
             GameEnablement {
                 oop: true,
-                legacy: true
+                legacy: false
             }
         );
-        assert!(row_switch(&GameFacts::default(), true, true));
+        assert!(row_switch(&on, true, false));
+        assert!(!row_switch(&GameFacts::default(), true, true));
     }
 
     #[test]
@@ -930,5 +1279,325 @@ mod tests {
         let off = inputs(GameEnablement::default(), FullscreenType::Windowed);
         assert!(hidden_reason(&off).is_some());
         assert!(visible(&off).is_none());
+    }
+
+    #[test]
+    fn regression_two_path_scenario_assign_only_a_restart_pid_reuse_rename_disable_repair() {
+        use crate::targets::{OverlayTargetStore, TargetRuleSource};
+
+        let path_a = r"C:\Games\A\client.exe";
+        let path_b = r"D:\Apps\B\client.exe";
+        let bounds_a = Rect {
+            x: 100,
+            y: 50,
+            width: 1280,
+            height: 720,
+        };
+        let bounds_b = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+
+        let mut rules = OverlayTargetStore::default();
+        rules
+            .upsert_rule(path_a, Some("Client A"), true, TargetRuleSource::Manual, 1)
+            .unwrap();
+        let id_a = rules.rules[0].id.clone();
+
+        let eval = |rules: &OverlayTargetStore,
+                    fg: Option<&ForegroundTargetContext>,
+                    desktop_enabled: bool,
+                    master_enabled: bool| {
+            evaluate_eligibility(&EligibilityInputs {
+                runtime_enabled: true,
+                master_enabled,
+                logged_in: true,
+                capture_restricted: false,
+                desktop_enabled,
+                overlay_unlocked: false,
+                harness_demo_active: false,
+                foreground: fg,
+                last_verified_target: None,
+                rules,
+            })
+        };
+
+        let fg_a = ForegroundTargetContext {
+            pid: 1001,
+            hwnd: 10,
+            exe_path: Some(path_a.into()),
+            process_inaccessible: false,
+            process_creation_ticks: Some(111),
+            is_desktop_shell: false,
+            is_overlay_window: false,
+            fullscreen: FullscreenType::Windowed,
+            minimized: false,
+            occluded_or_invalid_bounds: false,
+            bounds: Some(bounds_a),
+        };
+        let fg_b = ForegroundTargetContext {
+            pid: 2002,
+            hwnd: 20,
+            exe_path: Some(path_b.into()),
+            process_inaccessible: false,
+            process_creation_ticks: Some(222),
+            is_desktop_shell: false,
+            is_overlay_window: false,
+            fullscreen: FullscreenType::BorderlessFullscreen,
+            minimized: false,
+            occluded_or_invalid_bounds: false,
+            bounds: Some(bounds_b),
+        };
+        let fg_desktop = ForegroundTargetContext {
+            pid: 3003,
+            hwnd: 30,
+            exe_path: None,
+            process_inaccessible: false,
+            process_creation_ticks: None,
+            is_desktop_shell: true,
+            is_overlay_window: false,
+            fullscreen: FullscreenType::BorderlessFullscreen,
+            minimized: false,
+            occluded_or_invalid_bounds: false,
+            bounds: Some(bounds_b),
+        };
+
+        // 1. A foreground -> visible with A's bounds.
+        let d1 = eval(&rules, Some(&fg_a), true, true);
+        assert!(d1.show);
+        assert_eq!(d1.reason, TargetEligibilityReason::Eligible);
+        assert_eq!(
+            d1.mode,
+            ActiveOverlayMode::TargetWindow {
+                rule_id: id_a.clone(),
+                pid: 1001,
+                hwnd: 10,
+                bounds: bounds_a,
+            }
+        );
+
+        // 2. Switch A -> B -> hidden even when desktop mode is enabled!
+        let d2 = eval(&rules, Some(&fg_b), true, true);
+        assert!(!d2.show);
+        assert!(d2.release_interaction);
+        assert_eq!(d2.reason, TargetEligibilityReason::UnassignedTarget);
+
+        // 3. Switch B -> Desktop (desktop mode on -> shown; off -> hidden).
+        let d3_on = eval(&rules, Some(&fg_desktop), true, true);
+        assert!(d3_on.show);
+        assert_eq!(d3_on.mode, ActiveOverlayMode::Desktop);
+        let d3_off = eval(&rules, Some(&fg_desktop), false, true);
+        assert!(!d3_off.show);
+        assert_eq!(d3_off.reason, TargetEligibilityReason::DesktopModeDisabled);
+
+        // 4. Restart A with a new PID -> still recognized automatically.
+        let fg_a_restart = ForegroundTargetContext {
+            pid: 4004,
+            hwnd: 40,
+            process_creation_ticks: Some(444),
+            ..fg_a.clone()
+        };
+        let d4 = eval(&rules, Some(&fg_a_restart), false, true);
+        assert!(d4.show);
+        assert_eq!(d4.matched_rule_id.as_deref(), Some(id_a.as_str()));
+
+        // 5. Reuse A's old PID (1001) for B -> hidden!
+        let fg_b_reused_pid = ForegroundTargetContext {
+            pid: 1001,
+            hwnd: 50,
+            process_creation_ticks: Some(555),
+            ..fg_b.clone()
+        };
+        let d5 = eval(&rules, Some(&fg_b_reused_pid), true, true);
+        assert!(!d5.show);
+        assert_eq!(d5.reason, TargetEligibilityReason::UnassignedTarget);
+
+        // 6. Rename A's label -> rule still matches.
+        assert!(rules.set_display_name(&id_a, "Client A Renamed".into()));
+        let d6 = eval(&rules, Some(&fg_a_restart), false, true);
+        assert!(d6.show);
+
+        // 7. Disable A -> hidden immediately.
+        assert!(rules.set_enabled(&id_a, false));
+        let d7 = eval(&rules, Some(&fg_a_restart), true, true);
+        assert!(!d7.show);
+        assert!(d7.release_interaction);
+        assert_eq!(d7.reason, TargetEligibilityReason::RuleDisabled);
+
+        // 8. Re-enable A -> visible again.
+        assert!(rules.set_enabled(&id_a, true));
+        assert!(eval(&rules, Some(&fg_a_restart), false, true).show);
+
+        // 9. Master switch off suspends without erasing A.
+        let d_master = eval(&rules, Some(&fg_a_restart), false, false);
+        assert!(!d_master.show);
+        assert_eq!(d_master.reason, TargetEligibilityReason::MasterDisabled);
+        assert_eq!(rules.rules.len(), 1);
+
+        // 10. Move A to a new path and repair explicitly.
+        let moved_a = r"E:\Moved\A\client.exe";
+        let fg_a_moved = ForegroundTargetContext {
+            exe_path: Some(moved_a.into()),
+            ..fg_a_restart.clone()
+        };
+        assert!(!eval(&rules, Some(&fg_a_moved), false, true).show);
+        rules.change_executable(&id_a, moved_a).unwrap();
+        assert!(eval(&rules, Some(&fg_a_moved), false, true).show);
+    }
+
+    #[test]
+    fn launcher_isolation_and_unlocked_overlay_focus_and_hidden_reasons() {
+        use crate::targets::{OverlayTargetStore, TargetRuleSource};
+
+        let mut rules = OverlayTargetStore::default();
+        rules
+            .upsert_rule(
+                r"C:\Launchers\launcher.exe",
+                Some("Launcher"),
+                true,
+                TargetRuleSource::Manual,
+                1,
+            )
+            .unwrap();
+        let launcher_id = rules.rules[0].id.clone();
+
+        let child_fg = ForegroundTargetContext {
+            pid: 99,
+            hwnd: 99,
+            exe_path: Some(r"C:\Games\Child\game.exe".into()),
+            process_inaccessible: false,
+            process_creation_ticks: Some(1),
+            is_desktop_shell: false,
+            is_overlay_window: false,
+            fullscreen: FullscreenType::Windowed,
+            minimized: false,
+            occluded_or_invalid_bounds: false,
+            bounds: Some(Rect {
+                x: 0,
+                y: 0,
+                width: 1280,
+                height: 720,
+            }),
+        };
+        let d_child = evaluate_eligibility(&EligibilityInputs {
+            runtime_enabled: true,
+            master_enabled: true,
+            logged_in: true,
+            capture_restricted: false,
+            desktop_enabled: true,
+            overlay_unlocked: false,
+            harness_demo_active: false,
+            foreground: Some(&child_fg),
+            last_verified_target: None,
+            rules: &rules,
+        });
+        assert!(!d_child.show);
+        assert_eq!(d_child.reason, TargetEligibilityReason::UnassignedTarget);
+
+        // Unlocked overlay focus preserves last verified target.
+        let own_fg = ForegroundTargetContext {
+            pid: 1,
+            hwnd: 2,
+            exe_path: None,
+            process_inaccessible: false,
+            process_creation_ticks: None,
+            is_desktop_shell: false,
+            is_overlay_window: true,
+            fullscreen: FullscreenType::BorderlessFullscreen,
+            minimized: false,
+            occluded_or_invalid_bounds: false,
+            bounds: None,
+        };
+        let verified = VerifiedTarget {
+            rule_id: launcher_id.clone(),
+            pid: 55,
+            hwnd: 55,
+            process_creation_ticks: Some(10),
+            bounds: Rect {
+                x: 10,
+                y: 10,
+                width: 800,
+                height: 600,
+            },
+        };
+        let d_own = evaluate_eligibility(&EligibilityInputs {
+            runtime_enabled: true,
+            master_enabled: true,
+            logged_in: true,
+            capture_restricted: false,
+            desktop_enabled: false,
+            overlay_unlocked: true,
+            harness_demo_active: false,
+            foreground: Some(&own_fg),
+            last_verified_target: Some(&verified),
+            rules: &rules,
+        });
+        assert!(d_own.show);
+        assert_eq!(
+            d_own.reason,
+            TargetEligibilityReason::OverlaySelfFocusedPreserved
+        );
+
+        // Exclusive fullscreen & inaccessible process remain hidden with actionable reasons.
+        let excl_fg = ForegroundTargetContext {
+            exe_path: Some(r"C:\Launchers\launcher.exe".into()),
+            fullscreen: FullscreenType::Fullscreen,
+            ..child_fg.clone()
+        };
+        let d_excl = evaluate_eligibility(&EligibilityInputs {
+            runtime_enabled: true,
+            master_enabled: true,
+            logged_in: true,
+            capture_restricted: false,
+            desktop_enabled: true,
+            overlay_unlocked: false,
+            harness_demo_active: false,
+            foreground: Some(&excl_fg),
+            last_verified_target: None,
+            rules: &rules,
+        });
+        assert!(!d_excl.show);
+        assert_eq!(
+            d_excl.reason,
+            TargetEligibilityReason::UnsupportedExclusiveFullscreen
+        );
+        assert!(d_excl.reason.human_explanation().contains("windowed"));
+
+        let inacc_fg = ForegroundTargetContext {
+            exe_path: None,
+            process_inaccessible: true,
+            ..child_fg
+        };
+        let d_inacc = evaluate_eligibility(&EligibilityInputs {
+            runtime_enabled: true,
+            master_enabled: true,
+            logged_in: true,
+            capture_restricted: false,
+            desktop_enabled: true,
+            overlay_unlocked: false,
+            harness_demo_active: false,
+            foreground: Some(&inacc_fg),
+            last_verified_target: None,
+            rules: &rules,
+        });
+        assert!(!d_inacc.show);
+        assert_eq!(d_inacc.reason, TargetEligibilityReason::ProcessUnverifiable);
+
+        // Runtime gated off / logged out / capture restricted.
+        let d_gated = evaluate_eligibility(&EligibilityInputs {
+            runtime_enabled: false,
+            master_enabled: true,
+            logged_in: true,
+            capture_restricted: false,
+            desktop_enabled: true,
+            overlay_unlocked: false,
+            harness_demo_active: false,
+            foreground: Some(&own_fg),
+            last_verified_target: Some(&verified),
+            rules: &rules,
+        });
+        assert_eq!(d_gated.reason, TargetEligibilityReason::RuntimeGatedOff);
     }
 }

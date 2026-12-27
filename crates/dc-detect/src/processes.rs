@@ -197,6 +197,44 @@ pub fn steam_running_app_ids() -> Vec<u32> {
     native::steam_running_app_ids()
 }
 
+/// Single-PID identity queried without scanning the full process table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProcessIdentity {
+    pub pid: u32,
+    pub exe_path: Option<String>,
+    /// OS process creation timestamp (100-ns FILETIME ticks on Windows) to detect PID reuse.
+    pub creation_ticks: Option<u64>,
+    /// True when the OS denied access to inspect the process (e.g. elevated/protected process).
+    pub inaccessible: bool,
+}
+
+/// One visible top-level application window offered by the overlay's Running Windows picker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VisibleAppWindow {
+    pub pid: u32,
+    pub hwnd: usize,
+    pub title: String,
+    pub display_name: String,
+    pub exe_name: String,
+    pub exe_path: String,
+    pub inaccessible: bool,
+}
+
+/// Queries the full executable path and creation timestamp for a single PID.
+pub fn query_process_identity(pid: u32) -> ProcessIdentity {
+    native::query_process_identity(pid)
+}
+
+/// Enumerates eligible visible application windows, excluding `self_pid` and shell windows.
+pub fn enumerate_visible_app_windows(self_pid: u32) -> Vec<VisibleAppWindow> {
+    native::enumerate_visible_app_windows(self_pid)
+}
+
+/// Returns `true` only when `hwnd` belongs to the actual Windows desktop shell (`Progman`/`WorkerW`).
+pub fn is_desktop_hwnd(hwnd: usize) -> bool {
+    native::is_desktop_hwnd(hwnd)
+}
+
 /// Non-empty visible top-level window titles keyed by owning PID.
 pub fn window_titles_by_pid() -> HashMap<u32, String> {
     native::window_titles_by_pid()
@@ -728,6 +766,215 @@ mod native {
         1
     }
 
+    pub fn query_process_identity(pid: u32) -> super::ProcessIdentity {
+        use std::mem::zeroed;
+        use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, FILETIME, GetLastError};
+        use windows_sys::Win32::System::Threading::GetProcessTimes;
+
+        if pid == 0 {
+            return super::ProcessIdentity {
+                pid,
+                exe_path: None,
+                creation_ticks: None,
+                inaccessible: true,
+            };
+        }
+
+        // SAFETY: read-only handle opened with limited query access and closed before returning.
+        unsafe {
+            let handle: HANDLE = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                let denied = GetLastError() == ERROR_ACCESS_DENIED;
+                let fallback_path = nt_process_image_path(pid)
+                    .map(|nt| nt_device_to_drive_path(&nt))
+                    .filter(|p| !p.is_empty());
+                return super::ProcessIdentity {
+                    pid,
+                    exe_path: fallback_path,
+                    creation_ticks: None,
+                    inaccessible: denied,
+                };
+            }
+
+            let mut path_buf = [0u16; 1024];
+            let mut path_len = path_buf.len() as u32;
+            let exe_path =
+                if QueryFullProcessImageNameW(handle, 0, path_buf.as_mut_ptr(), &mut path_len) != 0
+                    && path_len > 0
+                {
+                    Some(wide(&path_buf[..path_len as usize]))
+                } else {
+                    nt_process_image_path(pid)
+                        .map(|nt| nt_device_to_drive_path(&nt))
+                        .filter(|p| !p.is_empty())
+                };
+
+            let mut created: FILETIME = zeroed();
+            let mut exited: FILETIME = zeroed();
+            let mut kernel: FILETIME = zeroed();
+            let mut user: FILETIME = zeroed();
+            let creation_ticks =
+                if GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) != 0 {
+                    Some(
+                        (u64::from(created.dwHighDateTime) << 32)
+                            | u64::from(created.dwLowDateTime),
+                    )
+                } else {
+                    None
+                };
+
+            CloseHandle(handle);
+            super::ProcessIdentity {
+                pid,
+                exe_path,
+                creation_ticks,
+                inaccessible: false,
+            }
+        }
+    }
+
+    pub fn is_desktop_hwnd(hwnd: usize) -> bool {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetClassNameW};
+        if hwnd == 0 {
+            return false;
+        }
+        let window = hwnd as *mut core::ffi::c_void;
+        let mut class = [0u16; 128];
+        // SAFETY: read-only class name query on a window handle.
+        let len = unsafe { GetClassNameW(window, class.as_mut_ptr(), class.len() as i32) };
+        if len <= 0 {
+            return false;
+        }
+        let name = wide(&class[..len as usize]);
+        if name == "Progman" {
+            return true;
+        }
+        if name == "WorkerW" {
+            let def_view: Vec<u16> = "SHELLDLL_DefView\0".encode_utf16().collect();
+            // SAFETY: checks whether this WorkerW hosts the desktop icon list view.
+            let child = unsafe {
+                FindWindowExW(
+                    window,
+                    std::ptr::null_mut(),
+                    def_view.as_ptr(),
+                    std::ptr::null(),
+                )
+            };
+            return !child.is_null();
+        }
+        false
+    }
+
+    struct VisiblePickerCtx {
+        self_pid: u32,
+        seen_paths: HashMap<String, usize>,
+        out: Vec<super::VisibleAppWindow>,
+    }
+
+    unsafe extern "system" fn each_picker_window(
+        window: *mut core::ffi::c_void,
+        param: isize,
+    ) -> i32 {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindowTextW};
+        // SAFETY: `param` points to `VisiblePickerCtx` owned by `enumerate_visible_app_windows`.
+        unsafe {
+            let ctx = &mut *(param as *mut VisiblePickerCtx);
+            let Some(candidate) = inspect_window(window) else {
+                return 1;
+            };
+            if candidate.pid == 0
+                || candidate.pid == ctx.self_pid
+                || !super::is_windowed_process_candidate(&candidate)
+                || candidate.cloaked
+            {
+                return 1;
+            }
+            let mut class_buf = [0u16; 128];
+            let class_len = GetClassNameW(window, class_buf.as_mut_ptr(), class_buf.len() as i32);
+            if class_len > 0 {
+                let class_name = wide(&class_buf[..class_len as usize]);
+                if matches!(
+                    class_name.as_str(),
+                    "Progman"
+                        | "WorkerW"
+                        | "Shell_TrayWnd"
+                        | "Shell_SecondaryTrayWnd"
+                        | "Windows.UI.Core.CoreWindow"
+                ) {
+                    return 1;
+                }
+            }
+            let mut title_buf = [0u16; 256];
+            let title_len = GetWindowTextW(window, title_buf.as_mut_ptr(), title_buf.len() as i32);
+            let title = if title_len > 0 {
+                wide(&title_buf[..title_len as usize]).trim().to_owned()
+            } else {
+                String::new()
+            };
+            if title.is_empty() {
+                return 1;
+            }
+
+            let ident = query_process_identity(candidate.pid);
+            let Some(exe_path) = ident.exe_path.filter(|p| !p.trim().is_empty()) else {
+                return 1;
+            };
+            let exe_name = exe_path
+                .rsplit(['\\', '/'])
+                .next()
+                .unwrap_or(&exe_path)
+                .to_owned();
+            let norm_key = exe_path.replace('/', "\\").to_lowercase();
+            let display_name = exe_name
+                .strip_suffix(".exe")
+                .or_else(|| exe_name.strip_suffix(".EXE"))
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&exe_name)
+                .to_owned();
+
+            if let Some(&idx) = ctx.seen_paths.get(&norm_key) {
+                if ctx.out[idx].title.is_empty() && !title.is_empty() {
+                    ctx.out[idx].title = title;
+                }
+                return 1;
+            }
+            let idx = ctx.out.len();
+            ctx.seen_paths.insert(norm_key, idx);
+            ctx.out.push(super::VisibleAppWindow {
+                pid: candidate.pid,
+                hwnd: window as usize,
+                title,
+                display_name,
+                exe_name,
+                exe_path,
+                inaccessible: ident.inaccessible,
+            });
+        }
+        1
+    }
+
+    pub fn enumerate_visible_app_windows(self_pid: u32) -> Vec<super::VisibleAppWindow> {
+        let mut ctx = VisiblePickerCtx {
+            self_pid,
+            seen_paths: HashMap::new(),
+            out: Vec::new(),
+        };
+        // SAFETY: `ctx` outlives the synchronous `EnumWindows` call.
+        unsafe {
+            EnumWindows(
+                Some(each_picker_window),
+                (&mut ctx as *mut VisiblePickerCtx) as isize,
+            );
+        }
+        ctx.out.sort_by(|a, b| {
+            a.display_name
+                .to_lowercase()
+                .cmp(&b.display_name.to_lowercase())
+                .then_with(|| a.exe_path.to_lowercase().cmp(&b.exe_path.to_lowercase()))
+        });
+        ctx.out
+    }
+
     pub fn window_titles_by_pid() -> HashMap<u32, String> {
         let mut titles = HashMap::new();
         // SAFETY: callback reads visible windows into `titles` for the duration of `EnumWindows`.
@@ -845,6 +1092,35 @@ mod native {
         Vec::new()
     }
 
+    pub fn query_process_identity(pid: u32) -> super::ProcessIdentity {
+        let exe_path = std::fs::read_link(format!("/proc/{pid}/exe"))
+            .ok()
+            .map(|p| {
+                p.to_string_lossy()
+                    .trim_end_matches(" (deleted)")
+                    .to_owned()
+            });
+        let creation_ticks = std::fs::metadata(format!("/proc/{pid}"))
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos() as u64);
+        super::ProcessIdentity {
+            pid,
+            inaccessible: exe_path.is_none(),
+            exe_path,
+            creation_ticks,
+        }
+    }
+
+    pub fn enumerate_visible_app_windows(_self_pid: u32) -> Vec<super::VisibleAppWindow> {
+        Vec::new()
+    }
+
+    pub fn is_desktop_hwnd(_hwnd: usize) -> bool {
+        false
+    }
+
     pub fn window_titles_by_pid() -> HashMap<u32, String> {
         HashMap::new()
     }
@@ -889,6 +1165,23 @@ mod native {
 
     pub fn steam_running_app_ids() -> Vec<u32> {
         Vec::new()
+    }
+
+    pub fn query_process_identity(pid: u32) -> super::ProcessIdentity {
+        super::ProcessIdentity {
+            pid,
+            exe_path: None,
+            creation_ticks: None,
+            inaccessible: true,
+        }
+    }
+
+    pub fn enumerate_visible_app_windows(_self_pid: u32) -> Vec<super::VisibleAppWindow> {
+        Vec::new()
+    }
+
+    pub fn is_desktop_hwnd(_hwnd: usize) -> bool {
+        false
     }
 
     pub fn window_titles_by_pid() -> HashMap<u32, String> {

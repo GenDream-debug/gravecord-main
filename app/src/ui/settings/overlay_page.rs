@@ -274,12 +274,21 @@ impl Root {
                     ),
                     cx,
                 );
-                let card = div().flex().flex_col().gap(px(12.)).child(card)
+                let card = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .child(card)
+                    .child(self.overlay_games_and_apps_section(cx))
                     .child(self.overlay_switch_card(
-                        DESKTOP, "Overlay anche fuori dai giochi",
-                        "Con l’overlay attivo, mostra i widget fissati anche sul desktop. Usa la scorciatoia per interagire ed Esc per tornare al desktop.",
+                        DESKTOP,
+                        dc_intl::tr("Desktop Overlay"),
+                        dc_intl::tr(
+                            "Shows pinned widgets only over the Windows desktop. Never falls back over unassigned or unsupported apps.",
+                        ),
                         cx,
-                    )).into_any_element();
+                    ))
+                    .into_any_element();
                 match self.overlay_current_game_card(cx) {
                     Some(game) => div()
                         .flex()
@@ -971,9 +980,611 @@ impl Root {
             );
         }
         if scope != SwitchScope::Global {
-            self.detect.store.toggle_overlay(game, on, Some(on));
-            self.persist_detect_store();
+            if let Some(path) = crate::games::resolve_game_exe_path(game) {
+                let id = dc_overlay::targets::normalize_exe_path(&path);
+                if let Some(id) = id {
+                    let exists = self.overlay.targets.find_by_id(&id).is_some();
+                    if exists {
+                        self.overlay.targets.set_enabled(&id, on);
+                    } else if on {
+                        let _ = self.overlay.targets.upsert_rule(
+                            &path,
+                            game.name.as_deref(),
+                            true,
+                            dc_overlay::targets::TargetRuleSource::Manual,
+                            0,
+                        );
+                    }
+                    self.overlay_targets_save();
+                }
+            }
+            self.overlay.sync_dirty = true;
         }
+    }
+
+    fn overlay_browse_for_exe(
+        &self,
+        repair_rule_id: Option<String>,
+        ambiguous_legacy_key: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let rx = crate::ui::native_dialog::open_paths(
+            gpui::PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some(dc_intl::tr("Select executable").into()),
+            },
+            crate::ui::native_dialog::EXE_FILTERS,
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let path_str = path.to_string_lossy().into_owned();
+            let _ = this.update(cx, |root, cx| {
+                if let Some(old_id) = repair_rule_id.as_deref() {
+                    let _ = root.overlay_change_target_exe(old_id, &path_str, cx);
+                } else {
+                    let _ = root.overlay_add_target_path(
+                        &path_str,
+                        None,
+                        dc_overlay::targets::TargetRuleSource::Manual,
+                        cx,
+                    );
+                    if let Some(legacy_key) = ambiguous_legacy_key.as_deref() {
+                        if root.overlay.targets.resolve_ambiguous(legacy_key) {
+                            root.overlay_targets_save();
+                        }
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Prominent **Games & Apps** assignment section for Settings → Game Overlay.
+    fn overlay_games_and_apps_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let master_on = self.overlay_global().oop;
+        let rules = &self.overlay.targets.rules;
+        let picker_open = self.overlay.picker_open;
+        let feedback = self.overlay.picker_feedback.clone();
+        let highlighted = self.overlay.highlighted_rule_id.clone();
+
+        let add_running_btn = div()
+            .id("overlay-add-running")
+            .px(px(12.))
+            .h(px(32.))
+            .rounded(px(8.))
+            .bg(color("--control-brand-background-default"))
+            .hover(|s| s.bg(color("--control-brand-background-hover")))
+            .text_size(px(13.))
+            .font_weight(FontWeight(600.))
+            .text_color(gpui::white())
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.overlay.picker_open = !this.overlay.picker_open;
+                if this.overlay.picker_open {
+                    this.overlay_refresh_picker_windows();
+                }
+                cx.notify();
+            }))
+            .child(dc_intl::tr("Running windows"));
+
+        let browse_exe_btn = div()
+            .id("overlay-browse-exe")
+            .px(px(12.))
+            .h(px(32.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(color("--control-secondary-border-default"))
+            .bg(color("--control-secondary-background-default"))
+            .hover(|s| s.bg(color("--control-secondary-background-hover")))
+            .text_size(px(13.))
+            .font_weight(FontWeight(500.))
+            .text_color(color("--control-secondary-text-default"))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.overlay_browse_for_exe(None, None, cx);
+            }))
+            .child(dc_intl::tr("Browse for .exe"));
+
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .flex_wrap()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(px(16.))
+                            .line_height(px(20.))
+                            .font_weight(FontWeight(600.))
+                            .text_color(color("--text-strong"))
+                            .child(dc_intl::tr("Games & Apps")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .line_height(px(18.))
+                            .text_color(color("--text-subtle"))
+                            .child(dc_intl::tr(
+                                "Choose exactly which games or Windows apps show the overlay. Unlisted apps never show it.",
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .flex_shrink_0()
+                    .child(add_running_btn)
+                    .child(browse_exe_btn),
+            );
+
+        let picker = picker_open.then(|| {
+            let query = self.overlay.picker_search.trim().to_lowercase();
+            let filtered: Vec<_> = self
+                .overlay
+                .picker_windows
+                .iter()
+                .filter(|w| {
+                    query.is_empty()
+                        || w.display_name.to_lowercase().contains(&query)
+                        || w.title.to_lowercase().contains(&query)
+                        || w.exe_name.to_lowercase().contains(&query)
+                        || w.exe_path.to_lowercase().contains(&query)
+                })
+                .cloned()
+                .collect();
+
+            let refresh_btn = div()
+                .id("overlay-picker-refresh")
+                .px(px(10.))
+                .h(px(28.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(color("--border-subtle"))
+                .bg(color("--background-surface-higher"))
+                .text_size(px(12.))
+                .text_color(color("--text-default"))
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.overlay_refresh_picker_windows();
+                    cx.notify();
+                }))
+                .child(dc_intl::tr("Refresh"));
+
+            let rows: Vec<AnyElement> = if filtered.is_empty() {
+                vec![
+                    div()
+                        .py(px(10.))
+                        .text_size(px(13.))
+                        .text_color(color("--text-muted"))
+                        .child(dc_intl::tr("No matching running windows found."))
+                        .into_any_element(),
+                ]
+            } else {
+                filtered
+                    .into_iter()
+                    .map(|win| {
+                        let parent = dc_overlay::targets::disambiguated_parent(&win.exe_path);
+                        let exe_path = win.exe_path.clone();
+                        let display_name = win.display_name.clone();
+                        let row_id = SharedString::from(format!("overlay-pick-{}", win.hwnd));
+                        div()
+                            .id(row_id)
+                            .px(px(10.))
+                            .py(px(8.))
+                            .rounded(px(6.))
+                            .hover(|s| s.bg(color("--background-mod-subtle")))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(10.))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let _ = this.overlay_add_target_path(
+                                    &exe_path,
+                                    Some(&display_name),
+                                    dc_overlay::targets::TargetRuleSource::RunningWindow,
+                                    cx,
+                                );
+                                this.overlay.picker_open = false;
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(14.))
+                                            .font_weight(FontWeight(500.))
+                                            .text_color(color("--text-strong"))
+                                            .child(format!("{} — {}", win.display_name, win.title)),
+                                    )
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(12.))
+                                            .text_color(color("--text-muted"))
+                                            .child(format!("{}  {}", win.exe_name, parent)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .px(px(8.))
+                                    .py(px(4.))
+                                    .rounded(px(6.))
+                                    .bg(color("--control-secondary-background-default"))
+                                    .text_size(px(12.))
+                                    .text_color(color("--text-default"))
+                                    .child(dc_intl::tr("Add")),
+                            )
+                            .into_any_element()
+                    })
+                    .collect()
+            };
+
+            div()
+                .mt(px(8.))
+                .p(px(10.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(color("--border-subtle"))
+                .bg(color("--background-surface-high"))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight(600.))
+                                .text_color(color("--text-strong"))
+                                .child(dc_intl::tr("Running windows")),
+                        )
+                        .child(refresh_btn),
+                )
+                .children(rows)
+        });
+
+        let unresolved: Vec<_> = self
+            .overlay
+            .targets
+            .unresolved_ambiguous()
+            .cloned()
+            .collect();
+        let ambiguous_banner = (!unresolved.is_empty()).then(|| {
+            div()
+                .mt(px(8.))
+                .p(px(10.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(color("--text-warning"))
+                .bg(color("--background-mod-muted"))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight(600.))
+                        .text_color(color("--text-warning"))
+                        .child(dc_intl::tr(
+                            "Some legacy overlay entries need an executable path:",
+                        )),
+                )
+                .children(unresolved.into_iter().map(|entry| {
+                    let key_fix = entry.legacy_key.clone();
+                    let key_dismiss = entry.legacy_key.clone();
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(color("--text-default"))
+                                .child(format!("{} ({})", entry.name, entry.raw_exe)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(6.))
+                                .flex_shrink_0()
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "overlay-amb-fix-{}",
+                                            entry.legacy_key
+                                        )))
+                                        .px(px(8.))
+                                        .py(px(3.))
+                                        .rounded(px(4.))
+                                        .bg(color("--control-secondary-background-default"))
+                                        .text_size(px(12.))
+                                        .text_color(color("--text-default"))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.overlay_browse_for_exe(
+                                                None,
+                                                Some(key_fix.clone()),
+                                                cx,
+                                            );
+                                        }))
+                                        .child(dc_intl::tr("Select .exe")),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "overlay-amb-dismiss-{}",
+                                            entry.legacy_key
+                                        )))
+                                        .px(px(8.))
+                                        .py(px(3.))
+                                        .rounded(px(4.))
+                                        .text_size(px(12.))
+                                        .text_color(color("--text-muted"))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if this
+                                                .overlay
+                                                .targets
+                                                .resolve_ambiguous(&key_dismiss)
+                                            {
+                                                this.overlay_targets_save();
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .child(dc_intl::tr("Dismiss")),
+                                ),
+                        )
+                }))
+        });
+
+        let list_body: AnyElement = if rules.is_empty() {
+            div()
+                .mt(px(8.))
+                .p(px(14.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(color("--border-subtle"))
+                .bg(color("--background-surface-high"))
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .font_weight(FontWeight(500.))
+                        .text_color(color("--text-strong"))
+                        .child(dc_intl::tr("No games or apps assigned yet.")),
+                )
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(color("--text-muted"))
+                        .child(dc_intl::tr(
+                            "Click \"Running windows\" to pick an open app or \"Browse for .exe\" to register a closed one without launching it.",
+                        )),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .mt(px(8.))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .children(rules.iter().map(|rule| {
+                    let status = self.overlay_rule_live_status(rule);
+                    let is_highlighted = highlighted.as_deref() == Some(rule.id.as_str());
+                    let id_toggle = rule.id.clone();
+                    let id_change = rule.id.clone();
+                    let id_remove = rule.id.clone();
+                    let enabled = rule.enabled;
+                    let status_color = match status {
+                        dc_overlay::decision::RuleLiveStatus::OverlayVisible => {
+                            color("--status-positive")
+                        }
+                        dc_overlay::decision::RuleLiveStatus::MissingFile
+                        | dc_overlay::decision::RuleLiveStatus::RunningUnsupportedFullscreen
+                        | dc_overlay::decision::RuleLiveStatus::RunningInaccessible => {
+                            color("--text-warning")
+                        }
+                        _ => color("--text-muted"),
+                    };
+                    div()
+                        .id(SharedString::from(format!("overlay-rule-{}", rule.id)))
+                        .px(px(12.))
+                        .py(px(10.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(if is_highlighted {
+                            color("--control-brand-background-default")
+                        } else {
+                            color("--background-mod-muted")
+                        })
+                        .bg(color("--background-surface-high"))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .min_w(px(0.))
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(px(14.))
+                                                .font_weight(FontWeight(600.))
+                                                .text_color(color("--text-strong"))
+                                                .child(rule.display_name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_size(px(11.))
+                                                .font_weight(FontWeight(600.))
+                                                .text_color(status_color)
+                                                .child(dc_intl::tr(status.label())),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(12.))
+                                        .text_color(color("--text-muted"))
+                                        .child(rule.exe_path.clone()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .flex_shrink_0()
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "overlay-rule-toggle-{}",
+                                            rule.id
+                                        )))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.overlay_set_target_enabled(
+                                                &id_toggle, !enabled, cx,
+                                            );
+                                        }))
+                                        .child(plain_switch(enabled && master_on)),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "overlay-rule-change-{}",
+                                            rule.id
+                                        )))
+                                        .px(px(8.))
+                                        .py(px(4.))
+                                        .rounded(px(6.))
+                                        .border_1()
+                                        .border_color(color("--control-secondary-border-default"))
+                                        .bg(color("--control-secondary-background-default"))
+                                        .hover(|s| {
+                                            s.bg(color("--control-secondary-background-hover"))
+                                        })
+                                        .text_size(px(12.))
+                                        .text_color(color("--control-secondary-text-default"))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.overlay_browse_for_exe(
+                                                Some(id_change.clone()),
+                                                None,
+                                                cx,
+                                            );
+                                        }))
+                                        .child(dc_intl::tr("Change executable")),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "overlay-rule-remove-{}",
+                                            rule.id
+                                        )))
+                                        .px(px(8.))
+                                        .py(px(4.))
+                                        .rounded(px(6.))
+                                        .hover(|s| s.bg(color("--background-mod-subtle")))
+                                        .text_size(px(12.))
+                                        .text_color(color("--text-feedback-critical"))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.overlay_remove_target(&id_remove, cx);
+                                        }))
+                                        .child(dc_intl::tr("Remove")),
+                                ),
+                        )
+                }))
+                .into_any_element()
+        };
+
+        div()
+            .py(px(8.))
+            .child(
+                div()
+                    .p(px(16.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(color("--background-mod-muted"))
+                    .bg(solid("--background-base-lower"))
+                    .flex()
+                    .flex_col()
+                    .child(header)
+                    .children(feedback.map(|msg| {
+                        div()
+                            .mt(px(6.))
+                            .text_size(px(12.))
+                            .text_color(color("--text-warning"))
+                            .child(msg)
+                    }))
+                    .children(picker)
+                    .children(ambiguous_banner)
+                    .child(list_body)
+                    .when(!master_on && !rules.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .mt(px(8.))
+                                .text_size(px(12.))
+                                .text_color(color("--text-muted"))
+                                .child(dc_intl::tr(
+                                    "Master overlay switch is off. Your saved apps are paused and will resume when re-enabled.",
+                                )),
+                        )
+                    }),
+            )
+            .into_any_element()
     }
 }
 

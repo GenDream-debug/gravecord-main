@@ -1134,6 +1134,55 @@ impl Root {
                         }),
                 )
             })
+            .child({
+                let overlay_game = toggle_game.clone();
+                let overlay_on = crate::games::resolve_game_exe_path(&overlay_game)
+                    .is_some_and(|path| {
+                        self.overlay
+                            .targets
+                            .find_by_path(&path)
+                            .is_some_and(|r| r.enabled)
+                    });
+                div()
+                    .id(gpui::SharedString::from(format!(
+                        "registered-game-overlay-{id}"
+                    )))
+                    .ml(px(8.))
+                    .px(px(8.))
+                    .h(px(26.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(if overlay_on {
+                        color("--status-positive")
+                    } else {
+                        color("--border-subtle")
+                    })
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_size(px(11.))
+                    .font_weight(FontWeight(600.))
+                    .text_color(if overlay_on {
+                        color("--status-positive")
+                    } else {
+                        color("--text-muted")
+                    })
+                    .cursor_pointer()
+                    .hover(|s| s.bg(color("--background-mod-subtle")))
+                    .child(dc_intl::tr(if overlay_on { "Overlay ON" } else { "Overlay OFF" }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.overlay_toggle_game_rule(&overlay_game, cx) {
+                            this.show_toast(
+                                dc_intl::tr(
+                                    "Could not determine executable path. Add it in Settings → Game Overlay.",
+                                ),
+                                ToastIcon::Info,
+                                cx,
+                            );
+                        }
+                    }))
+            })
             .child(
                 div()
                     .id(gpui::SharedString::from(format!(

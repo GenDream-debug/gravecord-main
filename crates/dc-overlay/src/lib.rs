@@ -31,6 +31,7 @@ pub mod nudge;
 #[cfg(windows)]
 pub mod platform;
 pub mod store;
+pub mod targets;
 pub mod text_chat;
 pub mod video;
 pub mod voice;

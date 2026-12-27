@@ -91,6 +91,53 @@ impl Root {
             button,
             cx,
         );
+        let game_for_overlay = game.clone();
+        let overlay_assigned = crate::games::resolve_game_exe_path(&game_for_overlay)
+            .is_some_and(|path| {
+                self.overlay
+                    .targets
+                    .find_by_path(&path)
+                    .is_some_and(|r| r.enabled)
+            });
+        let overlay_btn = {
+            let game_click = game_for_overlay.clone();
+            let tip = if overlay_assigned {
+                dc_intl::tr("Disable overlay for this app")
+            } else {
+                dc_intl::tr("Enable overlay for this app")
+            };
+            let btn = div()
+                .id("running-game-overlay-toggle")
+                .size(px(32.))
+                .rounded(px(8.))
+                .text_color(if overlay_assigned {
+                    color("--status-positive")
+                } else {
+                    color("--icon-subtle")
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(|style| {
+                    style
+                        .bg(color("--control-secondary-background-hover"))
+                        .text_color(color("--interactive-text-hover"))
+                })
+                .on_click(cx.listener(move |root, _, _, cx| {
+                    root.overlay_toggle_game_rule(&game_click, cx);
+                }))
+                .child(svg().path("icons/settings_game_overlay.svg").size(px(18.)));
+            self.with_tip(
+                "running-game-overlay-toggle",
+                super::tooltip::Tip::body(
+                    super::tooltip::Body::Text(tip.into()),
+                    super::tooltip::Side::Top,
+                ),
+                btn,
+                cx,
+            )
+        };
         let picture = self.overlay_game_icon(game.id.as_deref());
         if let Some(id) = game.id {
             let root = cx.entity().downgrade();
@@ -224,6 +271,7 @@ impl Root {
                         .items_center()
                         .gap(px(4.))
                         .children(clip_button)
+                        .child(overlay_btn)
                         .child(button),
                 )
                 .into_any_element(),

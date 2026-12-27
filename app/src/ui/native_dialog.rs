@@ -29,6 +29,17 @@ pub(super) const JSON_FILTERS: &[FileFilter] = &[
     },
 ];
 
+pub(super) const EXE_FILTERS: &[FileFilter] = &[
+    FileFilter {
+        name: "Applications (*.exe)",
+        spec: "*.exe",
+    },
+    FileFilter {
+        name: "All files",
+        spec: "*.*",
+    },
+];
+
 pub(super) const ALL_FILTERS: &[FileFilter] = &[FileFilter {
     name: "All files",
     spec: "*.*",

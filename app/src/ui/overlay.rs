@@ -507,6 +507,23 @@ pub(super) struct Overlay {
     /// as speaking.
     #[cfg(feature = "capture")]
     pub(super) probe: (u64, Vec<u64>),
+    /// Persistent per-app overlay assignment rules (local only, never transmitted to Discord).
+    pub(super) targets: dc_overlay::targets::OverlayTargetStore,
+    pub(super) targets_loaded: bool,
+    pub(super) legacy_reconciled: bool,
+    /// Bounded cache mapping PID -> ProcessIdentity, invalidated on creation_ticks change (PID reuse).
+    identity_cache: HashMap<u32, dc_detect::ProcessIdentity>,
+    /// Last verified underlying target kept when the unlocked overlay itself holds focus.
+    last_verified_target: Option<decision::VerifiedTarget>,
+    /// Latest runtime eligibility decision shared by renderer, diagnostics, and Settings UI.
+    pub(super) last_decision: Option<decision::EligibilityDecision>,
+    /// Settings UI state for the Games & Apps picker.
+    pub(super) picker_open: bool,
+    pub(super) picker_search: String,
+    pub(super) picker_windows: Vec<dc_detect::VisibleAppWindow>,
+    pub(super) highlighted_rule_id: Option<String>,
+    pub(super) repairing_rule_id: Option<String>,
+    pub(super) picker_feedback: Option<String>,
 }
 
 impl Default for Overlay {
@@ -577,6 +594,18 @@ impl Default for Overlay {
             video_keys: RefCell::new(Vec::new()),
             #[cfg(feature = "capture")]
             probe: (0, Vec::new()),
+            targets: dc_overlay::targets::OverlayTargetStore::default(),
+            targets_loaded: false,
+            legacy_reconciled: false,
+            identity_cache: HashMap::new(),
+            last_verified_target: None,
+            last_decision: None,
+            picker_open: false,
+            picker_search: String::new(),
+            picker_windows: Vec::new(),
+            highlighted_rule_id: None,
+            repairing_rule_id: None,
+            picker_feedback: None,
         }
     }
 }
@@ -861,19 +890,263 @@ impl Root {
         }
     }
 
-    /// `eY` for a game as the overlay reads it.
-    pub(in crate::ui) fn overlay_game_enablement(&self, game: &Game) -> decision::GameEnablement {
-        let global = self.overlay_global();
-        let (user_legacy, user_oop) = self.detect.store.overlay_override(game);
-        let facts = decision::GameFacts {
-            is_launcher: game.is_launcher,
-            user_legacy,
-            user_oop,
-            database_overlay: None,
-            in_database: game.id.is_some(),
-            excluded: false,
+    /// Ensures persistent overlay target rules are loaded from local storage.
+    pub(in crate::ui) fn overlay_targets_ensure_loaded(&mut self) {
+        if self.overlay.targets_loaded {
+            return;
+        }
+        self.overlay.targets_loaded = true;
+        let raw = crate::storage::get(dc_overlay::targets::TARGET_RULES_STORAGE_KEY);
+        self.overlay.targets = dc_overlay::targets::OverlayTargetStore::load_from_value(raw.as_ref());
+    }
+
+    pub(in crate::ui) fn overlay_targets_save(&self) {
+        if crate::storage::is_capture_run() {
+            return;
+        }
+        crate::storage::set(
+            dc_overlay::targets::TARGET_RULES_STORAGE_KEY,
+            self.overlay.targets.to_value(),
+        );
+    }
+
+    fn overlay_now_unix_ms() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0)
+    }
+
+    /// Idempotently reconciles legacy `enableOverlay` / `enableOverlayV3` overrides once per session.
+    pub(in crate::ui) fn overlay_reconcile_legacy(&mut self) {
+        self.overlay_targets_ensure_loaded();
+        let choices: Vec<dc_overlay::targets::LegacyOverlayChoice> = self
+            .detect
+            .store
+            .running_games()
+            .iter()
+            .filter_map(|game| {
+                let (enable_overlay, enable_overlay_v3) = self.detect.store.overlay_override(game);
+                if enable_overlay.is_none() && enable_overlay_v3.is_none() {
+                    return None;
+                }
+                let raw_exe = game.exe_path.clone().unwrap_or_default();
+                let name = game.name.clone().unwrap_or_default();
+                let resolved_exe = crate::games::resolve_game_exe_path(game);
+                Some(dc_overlay::targets::LegacyOverlayChoice {
+                    legacy_key: format!("{raw_exe}:{name}"),
+                    name,
+                    raw_exe,
+                    resolved_exe,
+                    enable_overlay,
+                    enable_overlay_v3,
+                })
+            })
+            .collect();
+        if !choices.is_empty()
+            && self
+                .overlay
+                .targets
+                .reconcile_legacy(&choices, Self::overlay_now_unix_ms())
+        {
+            self.overlay_targets_save();
+        }
+        self.overlay.legacy_reconciled = true;
+    }
+
+    /// Queries process identity for `pid` using a bounded cache that detects PID reuse.
+    fn overlay_identity_for_pid(&mut self, pid: u32) -> dc_detect::ProcessIdentity {
+        let fresh = dc_detect::query_process_identity(pid);
+        if self.overlay.identity_cache.len() > 64 {
+            self.overlay.identity_cache.clear();
+        }
+        self.overlay.identity_cache.insert(pid, fresh.clone());
+        fresh
+    }
+
+    /// Reads cached process identity (read-only path used from `&self` decision helpers).
+    fn overlay_cached_identity(&self, pid: u32) -> Option<&dc_detect::ProcessIdentity> {
+        self.overlay.identity_cache.get(&pid)
+    }
+
+    /// Adds a game or app rule by full executable path without mutating RunningGames or presence.
+    pub(in crate::ui) fn overlay_add_target_path(
+        &mut self,
+        exe_path: &str,
+        display_name: Option<&str>,
+        source: dc_overlay::targets::TargetRuleSource,
+        cx: &mut Context<Self>,
+    ) -> Result<dc_overlay::targets::UpsertOutcome, &'static str> {
+        self.overlay_targets_ensure_loaded();
+        let outcome = self.overlay.targets.upsert_rule(
+            exe_path,
+            display_name,
+            true,
+            source,
+            Self::overlay_now_unix_ms(),
+        )?;
+        let id = self.overlay.targets.rules[outcome.index()].id.clone();
+        self.overlay.highlighted_rule_id = Some(id);
+        match outcome {
+            dc_overlay::targets::UpsertOutcome::Added(_) => {
+                self.overlay.picker_feedback = None;
+                self.overlay_targets_save();
+            }
+            dc_overlay::targets::UpsertOutcome::Existing(_) => {
+                self.overlay.picker_feedback =
+                    Some(dc_intl::tr("This app is already in Games & Apps.").into());
+            }
+        }
+        self.overlay_sync(cx);
+        cx.notify();
+        Ok(outcome)
+    }
+
+    /// Toggles a single saved overlay rule without affecting Registered Games or Discord presence.
+    pub(in crate::ui) fn overlay_set_target_enabled(
+        &mut self,
+        rule_id: &str,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.overlay_targets_ensure_loaded();
+        if self.overlay.targets.set_enabled(rule_id, enabled) {
+            if !enabled
+                && self
+                    .overlay
+                    .last_verified_target
+                    .as_ref()
+                    .is_some_and(|t| t.rule_id == rule_id)
+            {
+                self.overlay.last_verified_target = None;
+            }
+            self.overlay_targets_save();
+            self.overlay_sync(cx);
+            cx.notify();
+        }
+    }
+
+    /// Repairs a moved executable for an existing rule, preserving its label and enabled state.
+    pub(in crate::ui) fn overlay_change_target_exe(
+        &mut self,
+        old_id: &str,
+        new_exe_path: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<dc_overlay::targets::UpsertOutcome, &'static str> {
+        self.overlay_targets_ensure_loaded();
+        let outcome = self.overlay.targets.change_executable(old_id, new_exe_path)?;
+        let new_id = self.overlay.targets.rules[outcome.index()].id.clone();
+        self.overlay.highlighted_rule_id = Some(new_id);
+        self.overlay.repairing_rule_id = None;
+        self.overlay_targets_save();
+        self.overlay_sync(cx);
+        cx.notify();
+        Ok(outcome)
+    }
+
+    /// Removes a rule from Games & Apps only (leaves Registered Games history & activity intact).
+    pub(in crate::ui) fn overlay_remove_target(&mut self, rule_id: &str, cx: &mut Context<Self>) {
+        self.overlay_targets_ensure_loaded();
+        if self.overlay.targets.remove_rule(rule_id) {
+            if self
+                .overlay
+                .last_verified_target
+                .as_ref()
+                .is_some_and(|t| t.rule_id == rule_id)
+            {
+                self.overlay.last_verified_target = None;
+            }
+            if self.overlay.highlighted_rule_id.as_deref() == Some(rule_id) {
+                self.overlay.highlighted_rule_id = None;
+            }
+            self.overlay_targets_save();
+            self.overlay_sync(cx);
+            cx.notify();
+        }
+    }
+
+    pub(in crate::ui) fn overlay_refresh_picker_windows(&mut self) {
+        self.overlay.picker_windows = dc_detect::enumerate_visible_app_windows(std::process::id());
+    }
+
+    pub(in crate::ui) fn overlay_toggle_game_rule(
+        &mut self,
+        game: &Game,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.overlay_targets_ensure_loaded();
+        let Some(path) = crate::games::resolve_game_exe_path(game) else {
+            return false;
         };
-        decision::game_enablement(&facts, true, global.legacy)
+        if let Some(existing) = self.overlay.targets.find_by_path(&path) {
+            let id = existing.id.clone();
+            let next = !existing.enabled;
+            self.overlay_set_target_enabled(&id, next, cx);
+        } else {
+            let label = game.name.as_deref();
+            let _ = self.overlay_add_target_path(
+                &path,
+                label,
+                dc_overlay::targets::TargetRuleSource::Manual,
+                cx,
+            );
+        }
+        true
+    }
+
+    /// Computes live status badge for a rule without scanning all processes every frame.
+    pub(in crate::ui) fn overlay_rule_live_status(
+        &self,
+        rule: &dc_overlay::targets::OverlayTargetRule,
+    ) -> decision::RuleLiveStatus {
+        let master_enabled = self.overlay_global().oop;
+        let file_exists = std::path::Path::new(&rule.exe_path).is_file();
+        let is_running = self
+            .overlay
+            .identity_cache
+            .values()
+            .any(|id| {
+                id.exe_path
+                    .as_deref()
+                    .and_then(dc_overlay::targets::normalize_exe_path)
+                    .as_deref()
+                    == Some(rule.id.as_str())
+            })
+            || self.detect.store.running_games().iter().any(|g| {
+                g.exe_path
+                    .as_deref()
+                    .and_then(dc_overlay::targets::normalize_exe_path)
+                    .as_deref()
+                    == Some(rule.id.as_str())
+            });
+        let dummy = decision::EligibilityDecision {
+            show: false,
+            mode: decision::ActiveOverlayMode::Hidden,
+            reason: decision::TargetEligibilityReason::NoForegroundWindow,
+            matched_rule_id: None,
+            release_interaction: true,
+        };
+        let dec = self.overlay.last_decision.as_ref().unwrap_or(&dummy);
+        decision::rule_live_status(rule, master_enabled, file_exists, is_running, dec)
+    }
+
+    /// Explicit opt-in enablement for a `Game`: checks ONLY `self.overlay.targets` rules.
+    pub(in crate::ui) fn overlay_game_enablement(&self, game: &Game) -> decision::GameEnablement {
+        if game.is_launcher {
+            return decision::GameEnablement::default();
+        }
+        let Some(raw) = game.exe_path.as_deref() else {
+            return decision::GameEnablement::default();
+        };
+        let enabled = self
+            .overlay
+            .targets
+            .find_by_path(raw)
+            .is_some_and(|rule| rule.enabled);
+        decision::GameEnablement {
+            oop: enabled,
+            legacy: false,
+        }
     }
 
     pub(in crate::ui) fn overlay_desktop_enabled(&self) -> bool {
@@ -882,34 +1155,108 @@ impl Root {
             .unwrap_or(false)
     }
 
+    /// Returns true ONLY when the user explicitly enabled desktop mode AND the actual Windows
+    /// desktop shell (`Progman` / desktop `WorkerW`) is currently in the foreground. Never acts as
+    /// a fallback over unassigned, disabled, or unsupported foreground applications.
     fn overlay_desktop_available(&self) -> bool {
-        self.stores.current_user.is_some()
+        if !(self.stores.current_user.is_some()
             && self.overlay_global().oop
             && self.overlay_desktop_enabled()
-            && !crate::storage::is_capture_run()
-            && !(self.overlay.tracker.in_front(self.overlay.hwnd)
-                && self.overlay_focused_game().is_some())
+            && !crate::storage::is_capture_run())
+        {
+            return false;
+        }
+        let Some(front) = self.overlay.foreground else {
+            return false;
+        };
+        if self.overlay.hwnd.is_some_and(|own| own == front.root || own == front.hwnd) {
+            return self.overlay.last_verified_target.is_none();
+        }
+        dc_detect::is_desktop_hwnd(front.hwnd as usize)
     }
 
-    /// Where the window is shown now and how, or none: `dc_overlay::decision::visible`.
+    fn overlay_foreground_context(&self) -> Option<decision::ForegroundTargetContext> {
+        let fg = self.overlay.foreground?;
+        let is_overlay_window = self
+            .overlay
+            .hwnd
+            .is_some_and(|own| own == fg.root || own == fg.hwnd);
+        let is_desktop_shell = !is_overlay_window && dc_detect::is_desktop_hwnd(fg.hwnd as usize);
+        let ident = if is_overlay_window || is_desktop_shell {
+            None
+        } else {
+            self.overlay_cached_identity(fg.pid)
+        };
+        let exe_path = ident.and_then(|i| i.exe_path.clone());
+        let process_inaccessible = ident.is_some_and(|i| i.inaccessible);
+        let process_creation_ticks = ident.and_then(|i| i.creation_ticks);
+        Some(decision::ForegroundTargetContext {
+            pid: fg.pid,
+            hwnd: fg.hwnd,
+            exe_path,
+            process_inaccessible,
+            process_creation_ticks,
+            is_desktop_shell,
+            is_overlay_window,
+            fullscreen: fg.fullscreen,
+            minimized: fg.fullscreen == FullscreenType::Minimized,
+            occluded_or_invalid_bounds: self.overlay.covered || self.overlay.tracker.moving,
+            bounds: (fg.client.width > 0 && fg.client.height > 0).then_some(fg.client),
+        })
+    }
+
+    /// Evaluates the single unified overlay eligibility decision.
+    pub(super) fn overlay_evaluate_eligibility(&self) -> decision::EligibilityDecision {
+        let harness_demo_active = self.overlay.demo.is_some();
+        let fg_ctx = self.overlay_foreground_context();
+        decision::evaluate_eligibility(&decision::EligibilityInputs {
+            runtime_enabled: gate(),
+            master_enabled: self.overlay_global().oop,
+            logged_in: self.stores.current_user.is_some(),
+            capture_restricted: false,
+            desktop_enabled: self.overlay_desktop_enabled() && !crate::storage::is_capture_run(),
+            overlay_unlocked: !self.overlay.locked,
+            harness_demo_active,
+            foreground: fg_ctx.as_ref(),
+            last_verified_target: self.overlay.last_verified_target.as_ref(),
+            rules: &self.overlay.targets,
+        })
+    }
+
+    /// Where the window is shown now and how, or none: driven solely by [`evaluate_eligibility`].
     pub(super) fn overlay_target(&self) -> Option<(OverlayMethod, Rect)> {
-        let (inputs, rect) = self.overlay_inputs();
-        if let Some(method) = decision::visible(&inputs) {
-            return Some((method, rect?));
+        let dec = self.overlay_evaluate_eligibility();
+        if !dec.show {
+            return None;
         }
-        #[cfg(windows)]
-        if self.overlay_desktop_available() {
-            return Some((
-                OverlayMethod::OutOfProcess,
-                dc_overlay::platform::desktop_work_area()?,
-            ));
+        match dec.mode {
+            decision::ActiveOverlayMode::HarnessDemo => {
+                let (inputs, rect) = self.overlay_inputs();
+                decision::visible(&inputs).and_then(|m| rect.map(|r| (m, r)))
+            }
+            decision::ActiveOverlayMode::TargetWindow { bounds, .. } => {
+                Some((OverlayMethod::OutOfProcess, bounds))
+            }
+            decision::ActiveOverlayMode::Desktop => {
+                #[cfg(windows)]
+                {
+                    return Some((
+                        OverlayMethod::OutOfProcess,
+                        dc_overlay::platform::desktop_work_area()?,
+                    ));
+                }
+                #[cfg(not(windows))]
+                {
+                    None
+                }
+            }
+            decision::ActiveOverlayMode::Hidden => None,
         }
-        None
     }
 
-    /// Why the overlay is not shown now, for the log.
+    /// Why the overlay is not shown now, for diagnostics and the UI.
     pub(super) fn overlay_hidden_reason(&self) -> &'static str {
-        decision::hidden_reason(&self.overlay_inputs().0).unwrap_or("shown")
+        self.overlay_evaluate_eligibility().reason.human_explanation()
     }
 
     /// Drawing panicked (the error boundary `eP` of module 911024): the overlay locks (`OVERLAY_CRASHED`,
@@ -1092,38 +1439,64 @@ impl Root {
         self.overlay_target().map(|(method, _)| method)
     }
 
-    /// A process is a game the overlay tracks: a running game this client detected (or the harness's).
+    /// A process is a target the overlay tracks ONLY if it is the harness demo or has an
+    /// explicit enabled assignment rule matching its verified full executable path.
     fn overlay_tracks(&self, pid: u32) -> bool {
-        self.overlay
+        if self
+            .overlay
             .demo
             .as_ref()
             .is_some_and(|demo| demo.foreground.pid == pid)
-            || self
-                .detect
-                .store
-                .running_games()
-                .iter()
-                .any(|game| game.pid == Some(pid))
+        {
+            return true;
+        }
+        let Some(ident) = self.overlay_cached_identity(pid) else {
+            return false;
+        };
+        if ident.inaccessible {
+            return false;
+        }
+        let Some(exe_path) = ident.exe_path.as_deref() else {
+            return false;
+        };
+        self.overlay
+            .targets
+            .find_by_path(exe_path)
+            .is_some_and(|rule| rule.enabled)
     }
 
     /// The foreground watcher reported a change (`HandleFocusChanged` and the move hooks of the native module): the
     /// overlay's own window keeps the game it covers, an ignored window (Alt+Tab, the taskbar) changes nothing, a
-    /// window of a tracked game becomes the one the overlay is drawn over, and any other window, the app's main window
-    /// included, hides it.
+    /// window of an explicitly assigned app becomes the target, and any other window hides it immediately.
     pub(super) fn overlay_watch_event(&mut self, event: decision::Watch, cx: &mut Context<Self>) {
         // A report the watcher queued just before it was stopped.
         #[cfg(windows)]
         if self.overlay.watcher.is_none() && !crate::storage::is_capture_run() {
             return;
         }
+        self.overlay_targets_ensure_loaded();
         match event {
             decision::Watch::Front(front) => {
                 self.overlay.foreground = front;
+                if let Some(fg) = front {
+                    let is_own = self
+                        .overlay
+                        .hwnd
+                        .is_some_and(|own| own == fg.root || own == fg.hwnd);
+                    if !is_own && !dc_detect::is_desktop_hwnd(fg.hwnd as usize) {
+                        let _ = self.overlay_identity_for_pid(fg.pid);
+                    }
+                }
                 let tracked = front.is_some_and(|front| self.overlay_tracks(front.pid));
                 let before = self.overlay.tracker.target.map(|target| target.hwnd);
-                self.overlay
+                let change = self
+                    .overlay
                     .tracker
                     .focus(front, |_| tracked, self.overlay.hwnd);
+                if change == decision::FocusChange::Lost {
+                    self.overlay.tracker.gone();
+                    self.overlay.last_verified_target = None;
+                }
                 let after = self.overlay.tracker.target.map(|target| target.hwnd);
                 // Another game window: whether something covers it is looked at now, then by the follower.
                 if after != before {
@@ -1144,6 +1517,28 @@ impl Root {
             }
         }
         self.overlay.focused = self.overlay.tracker.target;
+        let dec = self.overlay_evaluate_eligibility();
+        if let decision::ActiveOverlayMode::TargetWindow {
+            ref rule_id,
+            pid,
+            hwnd,
+            bounds,
+        } = dec.mode
+        {
+            let ticks = self
+                .overlay_cached_identity(pid)
+                .and_then(|i| i.creation_ticks);
+            self.overlay.last_verified_target = Some(decision::VerifiedTarget {
+                rule_id: rule_id.clone(),
+                pid,
+                hwnd,
+                process_creation_ticks: ticks,
+                bounds,
+            });
+        } else if dec.release_interaction {
+            self.overlay.last_verified_target = None;
+        }
+        self.overlay.last_decision = Some(dec);
         self.overlay_sync(cx);
     }
 

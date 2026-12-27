@@ -773,17 +773,44 @@ fn append_steam_detected_games(
         let Some(pid) = matched_pid else {
             continue;
         };
+        let real_process = processes.iter().find(|p| p.pid == pid);
+        let real_exe_path = real_process
+            .map(|p| p.path.trim())
+            .filter(|p| !p.is_empty() && (p.contains('\\') || p.contains('/')))
+            .map(str::to_owned);
+        let real_exe_name = real_process
+            .map(|p| p.name.trim())
+            .filter(|n| !n.is_empty())
+            .map(str::to_owned);
         games.push(Detected {
             pid,
             pid_path: vec![pid],
-            exe_path: format!("steam://rungameid/{app_id}"),
-            exe_name: format!("steam_app_{app_id}"),
+            exe_path: real_exe_path.unwrap_or_else(|| format!("steam://rungameid/{app_id}")),
+            exe_name: real_exe_name.unwrap_or_else(|| format!("steam_app_{app_id}")),
             id: Some(game.id.to_string()),
             name: game.name.to_string(),
             is_launcher: false,
-            elevated: false,
+            elevated: real_process.is_some_and(|p| p.elevated),
         });
     }
+}
+
+/// Resolves a game's real full executable path when available, never returning synthetic URIs.
+pub(in crate::ui) fn resolve_game_exe_path(game: &Game) -> Option<String> {
+    if let Some(raw) = game.exe_path.as_deref()
+        && dc_overlay::targets::normalize_exe_path(raw).is_some()
+    {
+        return dc_overlay::targets::clean_display_path(raw);
+    }
+    if let Some(pid) = game.pid {
+        let ident = dc_detect::query_process_identity(pid);
+        if let Some(path) = ident.exe_path
+            && dc_overlay::targets::normalize_exe_path(&path).is_some()
+        {
+            return dc_overlay::targets::clean_display_path(&path);
+        }
+    }
+    None
 }
 
 /// Updates `seen_windowed` with currently windowed live processes and prunes exited PIDs.
