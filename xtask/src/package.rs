@@ -216,9 +216,9 @@ fn committed_fork_public_key(repo: &Path) -> Result<[u8; 32]> {
     let text = std::fs::read_to_string(repo.join(FORK_KEY_SOURCE))
         .with_context(|| format!("could not read {FORK_KEY_SOURCE}"))?;
     let bytes: Vec<u8> = text
-        .split("FORK_PUBLIC_KEY")
+        .split("pub const FORK_PUBLIC_KEY")
         .nth(1)
-        .context("no FORK_PUBLIC_KEY in app/src/fork_release_key.rs")?
+        .context("no pub const FORK_PUBLIC_KEY in app/src/fork_release_key.rs")?
         .split("0x")
         .skip(1)
         .map(|hex| u8::from_str_radix(hex.get(..2).unwrap_or_default(), 16))
