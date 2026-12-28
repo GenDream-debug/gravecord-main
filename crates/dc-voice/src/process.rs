@@ -92,6 +92,9 @@ pub struct ProcessingPrefs {
     audition_voice_fx: crate::voice_fx::CompiledFxSlot,
     audition_active: AtomicBool,
     voice_fx_monitor: AtomicBool,
+    voice_fx_monitor_gain: AtomicU32,
+    voice_fx_output_level: AtomicU32,
+    voice_fx_speech_active: AtomicBool,
 }
 
 impl Default for ProcessingPrefs {
@@ -134,6 +137,10 @@ impl ProcessingPrefs {
             audition_voice_fx: crate::voice_fx::CompiledFxSlot::new_bypass(),
             audition_active: AtomicBool::new(false),
             voice_fx_monitor: AtomicBool::new(false),
+            // 1.0f32
+            voice_fx_monitor_gain: AtomicU32::new(0x3F80_0000),
+            voice_fx_output_level: AtomicU32::new(0),
+            voice_fx_speech_active: AtomicBool::new(false),
         }
     }
     pub fn suppression(&self) -> Suppression {
@@ -156,6 +163,16 @@ impl ProcessingPrefs {
     pub fn set_tx_voice_fx_compiled(&self, fx: &crate::voice_fx::CompiledVoiceFx) {
         self.tx_voice_fx.store(fx);
     }
+    /// Atomically updates the outgoing compiled Voice FX recipe and its legacy built-in enum
+    /// indicator WITHOUT overwriting `tx_voice_fx` with `Off` when a custom/online recipe is active.
+    pub fn set_tx_voice_fx_recipe(
+        &self,
+        fx: &crate::voice_fx::CompiledVoiceFx,
+        legacy: crate::voice_fx::VoiceFxPreset,
+    ) {
+        self.voice_fx.store(legacy as u8, Ordering::Release);
+        self.tx_voice_fx.store(fx);
+    }
     pub fn set_audition_voice_fx(&self, fx: Option<&crate::voice_fx::CompiledVoiceFx>) {
         match fx {
             Some(compiled) => {
@@ -175,6 +192,43 @@ impl ProcessingPrefs {
     }
     pub fn set_voice_fx_monitor(&self, on: bool) {
         self.voice_fx_monitor.store(on, Ordering::Release);
+    }
+    pub fn voice_fx_monitor_gain(&self) -> f32 {
+        let v = f32::from_bits(self.voice_fx_monitor_gain.load(Ordering::Relaxed));
+        if v.is_finite() {
+            v.clamp(0.0, 2.0)
+        } else {
+            1.0
+        }
+    }
+    pub fn set_voice_fx_monitor_gain(&self, gain: f32) {
+        let clamped = if gain.is_finite() {
+            gain.clamp(0.0, 2.0)
+        } else {
+            1.0
+        };
+        self.voice_fx_monitor_gain
+            .store(clamped.to_bits(), Ordering::Relaxed);
+    }
+    /// Returns `(normalized_level_0_to_1, speech_active)` from the live Voice FX / monitor path.
+    pub fn voice_fx_meter(&self) -> (f32, bool) {
+        let raw = f32::from_bits(self.voice_fx_output_level.load(Ordering::Relaxed));
+        let level = if raw.is_finite() {
+            raw.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (level, self.voice_fx_speech_active.load(Ordering::Acquire))
+    }
+    pub(crate) fn set_voice_fx_meter(&self, level: f32, speech: bool) {
+        let clamped = if level.is_finite() {
+            level.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.voice_fx_output_level
+            .store(clamped.to_bits(), Ordering::Relaxed);
+        self.voice_fx_speech_active.store(speech, Ordering::Release);
     }
     pub(crate) fn load_tx_voice_fx(
         &self,
@@ -2632,5 +2686,36 @@ mod tests {
             processor.capture_gated(&mut frame, &prefs);
             assert!(processor.network.is_some());
         }
+    }
+
+    #[test]
+    fn set_tx_voice_fx_recipe_keeps_custom_fx_active_when_legacy_is_off() {
+        let prefs = ProcessingPrefs::new();
+        let compiled = crate::voice_fx::CompiledVoiceFx::from_preset(
+            crate::voice_fx::VoiceFxPreset::DeepDemon,
+        );
+        assert!(!compiled.bypass);
+        prefs.set_tx_voice_fx_recipe(&compiled, crate::voice_fx::VoiceFxPreset::Off);
+        assert_eq!(prefs.voice_fx(), crate::voice_fx::VoiceFxPreset::Off);
+
+        let mut last_gen = u64::MAX;
+        let mut cache = crate::voice_fx::CompiledVoiceFx::bypass();
+        prefs.load_tx_voice_fx(&mut last_gen, &mut cache);
+        assert!(
+            !cache.bypass,
+            "custom/online compiled FX must NOT be overwritten by legacy Off!"
+        );
+
+        prefs.set_voice_fx_monitor_gain(f32::NAN);
+        assert_eq!(prefs.voice_fx_monitor_gain(), 1.0);
+        prefs.set_voice_fx_monitor_gain(9.0);
+        assert_eq!(prefs.voice_fx_monitor_gain(), 2.0);
+        prefs.set_voice_fx_monitor_gain(-1.0);
+        assert_eq!(prefs.voice_fx_monitor_gain(), 0.0);
+
+        prefs.set_voice_fx_meter(1.7, true);
+        assert_eq!(prefs.voice_fx_meter(), (1.0, true));
+        prefs.set_voice_fx_meter(f32::NAN, false);
+        assert_eq!(prefs.voice_fx_meter(), (0.0, false));
     }
 }

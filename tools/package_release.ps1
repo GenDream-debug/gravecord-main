@@ -2,6 +2,7 @@ param(
     [string]$Version = "",
     [string]$OutDir = "dist",
     [string]$PrebuiltApp = "",
+    [string]$RuntimeDllDir = "",
     [switch]$SkipSums
 )
 
@@ -175,6 +176,9 @@ foreach ($dir in ($crtDirs | Sort-Object -Unique)) {
 $crtDlls = @()
 foreach ($crtGlob in $crtGlobs) {
     $crtDlls += Get-ChildItem $crtGlob -ErrorAction SilentlyContinue
+}
+if ($RuntimeDllDir -and (Test-Path $RuntimeDllDir)) {
+    $crtDlls += Get-ChildItem (Join-Path $RuntimeDllDir "*.dll") -ErrorAction SilentlyContinue
 }
 $crtDlls = $crtDlls | Sort-Object Name -Unique
 if (-not $crtDlls) {

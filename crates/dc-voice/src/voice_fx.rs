@@ -2274,4 +2274,48 @@ mod tests {
         proc.process(&mut recovered, VoiceFxPreset::Off);
         assert!(recovered.iter().all(|s| s.is_finite()));
     }
+
+    #[test]
+    fn all_online_catalog_recipes_compile_and_transform_audio() {
+        let raw = include_str!("../../../voice_fx_catalog.json");
+        let parsed: serde_json::Value = serde_json::from_str(raw).expect("valid catalog JSON");
+        let recipes = parsed["recipes"].as_array().expect("catalog recipes array");
+        assert!(recipes.len() >= 30);
+        for item in recipes {
+            let recipe: VoiceFxRecipe =
+                serde_json::from_value(item.clone()).expect("deserialize online recipe");
+            let fx = CompiledVoiceFx::compile(&recipe.params);
+            assert!(
+                !fx.bypass,
+                "online recipe '{}' compiled to bypass!",
+                recipe.meta.name
+            );
+            let mut proc = VoiceFxProcessor::new();
+            let mut diff_energy = 0.0f64;
+            for f in 0..35 {
+                let input = sine_frame(300.0, 0.35, f);
+                let mut out = input;
+                proc.process_compiled(&mut out, &fx);
+                for (a, b) in input.iter().zip(out.iter()) {
+                    assert!(
+                        b.is_finite(),
+                        "non-finite output in online recipe '{}'",
+                        recipe.meta.name
+                    );
+                    assert!(
+                        b.abs() <= 4.0,
+                        "unbounded output in online recipe '{}': {b}",
+                        recipe.meta.name
+                    );
+                    let d = f64::from(*a - *b);
+                    diff_energy += d * d;
+                }
+            }
+            assert!(
+                diff_energy > 1e-2,
+                "online recipe '{}' produced negligible audio change ({diff_energy})",
+                recipe.meta.name
+            );
+        }
+    }
 }

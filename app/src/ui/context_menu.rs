@@ -367,6 +367,7 @@ pub(super) enum Act {
     /// Our own row's Deafen (module 198229 `toggleSelfDeaf`).
     VoiceDeafen,
     AutoLevel,
+    FocusVoice,
     SoundboardMute,
     /// Composer text menu: a spelling suggestion (by position), the dictionary rows, the switch, the help page, and
     /// the clipboard rows.
@@ -680,7 +681,7 @@ impl Act {
     /// Every row kind once (`Correction` with its first index). `ordinal` is an exhaustive match, so adding a variant
     /// without listing it here fails the build or the `act_list_is_complete` test.
     #[cfg(test)]
-    pub(super) const ALL: [Act; 284] = [
+    pub(super) const ALL: [Act; 285] = [
         Act::InventoryAbout,
         Act::CopyApplicationId,
         Act::InventoryHide,
@@ -747,6 +748,7 @@ impl Act {
         Act::Volume,
         Act::VoiceMute,
         Act::AutoLevel,
+        Act::FocusVoice,
         Act::SoundboardMute,
         Act::Correction(0),
         Act::AddToDictionary,
@@ -1031,6 +1033,7 @@ impl Act {
             Act::VoiceMute => 53,
             Act::SoundboardMute => 54,
             Act::AutoLevel => 279,
+            Act::FocusVoice => 284,
             Act::Correction(_) => 55,
             Act::AddToDictionary => 56,
             Act::RemoveFromDictionary => 57,
@@ -1500,6 +1503,7 @@ pub(super) fn status(act: Act) -> Status {
         | Act::VoiceMute
         | Act::VoiceDeafen
         | Act::AutoLevel
+        | Act::FocusVoice
         | Act::SoundboardMute
         | Act::DisableVideo
         | Act::StageSpeak
@@ -3625,6 +3629,7 @@ pub(super) struct UserFacts {
     pub voice_muted: bool,
     pub soundboard_muted: bool,
     pub auto_level: bool,
+    pub focus_voice: bool,
     pub video_disabled: bool,
     /// Module 949674: hide `Start a Call` when already in a 1-on-1 DM voice call with this user, or in a popout window.
     pub hide_call: bool,
@@ -4127,6 +4132,7 @@ pub(super) fn overlay_user_items(facts: &UserFacts, has_guild_channel: bool) -> 
         let mut voice_rows = vec![
             Row::new(Act::Volume, dc_intl::t!("m7TNdF")),
             Row::new(Act::VoiceMute, dc_intl::tr("Mute")).check(facts.voice_muted),
+            Row::new(Act::FocusVoice, "Focus Voice (Duck Others)").check(facts.focus_voice),
             Row::new(Act::AutoLevel, "Auto-Level Volume").check(facts.auto_level),
             Row::new(Act::SoundboardMute, dc_intl::tr("Mute Soundboard"))
                 .check(facts.soundboard_muted),
@@ -4307,6 +4313,7 @@ pub(super) fn user_items(facts: &UserFacts) -> Vec<Entry> {
         let mut rows = vec![
             Row::new(Act::Volume, dc_intl::t!("m7TNdF")),
             Row::new(Act::VoiceMute, dc_intl::tr("Mute")).check(facts.voice_muted),
+            Row::new(Act::FocusVoice, "Focus Voice (Duck Others)").check(facts.focus_voice),
             Row::new(Act::AutoLevel, "Auto-Level Volume").check(facts.auto_level),
             Row::new(Act::SoundboardMute, dc_intl::tr("Mute Soundboard"))
                 .check(facts.soundboard_muted),
@@ -4515,6 +4522,7 @@ pub(super) struct State {
     /// People whose soundboard sounds are muted here (`localSoundboardMutes`, from the account: `local_audio.rs`).
     pub soundboard_muted: std::collections::HashSet<Id>,
     pub(super) auto_level: std::collections::HashSet<Id>,
+    pub(super) focus_voices: Vec<Id>,
     /// Each person's volume (a factor) and local mute in the call, as `MediaEngineStore` keeps them
     /// (`local_audio.rs`).
     pub mix: std::collections::HashMap<Id, (f32, bool)>,
@@ -6761,6 +6769,7 @@ impl Root {
                     voice_muted: self.context.mix.get(&user).is_some_and(|mix| mix.1),
                     soundboard_muted: self.context.soundboard_muted.contains(&user),
                     auto_level: self.context.auto_level.contains(&user),
+                    focus_voice: self.is_focus_voice(user),
                     video_disabled: super::call_menus::video_disabled(user),
                     hide_call: known.bot || self.vv.popout_render,
                     ..UserFacts::default()
@@ -6871,6 +6880,7 @@ impl Root {
                     voice_muted: self.context.mix.get(&user).is_some_and(|mix| mix.1),
                     soundboard_muted: self.context.soundboard_muted.contains(&user),
                     auto_level: self.context.auto_level.contains(&user),
+                    focus_voice: self.is_focus_voice(user),
                     video_disabled: super::call_menus::video_disabled(user),
                     hide_call: known.bot
                         || self.vv.popout_render
@@ -9369,6 +9379,9 @@ impl Root {
             (Act::AutoLevel, Target::User { user, .. } | Target::OverlayUser { user, .. }) => {
                 self.toggle_auto_level(user);
                 cx.notify();
+            }
+            (Act::FocusVoice, Target::User { user, .. } | Target::OverlayUser { user, .. }) => {
+                self.toggle_focus_voice(user, cx);
             }
             (Act::SoundboardMute, Target::User { user, .. } | Target::OverlayUser { user, .. }) => {
                 if self.context.soundboard_muted.contains(&user) {

@@ -3633,6 +3633,53 @@ impl Root {
                 16.,
                 "--control-overlay-secondary-text-default",
             ));
+        let is_self_tile = self
+            .stores
+            .current_user
+            .as_ref()
+            .is_some_and(|u| u.id == user_id);
+        let tile_focused =
+            !stream_tile && !outside && !is_self_tile && self.is_focus_voice(user_id);
+        let focus_quick_btn = (!stream_tile && !outside && !is_self_tile).then(|| {
+            div()
+                .id(SharedString::from(format!("{tag}-focus-voice-{user_id}")))
+                .size(px(32.))
+                .rounded(px(crate::ui::theme_radius(8.)))
+                .border_1()
+                .border_color(if tile_focused {
+                    rgba(0xF0B2_32CC)
+                } else {
+                    rgba(0x0000_0000)
+                })
+                .bg(if tile_focused {
+                    rgba(0xF0B2_3238)
+                } else {
+                    mid("--control-overlay-secondary-background-default")
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .text_size(px(14.))
+                .text_color(if tile_focused {
+                    rgba(0xF0B2_32FF)
+                } else {
+                    mid("--control-overlay-secondary-text-default").into()
+                })
+                .when(!tile_focused && !idle, |this| {
+                    this.opacity(0.)
+                        .group_hover(group.clone(), |style| style.opacity(1.))
+                })
+                .when(!tile_focused && idle, |this| this.opacity(0.))
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_focus_voice(user_id, cx);
+                }))
+                .child(if tile_focused { "★" } else { "☆" })
+        });
         let phase = stream_phase(
             stream_tile
                 .then(|| self.stream_watch_progress(user_id))
@@ -4365,9 +4412,46 @@ impl Root {
                         )
                     })
                     .when(!is_focus && !(!outside && zoom_controls), |this| {
-                        this.child(options)
+                        this.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .children(focus_quick_btn)
+                                .child(options),
+                        )
                     }),
             )
+            .when(tile_focused, |this| {
+                let ducking = dc_voice::prefs().focus_duck.is_actively_ducking();
+                this.child(
+                    div()
+                        .absolute()
+                        .top(px(8.))
+                        .left(px(8.))
+                        .px(px(7.))
+                        .h(px(20.))
+                        .rounded(px(10.))
+                        .border_1()
+                        .border_color(if ducking {
+                            rgba(0xF0B2_32EE)
+                        } else {
+                            rgba(0xF0B2_3288)
+                        })
+                        .bg(if ducking {
+                            rgba(0xF0B2_3238)
+                        } else {
+                            rgba(0x1012_18C8)
+                        })
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight(700.))
+                        .text_color(rgba(0xF0B2_32FF))
+                        .child("★ Focus"),
+                )
+            })
             .when(stream_tile && !is_focus, |this| {
                 this.child(
                     div()
@@ -5274,6 +5358,68 @@ impl Root {
                     }),
             )
             // Module 416528: the clips indicator, then the focused stream's quality and LIVE.
+            .children((!self.context.focus_voices.is_empty()).then(|| {
+                let count = self.context.focus_voices.len();
+                let ducking = dc_voice::prefs().focus_duck.is_actively_ducking();
+                let label = if count == 1 {
+                    let uid = self.context.focus_voices[0];
+                    let nm = self
+                        .stores
+                        .users
+                        .get(&uid)
+                        .map(|u| u.display_name().to_owned())
+                        .unwrap_or_else(|| "User".to_owned());
+                    format!("Focus: {nm}")
+                } else {
+                    format!("Focus ({count})")
+                };
+                div()
+                    .id("call-header-focus-pill")
+                    .mr(px(12.))
+                    .max_w(px(160.))
+                    .h(px(24.))
+                    .px(px(8.))
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(if ducking {
+                        rgba(0xF0B2_32EE)
+                    } else {
+                        rgba(0xF0B2_3277)
+                    })
+                    .bg(if ducking {
+                        rgba(0xF0B2_3233)
+                    } else {
+                        rgba(0xF0B2_321A)
+                    })
+                    .hover(|s| s.bg(rgba(0xF0B2_3240)))
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .cursor_pointer()
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_panel_popout(super::voice_panel::Popout::FocusVoice, cx);
+                    }))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(11.))
+                            .text_color(rgba(0xF0B2_32FF))
+                            .child("★"),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight(600.))
+                            .text_color(mid("--white"))
+                            .child(label),
+                    )
+            }))
             .children(self.clips_enabled_badge(cx))
             // Module 416528: the warning of the focused stream (275731) or our focused camera (289552) before LIVE.
             .children(self.vv.focus.tile.and_then(|(owner, kind)| {

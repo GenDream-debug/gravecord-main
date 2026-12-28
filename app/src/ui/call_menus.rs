@@ -297,6 +297,7 @@ pub(super) struct UserFacts {
     pub muted: bool,
     pub deafened: bool,
     pub soundboard_muted: bool,
+    pub focus_voice: bool,
     /// `isLocalVideoDisabled` of the person.
     pub video_disabled: bool,
     /// The person's volume as the slider shows it, 0 to 1.
@@ -346,6 +347,14 @@ fn media_rows(facts: &UserFacts, target: Option<Target>) -> Vec<Item> {
                     Run::Context(Act::VoiceMute, target),
                 )
                 .check(facts.muted),
+            ),
+            Item::Line(
+                Line::new(
+                    "focus-voice",
+                    "Focus Voice (Duck Others)",
+                    Run::Context(Act::FocusVoice, target),
+                )
+                .check(facts.focus_voice),
             ),
             Item::Line(
                 Line::new(
@@ -1318,6 +1327,7 @@ impl Root {
             muted: if me { self.engine_mute() } else { local_mute },
             deafened: me && self.self_deaf,
             soundboard_muted: self.context.soundboard_muted.contains(&user),
+            focus_voice: self.is_focus_voice(user),
             video_disabled: video_disabled(user),
             volume: fraction,
             focus: (has_video && wide).then(|| self.vv.focus.tile == Some((user, TileKind::User))),
@@ -2457,7 +2467,7 @@ mod tests {
         assert_eq!(
             describe(&items),
             "Profile; Message; Start a Call; Add Note; | User Volume <0.50>; | Mute [ ]; \
-             Mute Soundboard [ ]; Disable Video [ ]; Apps; Add Friend; Ignore; Block; | ~Pop Out User; \
+             Focus Voice (Duck Others) [ ]; Mute Soundboard [ ]; Disable Video [ ]; Apps; Add Friend; Ignore; Block; | ~Pop Out User; \
              Show Non-Video Participants [x]; | Open in Mod View; | Copy User ID"
         );
     }
@@ -2516,7 +2526,7 @@ mod tests {
         assert_eq!(
             describe(&items),
             "Mark As Read; | Pin DM; Add to Favorites; | Profile; Start a Call; Add Note; Close DM; \
-             | User Volume <0.50>; | Apps; Mute [ ]; Mute Soundboard [ ]; Disable Video [ ]; Add Friend; \
+             | User Volume <0.50>; | Apps; Mute [ ]; Focus Voice (Duck Others) [ ]; Mute Soundboard [ ]; Disable Video [ ]; Add Friend; \
              Ignore; Block; | Mute @them; | ~Pop Out User; Show Non-Video Participants [x]; \
              | Copy User ID; Copy Channel ID"
         );
@@ -2544,7 +2554,7 @@ mod tests {
         assert_eq!(
             describe(&items_fav),
             "Mark As Read; | Pin DM; | Profile; Start a Call; Add Note; Close DM; \
-             | User Volume <0.50>; | Apps; Mute [ ]; Mute Soundboard [ ]; Disable Video [ ]; Add Friend; \
+             | User Volume <0.50>; | Apps; Mute [ ]; Focus Voice (Duck Others) [ ]; Mute Soundboard [ ]; Disable Video [ ]; Add Friend; \
              Ignore; Block; | Mute @them; | ~Pop Out User; Show Non-Video Participants [x]; \
              | Remove from Favorites; | Copy User ID; Copy Channel ID"
         );
@@ -2592,7 +2602,7 @@ mod tests {
         let items = user_tile_minimal_items(true, &other(), &person(), TARGET);
         assert_eq!(
             describe(&items),
-            "View Profile; Message; | User Volume <0.50>; Mute [ ]; Mute Soundboard [ ]; Disable Video [ ]; \
+            "View Profile; Message; | User Volume <0.50>; Mute [ ]; Focus Voice (Duck Others) [ ]; Mute Soundboard [ ]; Disable Video [ ]; \
              | More Options > {Ignore; Block; | Copy User ID}"
         );
         let own = UserFacts {

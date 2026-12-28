@@ -290,6 +290,7 @@ impl Root {
         }
         self.soundboard_stop();
         self.cancel_call_event_lifecycle();
+        self.cleanup_focus_voices_if_configured();
         self.soundboard_echo.set_channel(Some(channel));
         // A new connection of this session (`S = null`): the notice of a call taken elsewhere goes.
         self.vv.notices.clear();
@@ -898,6 +899,7 @@ impl Root {
         }
         self.soundboard_stop();
         self.cancel_call_event_lifecycle();
+        self.cleanup_focus_voices_if_configured();
         self.soundboard_echo.set_channel(None);
         self.streams_stop_all(cx);
         self.instant_screenshare_on_voice_end();
@@ -2186,92 +2188,201 @@ impl Root {
                                 )
                         }))
                         .children((!stage).then(|| {
-                            let fx = self.voice_fx_preset();
-                            let fx_on = fx != dc_voice::VoiceFxPreset::Off;
+                            let fx_on = self.voice_fx_ui.store.is_effect_active();
+                            let fx_bypassed = self.voice_fx_ui.store.master_bypass;
+                            let monitor_on = dc_voice::prefs().processing.voice_fx_monitor();
+                            let (fx_emoji, _, fx_short) = self.voice_fx_ui.store.active_display();
+                            let pill_label = if self.voice_fx_ui.audition_recipe.is_some() {
+                                "Preview".to_owned()
+                            } else if fx_bypassed {
+                                "Bypassed".to_owned()
+                            } else if fx_on {
+                                fx_short
+                            } else {
+                                "Studio".to_owned()
+                            };
+                            let has_focus = !self.context.focus_voices.is_empty();
+                            let focus_pill = has_focus.then(|| {
+                                let count = self.context.focus_voices.len();
+                                let ducking = dc_voice::prefs().focus_duck.is_actively_ducking();
+                                let label = if count == 1 {
+                                    let uid = self.context.focus_voices[0];
+                                    let nm = self
+                                        .stores
+                                        .users
+                                        .get(&uid)
+                                        .map(|u| u.display_name().to_owned())
+                                        .unwrap_or_else(|| "User".to_owned());
+                                    format!("Focus: {nm}")
+                                } else {
+                                    format!("Focus ({count})")
+                                };
+                                div()
+                                    .id("voice-bar-focus-pill")
+                                    .flex_none()
+                                    .max_w(px(120.))
+                                    .h(px(24.))
+                                    .px(px(7.))
+                                    .rounded(px(12.))
+                                    .border_1()
+                                    .border_color(if ducking {
+                                        gpui::rgba(0xF0B2_32CC)
+                                    } else {
+                                        gpui::rgba(0xF0B2_3266)
+                                    })
+                                    .bg(if ducking {
+                                        gpui::rgba(0xF0B2_3233)
+                                    } else {
+                                        gpui::rgba(0xF0B2_3218)
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(gpui::rgba(0xF0B2_3240)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_panel_popout(
+                                            super::voice_panel::Popout::FocusVoice,
+                                            cx,
+                                        );
+                                    }))
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .text_size(px(10.5))
+                                            .text_color(gpui::rgba(0xF0B2_32FF))
+                                            .child("★"),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(11.))
+                                            .font_weight(FontWeight(600.))
+                                            .text_color(color("--text-strong"))
+                                            .child(label),
+                                    )
+                            });
                             div()
-                                .id("voice-bar-fx-pill")
                                 .flex()
                                 .items_center()
-                                .justify_between()
                                 .gap(px(6.))
-                                .h(px(26.))
-                                .px(px(8.))
-                                .rounded(px(8.))
-                                .border_1()
-                                .border_color(if fx_on {
-                                    color("--background-brand")
-                                } else {
-                                    color("--border-subtle")
-                                })
-                                .bg(if fx_on {
-                                    color("--background-brand")
-                                } else {
-                                    color("--background-mod-subtle")
-                                })
-                                .cursor_pointer()
-                                .hover(|s| {
-                                    if fx_on {
-                                        s
-                                    } else {
-                                        s.bg(color("--interactive-background-hover"))
-                                    }
-                                })
-                                .on_mouse_down(
-                                    gpui::MouseButton::Right,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.select_voice_fx(dc_voice::VoiceFxPreset::Off, cx);
-                                    }),
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.toggle_panel_popout(
-                                        super::voice_panel::Popout::VoiceFx,
-                                        cx,
-                                    );
-                                }))
                                 .child(
                                     div()
+                                        .id("voice-bar-fx-pill")
                                         .flex_1()
                                         .min_w_0()
-                                        .truncate()
-                                        .text_size(px(11.5))
-                                        .font_weight(if fx_on {
-                                            FontWeight(600.)
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(6.))
+                                        .h(px(24.))
+                                        .px(px(8.))
+                                        .rounded(px(12.))
+                                        .border_1()
+                                        .border_color(if fx_on {
+                                            gpui::rgba(0x5865_F2AA)
                                         } else {
-                                            FontWeight(500.)
+                                            color("--border-subtle")
                                         })
-                                        .text_color(if fx_on {
-                                            gpui::white()
+                                        .bg(if fx_on {
+                                            gpui::rgba(0x5865_F228)
                                         } else {
-                                            color("--text-default").into()
+                                            color("--background-mod-subtle")
                                         })
-                                        .child(format!("Voice FX: {}", fx.short_label())),
-                                )
-                                .when(fx_on, |pill| {
-                                    pill.child(
-                                        div()
-                                            .id("voice-bar-fx-reset")
-                                            .flex_none()
-                                            .w(px(18.))
-                                            .h(px(18.))
-                                            .rounded(px(9.))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .cursor_pointer()
-                                            .text_size(px(12.))
-                                            .font_weight(FontWeight(700.))
-                                            .text_color(gpui::white())
-                                            .hover(|s| s.bg(gpui::hsla(0., 0., 1., 0.2)))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                this.select_voice_fx(
-                                                    dc_voice::VoiceFxPreset::Off,
+                                        .cursor_pointer()
+                                        .hover(|s| {
+                                            if fx_on {
+                                                s.bg(gpui::rgba(0x5865_F23D))
+                                            } else {
+                                                s.bg(color("--interactive-background-hover"))
+                                            }
+                                        })
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Right,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.select_voice_fx_id(
+                                                    dc_voice::VoiceFxPreset::Off.id(),
                                                     cx,
                                                 );
-                                            }))
-                                            .child("×"),
-                                    )
-                                })
+                                            }),
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.toggle_panel_popout(
+                                                super::voice_panel::Popout::VoiceFx,
+                                                cx,
+                                            );
+                                        }))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(5.))
+                                                .child(
+                                                    div()
+                                                        .flex_none()
+                                                        .text_size(px(11.5))
+                                                        .child(fx_emoji),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .text_size(px(11.))
+                                                        .font_weight(FontWeight(if fx_on {
+                                                            700.
+                                                        } else {
+                                                            500.
+                                                        }))
+                                                        .text_color(if fx_on {
+                                                            color("--text-strong")
+                                                        } else {
+                                                            color("--text-default")
+                                                        })
+                                                        .child(format!("FX · {pill_label}")),
+                                                )
+                                                .when(monitor_on && !self.self_deaf, |row| {
+                                                    row.child(
+                                                        div()
+                                                            .flex_none()
+                                                            .w(px(6.))
+                                                            .h(px(6.))
+                                                            .rounded_full()
+                                                            .bg(gpui::rgba(0x23A5_5AFF)),
+                                                    )
+                                                }),
+                                        )
+                                        .when(fx_on, |pill| {
+                                            pill.child(
+                                                div()
+                                                    .id("voice-bar-fx-reset")
+                                                    .flex_none()
+                                                    .w(px(16.))
+                                                    .h(px(16.))
+                                                    .rounded(px(8.))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .cursor_pointer()
+                                                    .text_size(px(11.5))
+                                                    .font_weight(FontWeight(700.))
+                                                    .text_color(color("--text-strong"))
+                                                    .hover(|s| s.bg(gpui::rgba(0xFFFFFF22)))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        this.select_voice_fx_id(
+                                                            dc_voice::VoiceFxPreset::Off.id(),
+                                                            cx,
+                                                        );
+                                                    }))
+                                                    .child("×"),
+                                            )
+                                        }),
+                                )
+                                .children(focus_pill)
                         }))
                         .children(self.stop_soundboard_pill("voice-bar-stop-sound", false, cx))
                         .children(self.vc_panel_settings_section(cx)),

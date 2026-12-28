@@ -43,13 +43,8 @@ impl Root {
             .flex()
             .items_center()
             .cursor_pointer()
-            .on_click(cx.listener(move |_this, _, _, cx| {
-                let compiled = dc_voice::CompiledVoiceFx::compile(&recipe_try.params);
-                dc_voice::prefs()
-                    .processing
-                    .set_audition_voice_fx(Some(&compiled));
-                dc_voice::prefs().processing.set_voice_fx_monitor(true);
-                cx.notify();
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.try_voice_fx_recipe(format!("share:{msg_id}"), recipe_try.clone(), cx);
             }))
             .child(dc_intl::tr("Try Now"));
 
@@ -71,8 +66,9 @@ impl Root {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_millis() as u64)
                     .unwrap_or(0);
-                let mut store = crate::voice_fx::VoiceFxStore::load();
-                store.upsert_saved(recipe_save.clone(), "chat_share", now_ms);
+                this.voice_fx_ui
+                    .store
+                    .upsert_saved(recipe_save.clone(), "chat_share", now_ms);
                 this.show_toast(
                     dc_intl::tr("Saved voice recipe to My Voices."),
                     crate::ui::saved::ToastIcon::Bookmark,

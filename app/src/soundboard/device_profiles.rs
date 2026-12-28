@@ -13,6 +13,9 @@ pub const DEVICE_PROFILES_STORAGE_KEY: &str = "audio.device_profiles";
 /// `storage.json` key holding [`DuckingSnapshot`].
 pub const DUCKING_STORAGE_KEY: &str = "audio.ducking";
 
+/// `storage.json` key holding [`dc_voice::FocusVoiceSnapshot`].
+pub const FOCUS_VOICE_STORAGE_KEY: &str = "audio.focus_voice";
+
 /// Saved audio preset associated with one input or output device ID/name.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -173,6 +176,25 @@ pub fn save_and_apply_ducking(snap: DuckingSnapshot) {
     }
 }
 
+/// Loads [`dc_voice::FocusVoiceSnapshot`] from `storage.json` and pushes it to `dc-voice`.
+pub fn load_and_apply_focus_voice() -> dc_voice::FocusVoiceSnapshot {
+    let snap = crate::storage::get(FOCUS_VOICE_STORAGE_KEY)
+        .and_then(|v| serde_json::from_value::<dc_voice::FocusVoiceSnapshot>(v).ok())
+        .unwrap_or_default()
+        .sanitized();
+    dc_voice::prefs().focus_duck.apply(snap);
+    snap
+}
+
+/// Persists [`dc_voice::FocusVoiceSnapshot`] to `storage.json` and pushes it to `dc-voice`.
+pub fn save_and_apply_focus_voice(snap: dc_voice::FocusVoiceSnapshot) {
+    let clean = snap.sanitized();
+    dc_voice::prefs().focus_duck.apply(clean);
+    if let Ok(value) = serde_json::to_value(clean) {
+        crate::storage::set(FOCUS_VOICE_STORAGE_KEY, value);
+    }
+}
+
 /// Auto-switches engine settings to the saved profile for `device` if enabled and present.
 pub fn maybe_auto_switch(device: Option<&str>) -> Option<DeviceAudioProfile> {
     let store = load_device_profiles();
@@ -217,5 +239,29 @@ mod tests {
         );
         assert!(store.remove_profile(Some("Mic USB")));
         assert!(store.get_profile(Some("Mic USB")).is_none());
+    }
+
+    #[test]
+    fn focus_voice_snapshot_serde_default_and_clamping() {
+        let legacy: dc_voice::FocusVoiceSnapshot = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.duck_db, -15.0);
+        assert_eq!(legacy.release_speed, dc_voice::FocusReleaseSpeed::Balanced);
+        assert!(legacy.clear_on_leave);
+        assert_eq!(legacy.clarity_boost_db, 0.0);
+
+        let extreme = dc_voice::FocusVoiceSnapshot {
+            duck_db: -999.0,
+            attack_ms: 0.1,
+            clarity_boost_db: 20.0,
+            speech_threshold: f32::NAN,
+            release_speed: dc_voice::FocusReleaseSpeed::Smooth,
+            clear_on_leave: false,
+        }
+        .sanitized();
+        assert_eq!(extreme.duck_db, -36.0);
+        assert_eq!(extreme.attack_ms, 5.0);
+        assert_eq!(extreme.clarity_boost_db, 4.0);
+        assert_eq!(extreme.speech_threshold, 0.012);
+        assert!(!extreme.clear_on_leave);
     }
 }

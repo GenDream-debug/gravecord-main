@@ -264,6 +264,7 @@ impl PlayoutCore {
             }
             PlayoutControl::ResetVoices => {
                 self.voice_mixer.remove_all_with(retire);
+                self.voice_mixer.reset_focus_ducker();
                 self.speaking_mask.store(0, Ordering::Release);
                 self.slot_occupied.store(0, Ordering::Release);
             }
@@ -389,8 +390,14 @@ impl PlayoutCore {
             return;
         }
         if self.loopback_half == 0 {
-            if !self.loopback_primed && rx.slots() >= 2 {
+            if !self.loopback_primed && rx.slots() >= 1 {
                 self.loopback_primed = true;
+            }
+            // Keep Hear Myself latency tight: trim stale backlog if audio worker bunched up.
+            while rx.slots() > 4 {
+                if rx.pop().is_err() {
+                    break;
+                }
             }
             self.loopback_frame = if self.loopback_primed {
                 match rx.pop() {
@@ -430,6 +437,7 @@ impl PlayoutCore {
         if !playing {
             if self.last_playing {
                 self.voice_mixer.clear();
+                self.voice_mixer.reset_focus_ducker();
                 self.stream_mixer.clear();
                 self.speaking_mask.store(0, Ordering::Release);
                 self.last_playing = false;
@@ -602,6 +610,7 @@ impl CallPlayout {
 
         let mut voice_mixer = Mixer::stereo();
         voice_mixer.preallocate();
+        voice_mixer.set_focus_enabled(true);
         let mut stream_mixer = Mixer::stereo();
         stream_mixer.preallocate();
 

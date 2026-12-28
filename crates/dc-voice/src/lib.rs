@@ -69,7 +69,10 @@ pub const MAX_USER_GAIN: f32 = 501.187_2;
 
 pub mod devices;
 pub mod ducking;
-pub use ducking::{DuckEnv, DuckingPrefs, DuckingSnapshot};
+pub use ducking::{
+    DuckEnv, DuckingPrefs, DuckingSnapshot, FocusDuckPrefs, FocusDucker, FocusReleaseSpeed,
+    FocusVoiceSnapshot, MAX_FOCUSED_SPEAKERS,
+};
 mod gate;
 pub mod input_watch;
 #[cfg(test)]

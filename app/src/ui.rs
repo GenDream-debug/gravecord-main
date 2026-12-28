@@ -2930,6 +2930,7 @@ pub struct Root {
     /// Why our camera did not start (`handleCameraUnavailable`), while its dialog is open.
     camera_error: Option<String>,
     panel: voice_panel::PanelState,
+    voice_fx_ui: voice_fx::state::VoiceFxUiState,
     soundboard: soundboard::Board,
     self_mute: bool,
     self_deaf: bool,
@@ -3749,6 +3750,7 @@ impl Root {
             go_live_generation: 0,
             camera_error: None,
             panel: voice_panel::PanelState::default(),
+            voice_fx_ui: voice_fx::state::VoiceFxUiState::new(),
             soundboard: soundboard::Board::new(),
             updates,
             ptt_hook: None,
@@ -23019,6 +23021,7 @@ impl Render for Root {
                 this.mr_end_resize();
                 this.clips_mouse_up(cx);
                 this.handle_soundboard_drag_end(cx);
+                this.handle_voice_fx_drag_end(cx);
             }))
             // The text area menu (module 216603) of the field the release landed on, after that field's handlers.
             .on_mouse_up(
@@ -23047,6 +23050,7 @@ impl Render for Root {
                 this.move_browser_resize(event, cx);
                 this.mr_move_resize(event, window, cx);
                 let _ = this.handle_soundboard_drag_move(event, cx);
+                let _ = this.handle_voice_fx_drag_move(event, cx);
                 if hover_bar::set_shift(event.modifiers.shift)
                     && (this.hovered.is_some() || this.full_profile.is_some())
                 {

@@ -124,6 +124,9 @@ pub(crate) struct Mixer {
     next_slot_cursor: u8,
     /// The mix's loudness since the last report.
     mix_level: MixLevel,
+    /// Client-side Focus Voice auto-ducker (enabled on voice call mixer, off on stream mixer).
+    focus_ducker: crate::ducking::FocusDucker,
+    focus_enabled: bool,
 }
 
 pub(crate) fn add(a: Stats, b: Stats) -> Stats {
@@ -209,6 +212,18 @@ impl Mixer {
         }
         for speaker in &mut self.speakers {
             speaker.gain = gain_for(&self.mix, speaker.user);
+        }
+    }
+    pub(crate) fn set_focus_enabled(&mut self, on: bool) {
+        self.focus_enabled = on;
+        if !on {
+            self.focus_ducker.reset();
+        }
+    }
+    pub(crate) fn reset_focus_ducker(&mut self) {
+        self.focus_ducker.reset();
+        if self.focus_enabled {
+            crate::audio::prefs().focus_duck.set_telemetry(false, 1.0);
         }
     }
     pub(crate) fn set_auto_level(&mut self, user: u64, enabled: bool) {
@@ -526,10 +541,32 @@ impl Mixer {
     pub fn mix_10ms_with_user_clips(
         &mut self,
         output: &mut [f32],
+        clips_out: Option<&mut [f32]>,
+        clips_half: usize,
+        collect_user_clips: bool,
+        on_user_clip: impl FnMut(u64, &Frame),
+    ) -> (bool, bool) {
+        let focus_prefs = self
+            .focus_enabled
+            .then(|| &crate::audio::prefs().focus_duck);
+        self.mix_10ms_inner(
+            output,
+            clips_out,
+            clips_half,
+            collect_user_clips,
+            on_user_clip,
+            focus_prefs,
+        )
+    }
+
+    fn mix_10ms_inner(
+        &mut self,
+        output: &mut [f32],
         mut clips_out: Option<&mut [f32]>,
         clips_half: usize,
         collect_user_clips: bool,
         mut on_user_clip: impl FnMut(u64, &Frame),
+        focus_prefs: Option<&crate::ducking::FocusDuckPrefs>,
     ) -> (bool, bool) {
         let channels = self.channels();
         debug_assert_eq!(output.len(), OUTPUT_SIZE * channels);
@@ -538,6 +575,22 @@ impl Mixer {
             debug_assert_eq!(clips.len(), OUTPUT_SIZE);
             clips.fill(0.0);
         }
+        let use_focus =
+            focus_prefs.is_some_and(|fp| fp.has_focused() || self.focus_ducker.current() < 0.9999);
+        let mut focused_bus = [0.0f32; OUTPUT_SIZE * 2];
+        let mut others_bus = [0.0f32; OUTPUT_SIZE * 2];
+        let mut any_focused_speaking = false;
+        let (focus_threshold_sq, clarity_boost) = if let (true, Some(fp)) = (use_focus, focus_prefs)
+        {
+            let thr = fp.speech_threshold();
+            (thr * thr, fp.clarity_boost_linear())
+        } else {
+            if let Some(fp) = focus_prefs {
+                fp.set_telemetry(false, 1.0);
+            }
+            (0.0, 1.0)
+        };
+
         let mut active = false;
         let mut clips_active = false;
         let mut block = [0.0f32; OUTPUT_SIZE * 2];
@@ -547,6 +600,7 @@ impl Mixer {
         for speaker in &mut self.speakers {
             speaker.neteq.get_audio(block);
             let mut energy = 0.0f32;
+            let is_focused = use_focus && focus_prefs.is_some_and(|fp| fp.is_focused(speaker.user));
             let user_record = collect_user_clips && speaker.allow_clips && speaker.gain > 0.0;
             if user_record {
                 speaker.clips_buf[half_start..half_start + OUTPUT_SIZE].fill(0.0);
@@ -564,17 +618,31 @@ impl Mixer {
                 if user_record {
                     speaker.clips_active_half = true;
                 }
-                for (mixed, sample) in output.iter_mut().zip(block.iter_mut()) {
+                let target_bus: &mut [f32] = if use_focus {
+                    if is_focused {
+                        &mut focused_bus[..OUTPUT_SIZE * channels]
+                    } else {
+                        &mut others_bus[..OUTPUT_SIZE * channels]
+                    }
+                } else {
+                    output
+                };
+                let boost = if is_focused { clarity_boost } else { 1.0 };
+                for (mixed, sample) in target_bus.iter_mut().zip(block.iter_mut()) {
                     if !sample.is_finite() {
                         *sample = 0.0;
                     }
                     let raw = *sample * gain;
-                    *mixed += speaker.level.map_or(raw, |level| level.apply(raw));
+                    let leveled = speaker.level.map_or(raw, |level| level.apply(raw));
+                    *mixed += leveled * boost;
                     // Speaking indicators follow the voice itself, not the local volume.
                     energy += *sample * *sample;
                 }
                 // The energy of one channel: a voice reads the same decoded to one channel or to two.
                 energy /= channels as f32;
+                if is_focused && gain > 0.0 && (energy / OUTPUT_SIZE as f32) >= focus_threshold_sq {
+                    any_focused_speaking = true;
+                }
                 if clip_slot.is_some() || user_record {
                     for (i, frame) in block.chunks_exact(channels).enumerate() {
                         let raw = frame.iter().sum::<f32>() / channels as f32 * gain;
@@ -606,6 +674,23 @@ impl Mixer {
             } else {
                 speaker.half_energy = energy;
                 speaker.half_ready = true;
+            }
+        }
+        if use_focus && let Some(fp) = focus_prefs {
+            let (g_start, g_end) = self.focus_ducker.step_10ms(any_focused_speaking, fp);
+            let inv_len = 1.0 / OUTPUT_SIZE as f32;
+            let delta = g_end - g_start;
+            if channels == 2 {
+                for i in 0..OUTPUT_SIZE {
+                    let g = g_start + delta * (i as f32 * inv_len);
+                    output[i * 2] = focused_bus[i * 2] + others_bus[i * 2] * g;
+                    output[i * 2 + 1] = focused_bus[i * 2 + 1] + others_bus[i * 2 + 1] * g;
+                }
+            } else {
+                for i in 0..OUTPUT_SIZE {
+                    let g = g_start + delta * (i as f32 * inv_len);
+                    output[i] = focused_bus[i] + others_bus[i] * g;
+                }
             }
         }
         if active {
@@ -1054,5 +1139,75 @@ mod tests {
         let (_, clips_after_revoke) = mixer.mix_10ms_with_clips(&mut out, Some(&mut clips));
         assert!(!clips_after_revoke);
         assert!(clips.iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn focus_voice_ducks_others_and_never_ducks_co_focused_speakers() {
+        let mut mixer = Mixer::default();
+        mixer.preallocate();
+        mixer.announce(1, 11).unwrap(); // focused A
+        mixer.announce(2, 22).unwrap(); // focused B
+        mixer.announce(3, 33).unwrap(); // non-focused C
+
+        let fp = crate::ducking::FocusDuckPrefs::new();
+        fp.apply(crate::ducking::FocusVoiceSnapshot {
+            duck_db: -18.0,
+            release_speed: crate::ducking::FocusReleaseSpeed::Snappy,
+            attack_ms: 10.0,
+            clarity_boost_db: 0.0,
+            speech_threshold: 0.01,
+            clear_on_leave: true,
+        });
+        fp.set_focused_users(&[1, 2]);
+
+        let pkt_a = opus(0.03);
+        let pkt_b = opus(0.06);
+        let pkt_c = opus(0.11);
+
+        // Baseline: only C speaking (no focused speaking).
+        let mut out = [0.0f32; OUTPUT_SIZE];
+        let mut rms_c_solo = 0.0f32;
+        for seq in 0..8u16 {
+            mixer.push(33, seq, u32::from(seq) * 960, &pkt_c);
+            let _ = mixer.mix_10ms_inner(&mut out, None, 0, false, |_, _| {}, Some(&fp));
+            let _ = mixer.mix_10ms_inner(&mut out, None, 1, false, |_, _| {}, Some(&fp));
+            rms_c_solo = crate::ducking::slice_rms(&out);
+        }
+        assert!(rms_c_solo > 0.05, "C baseline rms={rms_c_solo}");
+        assert!(!fp.is_actively_ducking());
+
+        // Compare focused A + B together vs with C added while focused A speaks.
+        let mut ref_mixer = Mixer::default();
+        ref_mixer.preallocate();
+        ref_mixer.announce(1, 11).unwrap();
+        ref_mixer.announce(2, 22).unwrap();
+        let mut ref_out = [0.0f32; OUTPUT_SIZE];
+        let mut c_residual_rms = 0.0f32;
+        let mut ref_rms = 0.0f32;
+        for seq in 8..24u16 {
+            let ts = u32::from(seq) * 960;
+            mixer.push(11, seq, ts, &pkt_a);
+            mixer.push(22, seq, ts, &pkt_b);
+            mixer.push(33, seq, ts, &pkt_c);
+            ref_mixer.push(11, seq, ts, &pkt_a);
+            ref_mixer.push(22, seq, ts, &pkt_b);
+            for half in 0..2 {
+                let _ = mixer.mix_10ms_inner(&mut out, None, half, false, |_, _| {}, Some(&fp));
+                let _ =
+                    ref_mixer.mix_10ms_inner(&mut ref_out, None, half, false, |_, _| {}, Some(&fp));
+            }
+            let diff: [f32; OUTPUT_SIZE] = std::array::from_fn(|i| out[i] - ref_out[i]);
+            c_residual_rms = crate::ducking::slice_rms(&diff);
+            ref_rms = crate::ducking::slice_rms(&ref_out);
+        }
+        assert!(fp.is_actively_ducking());
+        assert!(
+            ref_rms > 0.08,
+            "co-focused speakers must stay loud ({ref_rms})"
+        );
+        assert!(
+            c_residual_rms < rms_c_solo * 0.28,
+            "non-focused C must be ducked: residual={c_residual_rms} vs solo={rms_c_solo}"
+        );
     }
 }

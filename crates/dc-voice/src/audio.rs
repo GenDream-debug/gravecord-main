@@ -37,6 +37,8 @@ pub struct Prefs {
     pub processing: crate::process::ProcessingPrefs,
     /// Lock-free Auto-Ducking preferences (duck friends on soundboard, duck soundboard TX on mic speech).
     pub ducking: crate::ducking::DuckingPrefs,
+    /// Lock-free client-side Focus Voice auto-ducking preferences & active speakers.
+    pub focus_duck: crate::ducking::FocusDuckPrefs,
     /// `bypassSystemInputProcessing`: open the microphone without the processing of Windows and its driver.
     bypass_processing: AtomicBool,
     /// `qos`: mark the voice UDP packets high priority.
@@ -70,6 +72,7 @@ impl Prefs {
             processing: crate::process::ProcessingPrefs::new(),
             bypass_processing: AtomicBool::new(true),
             ducking: crate::ducking::DuckingPrefs::new(),
+            focus_duck: crate::ducking::FocusDuckPrefs::new(),
             qos: AtomicBool::new(false),
             input_detected: AtomicU8::new(0),
             input_detected_this_connection: AtomicBool::new(false),
@@ -363,8 +366,19 @@ impl Gate {
     fn loopback(&self) -> bool {
         self.loopback.load(Ordering::Acquire) && !self.stopped.load(Ordering::Acquire)
     }
+    fn monitor_active_with(&self, monitor_on: bool) -> bool {
+        monitor_on
+            && !self.deafened.load(Ordering::Acquire)
+            && !self.stopped.load(Ordering::Acquire)
+    }
+    fn monitor_active(&self) -> bool {
+        self.monitor_active_with(prefs().processing.voice_fx_monitor())
+    }
+    fn capturing_with(&self, monitor_on: bool) -> bool {
+        self.capture() || self.loopback() || self.monitor_active_with(monitor_on)
+    }
     fn capturing(&self) -> bool {
-        self.capture() || self.loopback()
+        self.capturing_with(prefs().processing.voice_fx_monitor())
     }
     fn playback(&self) -> bool {
         self.ready.load(Ordering::Acquire)
@@ -666,18 +680,20 @@ fn run(
                 }
             }
         }
-        let call_loopback = match &mut driver {
+        let (mut call_loopback, mut preview_output) = match &mut driver {
             PlaybackDriver::Call {
                 loopback_send: Some(send),
                 ..
-            } => Some(send),
-            _ => None,
+            } => (Some(send), None),
+            PlaybackDriver::Preview { .. } => (None, active.output.as_mut()),
+            _ => (None, None),
         };
-        let mut call_loopback = call_loopback;
+        let mut saw_frame_this_tick = false;
         for _ in 0..RING {
             let Ok(mut frame) = active.input.pop() else {
                 break;
             };
+            saw_frame_this_tick = true;
             captured += 1;
             let peak = frame
                 .iter()
@@ -690,10 +706,10 @@ fn run(
                 recorder.record(crate::recorder::Track::Microphone, &frame);
             }
             let active_capture = gate.capture();
-            let active_loopback =
-                gate.loopback() || (prefs().processing.voice_fx_monitor() && gate.playback());
+            let monitor_on = prefs().processing.voice_fx_monitor() && gate.playback();
+            let active_loopback = gate.loopback() || monitor_on;
             let before = frame;
-            let (gate_open, post_gate) = if active_capture || active_loopback {
+            let (gate_open, post_gate) = if active_capture || active_loopback || !call {
                 process_frame_with_post_gate(
                     &mut frame,
                     &mut processor,
@@ -719,23 +735,47 @@ fn run(
                     open: gate_open,
                 });
             }
-            if active_loopback
-                && gate.playback()
-                && let Some(send) = call_loopback.as_deref_mut()
-            {
-                // Hear Myself / Mic Test taps the clean post-gate frame before SoundboardTx and
-                // silences automatically on deafen.
-                let monitor = if prefs().processing.audition_active() {
-                    let mut m = post_gate;
-                    processor.apply_audition_fx(&mut m, &prefs().processing);
-                    m
+            let monitor_frame = if active_loopback && gate.playback() {
+                let m = build_monitor_frame(
+                    &frame,
+                    &post_gate,
+                    &mut processor,
+                    &prefs().processing,
+                    monitor_on,
+                );
+                if let Some(send) = call_loopback.as_deref_mut() {
+                    // Hear Myself / Mic Test taps the clean post-FX frame before SoundboardTx and
+                    // silences automatically on deafen.
+                    let _ = send.push(crate::to_stereo(&m));
+                } else if monitor_on
+                    && !gate.loopback()
+                    && let Some(out) = preview_output.as_deref_mut()
+                {
+                    // Outside a voice call, push Hear Myself straight into the active speaker ring.
+                    let _ = out.push(crate::to_stereo(&m));
+                }
+                Some(m)
+            } else {
+                None
+            };
+            // Publish live VU meter level for Voice FX Studio.
+            let meter_src = monitor_frame.as_ref().unwrap_or(&frame);
+            if active_capture || active_loopback {
+                let rms = crate::ducking::slice_rms(meter_src);
+                let db = if rms <= 1e-5 {
+                    -60.0
                 } else {
-                    let mut m = frame;
-                    crate::voice_fx::monitor_limit(&mut m);
-                    m
+                    (20.0 * rms.log10()).clamp(-60.0, 0.0)
                 };
-                let _ = send.push(crate::to_stereo(&monitor));
+                let norm = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
+                let speech = rms > 0.008 || gate_open;
+                prefs().processing.set_voice_fx_meter(norm, speech);
+            } else {
+                prefs().processing.set_voice_fx_meter(0.0, false);
             }
+        }
+        if !saw_frame_this_tick && !gate.capture() && !gate.monitor_active() && !gate.loopback() {
+            prefs().processing.set_voice_fx_meter(0.0, false);
         }
         if now >= tally_at {
             debug!(
@@ -920,6 +960,34 @@ fn frame_rms_db(frame: &Frame) -> f32 {
     } else {
         (10.0 * mean_sq.log10()).clamp(-100.0, 0.0)
     }
+}
+
+/// Builds the local Hear Myself / Mic Test monitor frame from post-VoiceFX (or audition) audio,
+/// applying optional monitor gain and ear-protection soft limiting. Never leaks back into TX.
+fn build_monitor_frame(
+    tx_frame: &Frame,
+    post_gate: &Frame,
+    processor: &mut crate::process::Processor,
+    processing: &crate::process::ProcessingPrefs,
+    apply_monitor_gain: bool,
+) -> Frame {
+    let mut m = if processing.audition_active() {
+        let mut copy = *post_gate;
+        processor.apply_audition_fx(&mut copy, processing);
+        copy
+    } else {
+        *tx_frame
+    };
+    if apply_monitor_gain {
+        let gain = processing.voice_fx_monitor_gain();
+        if (gain - 1.0).abs() > 1e-4 {
+            for s in &mut m {
+                *s *= gain;
+            }
+        }
+    }
+    crate::voice_fx::monitor_limit(&mut m);
+    m
 }
 
 /// One microphone frame through the processors and the voice gate; the meter follows. True when it goes out.
@@ -1473,7 +1541,7 @@ impl Playback {
             self.reset();
         }
         let playing = gate.playback();
-        let loopback = gate.loopback();
+        let loopback = gate.loopback() || (prefs().processing.voice_fx_monitor() && playing);
         if matches!(self.source, PlaybackSource::Loopback { .. }) && (!playing || channels == 0) {
             self.reset();
             data.fill(T::from_sample(0.0));
@@ -1622,9 +1690,9 @@ pub fn preview(loopback: bool) -> Result<Preview, &'static str> {
             while !forward_stop.load(Ordering::Acquire) {
                 match capture.recv_timeout(Duration::from_millis(100)) {
                     Ok(captured) => {
-                        if let Some(frame) =
-                            mic_test_playback(&captured, forward_loopback.load(Ordering::Acquire))
-                        {
+                        let mic_test = forward_loopback.load(Ordering::Acquire)
+                            && !prefs().processing.voice_fx_monitor();
+                        if let Some(frame) = mic_test_playback(&captured, mic_test) {
                             let _ = playback.try_send(frame);
                         }
                     }
@@ -2284,5 +2352,41 @@ mod tests {
         // A fatal cpal callback error is always reported as failed.
         failed.store(true, Ordering::Release);
         assert!(cap.failed());
+    }
+
+    #[test]
+    fn hear_myself_captures_while_muted_stops_on_deafen_and_never_leaks_tx() {
+        let local_prefs = crate::process::ProcessingPrefs::new();
+        local_prefs.set_voice_fx_monitor(true);
+        local_prefs.set_voice_fx_monitor_gain(1.5);
+
+        let gate = Gate::default();
+        gate.ready.store(true, Ordering::Release);
+        gate.muted.store(true, Ordering::Release);
+
+        // Muted in call: TX capture MUST stay strictly false, while Hear Myself capture runs locally.
+        assert!(!gate.capture(), "muted call must never transmit");
+        assert!(gate.monitor_active_with(local_prefs.voice_fx_monitor()));
+        assert!(
+            gate.capturing_with(local_prefs.voice_fx_monitor()),
+            "Hear Myself must capture while muted"
+        );
+
+        // Deafened: Hear Myself must stop cleanly.
+        gate.deafened.store(true, Ordering::Release);
+        assert!(!gate.playback());
+        assert!(!gate.monitor_active_with(local_prefs.voice_fx_monitor()));
+        assert!(!gate.capturing_with(local_prefs.voice_fx_monitor()));
+
+        // Build monitor frame applies monitor gain and soft limiting.
+        let mut proc = crate::process::Processor::new();
+        let tx_frame = [0.5f32; 960];
+        let post_gate = [0.1f32; 960];
+        let monitored = build_monitor_frame(&tx_frame, &post_gate, &mut proc, &local_prefs, true);
+        assert!(
+            monitored
+                .iter()
+                .all(|s| s.is_finite() && *s > 0.65 && *s <= 0.96)
+        );
     }
 }

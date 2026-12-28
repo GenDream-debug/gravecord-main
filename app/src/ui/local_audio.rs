@@ -389,6 +389,67 @@ impl super::context_menu::State {
 }
 
 impl Root {
+    pub(super) fn is_focus_voice(&self, user: Id) -> bool {
+        self.context.focus_voices.contains(&user)
+    }
+
+    pub(super) fn toggle_focus_voice(&mut self, user: Id, cx: &mut gpui::Context<Self>) {
+        if Some(user) == self.audio_me() {
+            return;
+        }
+        if let Some(pos) = self.context.focus_voices.iter().position(|&u| u == user) {
+            self.context.focus_voices.remove(pos);
+        } else {
+            if self.context.focus_voices.len() >= dc_voice::MAX_FOCUSED_SPEAKERS {
+                self.show_toast(
+                    "Up to 8 speakers can be focused at once.",
+                    super::saved::ToastIcon::Clock,
+                    cx,
+                );
+                return;
+            }
+            self.context.focus_voices.push(user);
+        }
+        self.sync_focus_voices_to_audio();
+        cx.notify();
+    }
+
+    pub(super) fn remove_focus_voice(&mut self, user: Id, cx: &mut gpui::Context<Self>) {
+        self.context.focus_voices.retain(|&u| u != user);
+        self.sync_focus_voices_to_audio();
+        if self.context.focus_voices.is_empty()
+            && self.panel.popout == Some(super::voice_panel::Popout::FocusVoice)
+        {
+            self.panel.popout = None;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn clear_focus_voices(&mut self, cx: &mut gpui::Context<Self>) {
+        self.context.focus_voices.clear();
+        dc_voice::prefs().focus_duck.clear_focused_users();
+        if self.panel.popout == Some(super::voice_panel::Popout::FocusVoice) {
+            self.panel.popout = None;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn cleanup_focus_voices_if_configured(&mut self) {
+        if dc_voice::prefs().focus_duck.clear_on_leave() {
+            self.context.focus_voices.clear();
+            dc_voice::prefs().focus_duck.clear_focused_users();
+            if self.panel.popout == Some(super::voice_panel::Popout::FocusVoice) {
+                self.panel.popout = None;
+            }
+        }
+    }
+
+    fn sync_focus_voices_to_audio(&self) {
+        dc_voice::prefs()
+            .focus_duck
+            .set_focused_users(&self.context.focus_voices);
+    }
+
     pub(super) fn toggle_auto_level(&mut self, user: Id) {
         if Some(user) == self.audio_me() {
             return;

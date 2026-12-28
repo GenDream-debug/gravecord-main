@@ -514,6 +514,7 @@ pub(crate) enum Popout {
     Soundboard,
     ManageStreams,
     VoiceFx,
+    FocusVoice,
 }
 
 #[derive(Default)]
@@ -539,6 +540,7 @@ fn same_kind(a: Popout, b: Popout) -> bool {
             | (Popout::Soundboard, Popout::Soundboard)
             | (Popout::ManageStreams, Popout::ManageStreams)
             | (Popout::VoiceFx, Popout::VoiceFx)
+            | (Popout::FocusVoice, Popout::FocusVoice)
     )
 }
 
@@ -573,6 +575,14 @@ impl Root {
         self.panel.popout == Some(Popout::Noise)
     }
 
+    pub(in crate::ui) fn voice_fx_popout_open(&self) -> bool {
+        self.panel.popout == Some(Popout::VoiceFx)
+    }
+
+    pub(in crate::ui) fn focus_voice_popout_open(&self) -> bool {
+        self.panel.popout == Some(Popout::FocusVoice)
+    }
+
     /// The logs were sent (`voice-logs-upload`): the button reads Done for a moment.
     pub(in crate::ui) fn panel_logs_uploaded(&mut self, cx: &mut Context<Self>) {
         if !self.panel.uploading {
@@ -595,7 +605,7 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        if self.call.is_none() {
+        if self.call.is_none() && self.panel.popout != Some(Popout::VoiceFx) {
             self.panel.popout = None;
             self.vv.quality_open = false;
         }
@@ -608,6 +618,9 @@ impl Root {
         {
             self.close_panel_popout(cx);
         }
+        if self.panel.popout == Some(Popout::FocusVoice) && self.context.focus_voices.is_empty() {
+            self.close_panel_popout(cx);
+        }
         let Some(popout) = self.panel.popout else {
             return Vec::new();
         };
@@ -618,7 +631,8 @@ impl Root {
                 return self.soundboard_picker(window, cx).into_iter().collect();
             }
             Popout::ManageStreams => return self.manage_streams_panel_menu(cx),
-            Popout::VoiceFx => self.voice_fx_popout(cx),
+            Popout::VoiceFx => self.voice_fx_studio_popout(window, cx),
+            Popout::FocusVoice => self.focus_voice_popout(cx),
         };
         vec![deferred(body).with_priority(3).into_any_element()]
     }
@@ -1352,383 +1366,295 @@ impl Root {
         line
     }
 
-    fn voice_fx_popout(&self, cx: &mut Context<Self>) -> AnyElement {
-        let active = self.voice_fx_preset();
-        let monitor_on = dc_voice::prefs().processing.voice_fx_monitor();
-        let audition_on = dc_voice::prefs().processing.audition_active();
-        let self_deaf = self.self_deaf;
-        let saved_recipes = crate::voice_fx::VoiceFxStore::load().saved_recipes;
-        let catalog = crate::voice_fx::catalog::load_cached_catalog()
-            .unwrap_or_else(crate::voice_fx::catalog::load_embedded_catalog);
+    fn focus_voice_popout(&self, cx: &mut Context<Self>) -> AnyElement {
+        use super::voice_fx::state::VoiceFxSliderTarget;
+        let focused = self.context.focus_voices.clone();
+        let snap = dc_voice::prefs().focus_duck.snapshot();
+        let actively_ducking = dc_voice::prefs().focus_duck.is_actively_ducking();
 
-        let header = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .pb(px(6.))
-            .child(
-                div()
-                    .text_size(px(14.))
-                    .font_weight(FontWeight(600.))
-                    .text_color(color("--text-strong"))
-                    .child("Voice FX & VoiceLab"),
-            )
-            .when(active != dc_voice::VoiceFxPreset::Off, |h| {
-                h.child(
-                    div()
-                        .id("voice-fx-popout-reset")
-                        .px(px(6.))
-                        .py(px(2.))
-                        .rounded(px(5.))
-                        .cursor_pointer()
-                        .bg(color("--background-mod-subtle"))
-                        .border_1()
-                        .border_color(color("--border-subtle"))
-                        .text_size(px(11.))
-                        .font_weight(FontWeight(600.))
-                        .text_color(color("--text-default"))
-                        .hover(|s| s.bg(color("--interactive-background-hover")))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            dc_voice::prefs().processing.set_audition_voice_fx(None);
-                            this.select_voice_fx(dc_voice::VoiceFxPreset::Off, cx);
-                        }))
-                        .child("Off"),
-                )
-            });
+        let duck_ratio = ((-snap.duck_db - 6.0) / 30.0).clamp(0.0, 1.0);
+        let clarity_ratio = (snap.clarity_boost_db / 4.0).clamp(0.0, 1.0);
 
-        let saved_section = (!saved_recipes.is_empty()).then(|| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .pb(px(6.))
-                .child(
-                    div()
-                        .px(px(6.))
-                        .py(px(2.))
-                        .text_size(px(11.))
-                        .font_weight(FontWeight(700.))
-                        .text_color(color("--text-muted"))
-                        .child("SAVED VOICES"),
-                )
-                .children(saved_recipes.into_iter().map(|saved| {
-                    let id = saved.id.clone();
-                    let recipe_apply = saved.recipe.clone();
-                    let recipe_try = saved.recipe.clone();
-                    div()
-                        .id(gpui::SharedString::from(format!("vfx-saved-{id}")))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(6.))
-                        .px(px(8.))
-                        .py(px(5.))
-                        .rounded(px(6.))
-                        .hover(|s| s.bg(color("--interactive-background-hover")))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let mut store = crate::voice_fx::VoiceFxStore::load();
-                            store.set_active(&id);
-                            dc_voice::prefs().processing.set_audition_voice_fx(None);
-                            let compiled = dc_voice::CompiledVoiceFx::compile(&recipe_apply.params);
-                            dc_voice::prefs()
-                                .processing
-                                .set_tx_voice_fx_compiled(&compiled);
-                            this.close_panel_popout(cx);
-                        }))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(12.5))
-                                .text_color(color("--text-strong"))
-                                .child(format!(
-                                    "{} {}",
-                                    saved.recipe.meta.emoji, saved.recipe.meta.name
-                                )),
-                        )
-                        .child(
-                            div()
-                                .id(gpui::SharedString::from(format!(
-                                    "vfx-saved-try-{}",
-                                    saved.id
-                                )))
-                                .px(px(6.))
-                                .py(px(2.))
-                                .rounded(px(4.))
-                                .bg(color("--background-mod-subtle"))
-                                .text_size(px(10.5))
-                                .text_color(color("--text-default"))
-                                .on_click(cx.listener(move |_this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    let compiled =
-                                        dc_voice::CompiledVoiceFx::compile(&recipe_try.params);
-                                    dc_voice::prefs()
-                                        .processing
-                                        .set_audition_voice_fx(Some(&compiled));
-                                    dc_voice::prefs().processing.set_voice_fx_monitor(true);
-                                    cx.notify();
-                                }))
-                                .child("Try"),
-                        )
-                }))
-        });
-
-        let online_section = div()
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .pt(px(6.))
-            .child(
+        let user_rows: Vec<AnyElement> = focused
+            .iter()
+            .map(|&uid| {
+                let name = self
+                    .stores
+                    .users
+                    .get(&uid)
+                    .map(|u| u.display_name().to_owned())
+                    .unwrap_or_else(|| format!("User {uid}"));
                 div()
-                    .px(px(6.))
-                    .py(px(2.))
-                    .text_size(px(11.))
-                    .font_weight(FontWeight(700.))
-                    .text_color(color("--text-muted"))
-                    .child(format!("ONLINE CATALOG ({})", catalog.recipes.len())),
-            )
-            .children(catalog.recipes.into_iter().take(12).map(|recipe| {
-                let id_try = recipe.meta.id.clone();
-                let id_save = recipe.meta.id.clone();
-                let recipe_try = recipe.clone();
-                let recipe_save = recipe.clone();
-                div()
-                    .id(gpui::SharedString::from(format!(
-                        "vfx-online-{}",
-                        recipe.meta.id
-                    )))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(6.))
-                    .px(px(8.))
-                    .py(px(4.))
-                    .rounded(px(6.))
-                    .hover(|s| s.bg(color("--interactive-background-hover")))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(12.))
-                            .text_color(color("--text-default"))
-                            .child(format!("{} {}", recipe.meta.emoji, recipe.meta.name)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(4.))
-                            .flex_shrink_0()
-                            .child(
-                                div()
-                                    .id(gpui::SharedString::from(format!("vfx-ot-{id_try}")))
-                                    .px(px(5.))
-                                    .py(px(2.))
-                                    .rounded(px(4.))
-                                    .bg(color("--background-mod-subtle"))
-                                    .text_size(px(10.5))
-                                    .text_color(color("--text-default"))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |_this, _, _, cx| {
-                                        let compiled =
-                                            dc_voice::CompiledVoiceFx::compile(&recipe_try.params);
-                                        dc_voice::prefs()
-                                            .processing
-                                            .set_audition_voice_fx(Some(&compiled));
-                                        dc_voice::prefs().processing.set_voice_fx_monitor(true);
-                                        cx.notify();
-                                    }))
-                                    .child("Try"),
-                            )
-                            .child(
-                                div()
-                                    .id(gpui::SharedString::from(format!("vfx-os-{id_save}")))
-                                    .px(px(5.))
-                                    .py(px(2.))
-                                    .rounded(px(4.))
-                                    .bg(color("--control-primary-background-default"))
-                                    .text_size(px(10.5))
-                                    .text_color(gpui::white())
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let now_ms = std::time::SystemTime::now()
-                                            .duration_since(std::time::UNIX_EPOCH)
-                                            .map(|d| d.as_millis() as u64)
-                                            .unwrap_or(0);
-                                        let mut store = crate::voice_fx::VoiceFxStore::load();
-                                        store.upsert_saved(recipe_save.clone(), "online", now_ms);
-                                        this.show_toast(
-                                            dc_intl::tr("Saved voice recipe to My Voices."),
-                                            crate::ui::saved::ToastIcon::Bookmark,
-                                            cx,
-                                        );
-                                        cx.notify();
-                                    }))
-                                    .child("Save"),
-                            ),
-                    )
-            }));
-
-        let sticky_footer = div()
-            .pt(px(6.))
-            .mt(px(4.))
-            .border_t_1()
-            .border_color(color("--border-subtle"))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(6.))
-            .child(
-                div()
-                    .id("voice-fx-hear-myself")
-                    .px(px(8.))
-                    .py(px(4.))
-                    .rounded(px(5.))
-                    .cursor_pointer()
-                    .bg(if monitor_on && !self_deaf {
-                        color("--control-primary-background-default")
-                    } else {
-                        color("--background-mod-subtle")
-                    })
-                    .text_size(px(11.))
-                    .font_weight(FontWeight(600.))
-                    .text_color(if monitor_on && !self_deaf {
-                        gpui::white()
-                    } else {
-                        color("--text-default").into()
-                    })
-                    .on_click(cx.listener(move |_this, _, _, cx| {
-                        if self_deaf {
-                            dc_voice::prefs().processing.set_voice_fx_monitor(false);
-                        } else {
-                            let next = !dc_voice::prefs().processing.voice_fx_monitor();
-                            dc_voice::prefs().processing.set_voice_fx_monitor(next);
-                        }
-                        cx.notify();
-                    }))
-                    .child(if self_deaf {
-                        "Hear Myself (Deafened)"
-                    } else if monitor_on {
-                        "Hear Myself: ON"
-                    } else {
-                        "Hear Myself: OFF"
-                    }),
-            )
-            .when(audition_on, |f| {
-                f.child(
-                    div()
-                        .id("voice-fx-stop-preview")
-                        .px(px(8.))
-                        .py(px(4.))
-                        .rounded(px(5.))
-                        .cursor_pointer()
-                        .bg(color("--background-mod-subtle"))
-                        .text_size(px(11.))
-                        .text_color(color("--text-feedback-warning"))
-                        .on_click(cx.listener(|_this, _, _, cx| {
-                            dc_voice::prefs().processing.set_audition_voice_fx(None);
-                            cx.notify();
-                        }))
-                        .child("Stop Preview"),
-                )
-            });
-
-        let rows = div()
-            .id("voice-fx-scroll")
-            .max_h(px((self.viewport.1 - POPOUT_BOTTOM - 160.).max(180.)))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .children(saved_section)
-            .children(dc_voice::VoiceFxPreset::ALL.into_iter().map(|preset| {
-                let selected = active == preset;
-                div()
-                    .id(("voice-fx-popout-item", preset as usize))
+                    .id(gpui::SharedString::from(format!("focus-user-{uid}")))
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap(px(8.))
                     .px(px(8.))
-                    .py(px(6.))
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .bg(if selected {
-                        color("--interactive-background-selected")
-                    } else {
-                        gpui::rgba(0)
-                    })
-                    .hover(|s| s.bg(color("--interactive-background-hover")))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        dc_voice::prefs().processing.set_audition_voice_fx(None);
-                        this.select_voice_fx(preset, cx);
-                        this.close_panel_popout(cx);
-                    }))
+                    .py(px(5.))
+                    .rounded(px(7.))
+                    .bg(color("--background-mod-subtle"))
                     .child(
                         div()
                             .flex()
-                            .flex_col()
+                            .items_center()
+                            .gap(px(6.))
                             .min_w_0()
-                            .flex_1()
                             .child(
                                 div()
-                                    .text_size(px(13.))
-                                    .font_weight(if selected {
-                                        FontWeight(600.)
-                                    } else {
-                                        FontWeight(500.)
-                                    })
-                                    .text_color(color("--text-strong"))
-                                    .child(format!("{} {}", preset.emoji(), preset.label())),
+                                    .flex_none()
+                                    .text_size(px(12.))
+                                    .text_color(gpui::rgba(0xF0B2_32FF))
+                                    .child("★"),
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.))
-                                    .text_color(color("--text-subtle"))
                                     .truncate()
-                                    .child(preset.description()),
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight(600.))
+                                    .text_color(color("--text-strong"))
+                                    .child(name),
                             ),
                     )
-                    .when(selected, |row| {
-                        row.child(
-                            div()
-                                .flex_none()
-                                .text_size(px(12.))
-                                .font_weight(FontWeight(700.))
-                                .text_color(color("--text-brand"))
-                                .child("✓"),
-                        )
-                    })
-            }))
-            .child(online_section);
+                    .child(
+                        div()
+                            .id(gpui::SharedString::from(format!("focus-remove-{uid}")))
+                            .flex_none()
+                            .w(px(20.))
+                            .h(px(20.))
+                            .rounded(px(5.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .text_color(color("--text-muted"))
+                            .hover(|s| {
+                                s.bg(gpui::rgba(0xED42_4522))
+                                    .text_color(gpui::rgba(0xED42_45FF))
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.remove_focus_voice(uid, cx);
+                            }))
+                            .child("×"),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+
+        let presets = [
+            ("Light", -8.0f32),
+            ("Medium", -15.0f32),
+            ("Strong", -24.0f32),
+            ("Mute", -36.0f32),
+        ];
 
         div()
-            .id("voice-fx-popout")
+            .id("focus-voice-popout")
             .occlude()
             .absolute()
             .left(px(12.))
             .bottom(px(POPOUT_BOTTOM))
-            .w(px(NOISE_WIDTH))
+            .w(px(320.))
             .p(px(12.))
-            .rounded(px(10.))
+            .rounded(px(12.))
             .border_1()
-            .border_color(color("--border-subtle"))
+            .border_color(if actively_ducking {
+                gpui::rgba(0xF0B2_3288)
+            } else {
+                color("--border-subtle")
+            })
             .bg(color("--background-surface-high"))
             .shadow(vec![gpui::BoxShadow {
-                color: gpui::hsla(0., 0., 0., 0.28),
-                offset: gpui::point(px(0.), px(6.)),
-                blur_radius: px(16.),
+                color: gpui::hsla(0., 0., 0., 0.34),
+                offset: gpui::point(px(0.), px(8.)),
+                blur_radius: px(20.),
                 spread_radius: px(0.),
                 inset: false,
             }])
+            .on_mouse_down_out(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                if this.press_outside(super::keyboard::Layer::VoicePanelPopout, cx)
+                    && event.button != gpui::MouseButton::Right
+                {
+                    cx.stop_propagation();
+                }
+            }))
             .flex()
             .flex_col()
-            .gap(px(6.))
-            .child(header)
-            .child(rows)
-            .child(sticky_footer)
+            .gap(px(9.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .text_size(px(14.))
+                                    .font_weight(FontWeight(700.))
+                                    .text_color(color("--text-strong"))
+                                    .child("Focus Voice"),
+                            )
+                            .when(actively_ducking, |row| {
+                                row.child(
+                                    div()
+                                        .px(px(6.))
+                                        .py(px(1.))
+                                        .rounded(px(4.))
+                                        .bg(gpui::rgba(0xF0B2_3228))
+                                        .text_size(px(9.5))
+                                        .font_weight(FontWeight(700.))
+                                        .text_color(gpui::rgba(0xF0B2_32FF))
+                                        .child("DUCKING"),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("focus-clear-all")
+                            .px(px(8.))
+                            .py(px(3.))
+                            .rounded(px(5.))
+                            .bg(color("--background-mod-subtle"))
+                            .border_1()
+                            .border_color(color("--border-subtle"))
+                            .cursor_pointer()
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight(600.))
+                            .text_color(color("--text-default"))
+                            .hover(|s| s.bg(gpui::rgba(0xED42_4522)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.clear_focus_voices(cx);
+                            }))
+                            .child("Clear Focus"),
+                    ),
+            )
+            .child(div().flex().flex_col().gap(px(4.)).children(user_rows))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight(700.))
+                            .text_color(color("--text-muted"))
+                            .child("DUCK STRENGTH"),
+                    )
+                    .child(div().flex().gap(px(4.)).children(presets.into_iter().map(
+                        |(label, db)| {
+                            let active = (snap.duck_db - db).abs() < 1.5;
+                            div()
+                                .id(gpui::SharedString::from(format!("focus-preset-{label}")))
+                                .flex_1()
+                                .h(px(24.))
+                                .rounded(px(6.))
+                                .border_1()
+                                .border_color(if active {
+                                    gpui::rgba(0xF0B2_32AA)
+                                } else {
+                                    color("--border-subtle")
+                                })
+                                .bg(if active {
+                                    gpui::rgba(0xF0B2_3228)
+                                } else {
+                                    color("--background-mod-subtle")
+                                })
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight(600.))
+                                .text_color(color("--text-strong"))
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    let mut s = dc_voice::prefs().focus_duck.snapshot();
+                                    s.duck_db = db;
+                                    crate::soundboard::device_profiles::save_and_apply_focus_voice(
+                                        s,
+                                    );
+                                    cx.notify();
+                                }))
+                                .child(format!("{label} {db:.0}dB"))
+                        },
+                    )))
+                    .child(self.vfx_slider(
+                        "focus-duck-slider",
+                        VoiceFxSliderTarget::FocusDuckDb,
+                        "Attenuation",
+                        format!("{:.0} dB", snap.duck_db),
+                        duck_ratio,
+                        0xF0B2_32,
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight(700.))
+                            .text_color(color("--text-muted"))
+                            .child("RELEASE SMOOTHNESS"),
+                    )
+                    .child(div().flex().gap(px(4.)).children(
+                        dc_voice::FocusReleaseSpeed::ALL.into_iter().map(|speed| {
+                            let active = snap.release_speed == speed;
+                            div()
+                                .id(gpui::SharedString::from(format!(
+                                    "focus-speed-{}",
+                                    speed.label()
+                                )))
+                                .flex_1()
+                                .h(px(24.))
+                                .rounded(px(6.))
+                                .border_1()
+                                .border_color(if active {
+                                    gpui::rgba(0x5865_F2AA)
+                                } else {
+                                    color("--border-subtle")
+                                })
+                                .bg(if active {
+                                    gpui::rgba(0x5865_F228)
+                                } else {
+                                    color("--background-mod-subtle")
+                                })
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight(600.))
+                                .text_color(color("--text-strong"))
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    let mut s = dc_voice::prefs().focus_duck.snapshot();
+                                    s.release_speed = speed;
+                                    crate::soundboard::device_profiles::save_and_apply_focus_voice(
+                                        s,
+                                    );
+                                    cx.notify();
+                                }))
+                                .child(speed.label())
+                        }),
+                    )),
+            )
+            .child(self.vfx_slider(
+                "focus-clarity-slider",
+                VoiceFxSliderTarget::FocusClarityDb,
+                "Focus Clarity Boost",
+                format!("+{:.1} dB", snap.clarity_boost_db),
+                clarity_ratio,
+                0x23A5_5A,
+                cx,
+            ))
             .into_any_element()
     }
 

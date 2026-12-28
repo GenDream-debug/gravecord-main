@@ -507,7 +507,9 @@ const STORED_KEYS: [&str; 9] = [
 fn push(effective: &Effective) {
     let processing = &dc_voice::prefs().processing;
     processing.set_suppression(effective.suppression);
-    processing.set_voice_fx(effective.voice_fx);
+    // NOTE: Do NOT call processing.set_voice_fx(effective.voice_fx) here!
+    // VoiceFxStore is the single source of truth for built-in, saved online, and custom recipes;
+    // calling set_voice_fx(Off) would overwrite any active custom/online compiled recipe.
     processing.set_isolation_strength(effective.isolation_strength);
     processing.set_echo_cancellation(effective.echo);
     processing.set_room_echo(effective.room_echo);
@@ -1186,6 +1188,7 @@ impl VoiceState {
         let stored = Stored::load();
         push(&stored.effective());
         let _ = crate::soundboard::device_profiles::load_and_apply_ducking();
+        let _ = crate::soundboard::device_profiles::load_and_apply_focus_voice();
         let extra = extra::Extra::restore();
         dc_voice::prefs().set_bypass_processing(bypasses(stored.profile, extra.bypass_input));
         Self {
@@ -1637,15 +1640,16 @@ impl Root {
         self.voice.stored.voice_fx
     }
 
+    pub(in crate::ui) fn set_voice_fx_legacy(&mut self, preset: dc_voice::VoiceFxPreset) {
+        self.voice.stored.voice_fx = preset;
+    }
+
     pub(in crate::ui) fn select_voice_fx(
         &mut self,
         preset: dc_voice::VoiceFxPreset,
         cx: &mut Context<Self>,
     ) {
-        self.voice.stored.voice_fx = preset;
-        dc_voice::prefs().processing.set_voice_fx(preset);
-        self.voice.stored.save();
-        cx.notify();
+        self.select_voice_fx_id(preset.id(), cx);
     }
 
     pub(in crate::ui) fn voice_mic_testing(&self) -> bool {
@@ -1738,7 +1742,12 @@ impl Root {
         if let Some(call) = &self.call {
             call.controls.set_loopback(self.voice.mic_test.is_some());
         }
+        let fx_studio_open = self.voice_fx_popout_open();
+        let focus_popout_open = self.focus_voice_popout_open();
+        let fx_monitor_on = dc_voice::prefs().processing.voice_fx_monitor();
         let wanted = (visible
+            || fx_studio_open
+            || (fx_monitor_on && !self.self_deaf)
             || (self.voice.mic_test.is_some()
                 && super::super::plugin_hooks::mic_loopback_tester::panel_loopback_active()))
             && self.call.is_none();
@@ -1766,11 +1775,13 @@ impl Root {
                 }
             }
         }
-        if visible && self.voice.repaint.is_none() {
+        let focus_active_in_call = self.call.is_some() && !self.context.focus_voices.is_empty();
+        let needs_tick = visible || fx_studio_open || focus_popout_open || focus_active_in_call;
+        if needs_tick && self.voice.repaint.is_none() {
             self.voice.repaint = Some(cx.spawn(async move |this, cx| {
                 loop {
                     cx.background_executor()
-                        .timer(Duration::from_millis(20))
+                        .timer(Duration::from_millis(33))
                         .await;
                     let going = this
                         .update(cx, |this, cx| this.voice_tick(cx))
@@ -1783,11 +1794,24 @@ impl Root {
         }
     }
 
-    /// One repaint of the page: Mic Test's silence watch and auto stop, then a new frame for the meters.
+    /// One repaint of the page / Voice FX Studio / Focus popover (plus edge-triggered Focus pill glow).
     fn voice_tick(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.voice_page_visible() {
+        let ui_open = self.voice_page_visible()
+            || self.voice_fx_popout_open()
+            || self.focus_voice_popout_open();
+        let focus_in_call = self.call.is_some() && !self.context.focus_voices.is_empty();
+        if !ui_open && !focus_in_call {
             self.voice.repaint = None;
             return false;
+        }
+        let ducking_now = dc_voice::prefs().focus_duck.is_actively_ducking();
+        let ducking_changed = ducking_now != self.voice_fx_ui.last_focus_ducking;
+        self.voice_fx_ui.last_focus_ducking = ducking_now;
+        if !ui_open {
+            if ducking_changed {
+                cx.notify();
+            }
+            return true;
         }
         let connected = self.call.as_ref().is_some_and(|call| call.connected);
         if self.call.is_some() {
@@ -3225,9 +3249,26 @@ impl Root {
         self.save_private_library();
     }
 
-    /// Per-Device Audio Profiles controls: save current device settings & toggle auto-switching.
+    /// Voice FX Studio quick summary row in Settings -> Voice & Video.
     fn voice_fx_settings_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let active = self.voice.stored.voice_fx;
+        let (emoji, name, _) = self.voice_fx_ui.store.active_display();
+        let fx_on = self.voice_fx_ui.store.is_effect_active();
+        let monitor_on = dc_voice::prefs().processing.voice_fx_monitor();
+        let desc = if fx_on {
+            if self.voice_fx_ui.store.master_bypass {
+                "Temporarily bypassed — natural voice going out.".to_owned()
+            } else {
+                let pills = self.voice_fx_ui.store.active_recipe().parameter_pills();
+                if pills.is_empty() {
+                    active.description().to_owned()
+                } else {
+                    pills.join(" · ")
+                }
+            }
+        } else {
+            "Natural unprocessed voice. Open Voice FX Studio for built-ins, 32+ online voices, and VoiceLab.".to_owned()
+        };
         div()
             .flex()
             .flex_col()
@@ -3248,45 +3289,106 @@ impl Root {
                             .flex()
                             .flex_col()
                             .gap(px(2.))
+                            .min_w_0()
+                            .flex_1()
                             .child(
                                 div()
                                     .text_size(px(14.))
                                     .font_weight(FontWeight(600.))
                                     .text_color(color("--text-strong"))
-                                    .child("Voice FX Preset"),
+                                    .child(format!("Voice FX · {emoji} {name}")),
                             )
                             .child(
                                 div()
                                     .text_size(px(12.))
                                     .text_color(color("--text-subtle"))
-                                    .child(active.description()),
+                                    .child(desc),
                             ),
                     )
-                    .when(active != dc_voice::VoiceFxPreset::Off, |d| {
-                        d.child(
-                            div()
-                                .id("voice-fx-settings-reset")
-                                .px(px(8.))
-                                .py(px(3.))
-                                .rounded(px(6.))
-                                .border_1()
-                                .border_color(color("--border-subtle"))
-                                .bg(color("--background-mod-subtle"))
-                                .cursor_pointer()
-                                .text_size(px(11.))
-                                .font_weight(FontWeight(600.))
-                                .text_color(color("--text-default"))
-                                .hover(|s| s.bg(color("--interactive-background-hover")))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.select_voice_fx(dc_voice::VoiceFxPreset::Off, cx);
-                                }))
-                                .child("Reset"),
-                        )
-                    }),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .id("voice-fx-settings-monitor")
+                                    .px(px(9.))
+                                    .py(px(4.))
+                                    .rounded(px(6.))
+                                    .border_1()
+                                    .border_color(if monitor_on {
+                                        gpui::rgba(0x23A5_5AAA)
+                                    } else {
+                                        color("--border-subtle")
+                                    })
+                                    .bg(if monitor_on {
+                                        gpui::rgba(0x23A5_5A28)
+                                    } else {
+                                        color("--background-mod-subtle")
+                                    })
+                                    .cursor_pointer()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight(600.))
+                                    .text_color(color("--text-strong"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_hear_myself(cx);
+                                    }))
+                                    .child(if monitor_on {
+                                        "Hear Myself: ON"
+                                    } else {
+                                        "Hear Myself: OFF"
+                                    }),
+                            )
+                            .when(fx_on, |d| {
+                                d.child(
+                                    div()
+                                        .id("voice-fx-settings-reset")
+                                        .px(px(8.))
+                                        .py(px(4.))
+                                        .rounded(px(6.))
+                                        .border_1()
+                                        .border_color(color("--border-subtle"))
+                                        .bg(color("--background-mod-subtle"))
+                                        .cursor_pointer()
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight(600.))
+                                        .text_color(color("--text-default"))
+                                        .hover(|s| s.bg(color("--interactive-background-hover")))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.select_voice_fx_id(
+                                                dc_voice::VoiceFxPreset::Off.id(),
+                                                cx,
+                                            );
+                                        }))
+                                        .child("Reset"),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id("voice-fx-settings-open-studio")
+                                    .px(px(10.))
+                                    .py(px(4.))
+                                    .rounded(px(6.))
+                                    .bg(color("--background-brand"))
+                                    .cursor_pointer()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight(700.))
+                                    .text_color(gpui::white())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.panel.popout =
+                                            Some(super::super::voice_panel::Popout::VoiceFx);
+                                        this.sync_voice_page(cx);
+                                        cx.notify();
+                                    }))
+                                    .child("Open Studio"),
+                            ),
+                    ),
             )
             .child(div().flex().flex_wrap().gap(px(6.)).children(
                 dc_voice::VoiceFxPreset::ALL.into_iter().map(|preset| {
-                    let is_active = active == preset;
+                    let is_active = self.voice_fx_ui.store.active_id == preset.id()
+                        && !self.voice_fx_ui.store.master_bypass;
                     div()
                         .id(("voice-fx-preset", preset as usize))
                         .px(px(10.))
@@ -3323,7 +3425,7 @@ impl Root {
                             }
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.select_voice_fx(preset, cx);
+                            this.select_voice_fx_id(preset.id(), cx);
                         }))
                         .child(preset.label())
                 }),
@@ -3590,6 +3692,176 @@ impl Root {
                 |s, d| s.duck_sb_on_mic_gain = (s.duck_sb_on_mic_gain + d).clamp(0.05, 1.0),
                 cx,
             ))
+            .child({
+                let fsnap = dc_voice::prefs().focus_duck.snapshot();
+                div()
+                    .mt(px(4.))
+                    .p(px(10.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(color("--border-subtle"))
+                    .bg(color("--background-mod-subtle"))
+                    .flex()
+                    .flex_col()
+                    .gap(px(7.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.))
+                            .child(
+                                div()
+                                    .text_size(px(13.5))
+                                    .font_weight(FontWeight(700.))
+                                    .text_color(color("--text-strong"))
+                                    .child("Focus Voice Auto-Ducking"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(color("--text-muted"))
+                                    .child("Right-click any call participant or click ★ on their tile to focus them and automatically quiet everyone else."),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(color("--text-default"))
+                                    .child("Default Duck Strength"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.))
+                                    .children([-8.0f32, -15.0, -24.0, -36.0].into_iter().map(
+                                        |db| {
+                                            let active = (fsnap.duck_db - db).abs() < 1.5;
+                                            small_button(
+                                                if active { "●" } else { "" },
+                                                if active {
+                                                    color("--brand-500")
+                                                } else {
+                                                    color("--control-secondary-background-default")
+                                                },
+                                                color("--control-secondary-border-default"),
+                                                if active {
+                                                    gpui::rgb(0xFFFFFF)
+                                                } else {
+                                                    color("--control-secondary-text-default")
+                                                },
+                                            )
+                                            .id(SharedString::from(format!(
+                                                "focus-default-db-{}",
+                                                (-db) as i32
+                                            )))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |_, _, _, cx| {
+                                                let mut s = dc_voice::prefs().focus_duck.snapshot();
+                                                s.duck_db = db;
+                                                crate::soundboard::device_profiles::save_and_apply_focus_voice(s);
+                                                cx.notify();
+                                            }))
+                                            .child(format!("{db:.0} dB"))
+                                        },
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(color("--text-default"))
+                                    .child("Hold & Release Speed"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.))
+                                    .children(dc_voice::FocusReleaseSpeed::ALL.into_iter().map(
+                                        |speed| {
+                                            let active = fsnap.release_speed == speed;
+                                            small_button(
+                                                speed.label(),
+                                                if active {
+                                                    color("--brand-500")
+                                                } else {
+                                                    color("--control-secondary-background-default")
+                                                },
+                                                color("--control-secondary-border-default"),
+                                                if active {
+                                                    gpui::rgb(0xFFFFFF)
+                                                } else {
+                                                    color("--control-secondary-text-default")
+                                                },
+                                            )
+                                            .id(SharedString::from(format!(
+                                                "focus-default-speed-{}",
+                                                speed.label()
+                                            )))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |_, _, _, cx| {
+                                                let mut s = dc_voice::prefs().focus_duck.snapshot();
+                                                s.release_speed = speed;
+                                                crate::soundboard::device_profiles::save_and_apply_focus_voice(s);
+                                                cx.notify();
+                                            }))
+                                        },
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(color("--text-default"))
+                                    .child("Clear Focus on Call Leave"),
+                            )
+                            .child(
+                                small_button(
+                                    if fsnap.clear_on_leave { "ON" } else { "OFF" },
+                                    if fsnap.clear_on_leave {
+                                        color("--brand-500")
+                                    } else {
+                                        color("--control-secondary-background-default")
+                                    },
+                                    color("--control-secondary-border-default"),
+                                    if fsnap.clear_on_leave {
+                                        gpui::rgb(0xFFFFFF)
+                                    } else {
+                                        color("--control-secondary-text-default")
+                                    },
+                                )
+                                .id("focus-default-clear-leave")
+                                .cursor_pointer()
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    let mut s = dc_voice::prefs().focus_duck.snapshot();
+                                    s.clear_on_leave = !s.clear_on_leave;
+                                    crate::soundboard::device_profiles::save_and_apply_focus_voice(
+                                        s,
+                                    );
+                                    cx.notify();
+                                })),
+                            ),
+                    )
+            })
             .into_any_element()
     }
 

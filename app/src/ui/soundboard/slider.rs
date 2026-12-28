@@ -39,18 +39,32 @@ pub(in crate::ui) fn ratio_from_bounds(x: Pixels, bounds: Bounds<Pixels>) -> f32
     ((pos - left) / width).clamp(0.0, 1.0)
 }
 
-/// Renders a sleek `28 px` tall interactive studio slider with a `7 px` rail,
-/// colored fill bar, `15 px` circular thumb (inset so 0% and 100% never clip),
-/// left-click drag start, and `±5%` scroll-wheel adjustment.
-pub(in crate::ui) fn render_studio_slider<V: 'static>(
-    props: StudioSliderProps<'_>,
+/// Shared generic map recording painted screen bounds for any slider target key.
+pub type GenericSliderBoundsMap<T> = Rc<RefCell<HashMap<T, Bounds<Pixels>>>>;
+
+/// Visual and behavioral configuration for [`render_generic_studio_slider`].
+pub struct GenericStudioSliderProps<'a, T: Copy + Eq + std::hash::Hash + 'static> {
+    pub id: SharedString,
+    pub target: T,
+    pub label: &'a str,
+    pub readout: String,
+    pub ratio: f32,
+    pub muted: bool,
+    pub accent_rgb: u32,
+    pub bounds_map: GenericSliderBoundsMap<T>,
+}
+
+/// Renders a sleek `28 px` tall interactive studio slider for any target key type `T`.
+pub(in crate::ui) fn render_generic_studio_slider<
+    V: 'static,
+    T: Copy + Eq + std::hash::Hash + 'static,
+>(
+    props: GenericStudioSliderProps<'_, T>,
     on_change: impl Fn(&mut V, f32, &mut Window, &mut Context<V>) + Clone + 'static,
-    on_drag_start: impl Fn(&mut V, SoundboardDragTarget, f32, &mut Window, &mut Context<V>)
-    + Clone
-    + 'static,
+    on_drag_start: impl Fn(&mut V, T, f32, &mut Window, &mut Context<V>) + Clone + 'static,
     cx: &mut Context<V>,
 ) -> AnyElement {
-    let StudioSliderProps {
+    let GenericStudioSliderProps {
         id,
         target,
         label,
@@ -74,7 +88,7 @@ pub(in crate::ui) fn render_studio_slider<V: 'static>(
     let bounds_for_down = bounds_map;
 
     let track = div()
-        .id(SharedString::from(id))
+        .id(id)
         .h(px(28.))
         .w_full()
         .min_w_0()
@@ -225,6 +239,34 @@ pub(in crate::ui) fn render_studio_slider<V: 'static>(
     }
 
     wrapper.child(track).into_any_element()
+}
+
+/// Renders a sleek `28 px` tall interactive studio slider with a `7 px` rail,
+/// colored fill bar, `15 px` circular thumb (inset so 0% and 100% never clip),
+/// left-click drag start, and `±5%` scroll-wheel adjustment.
+pub(in crate::ui) fn render_studio_slider<V: 'static>(
+    props: StudioSliderProps<'_>,
+    on_change: impl Fn(&mut V, f32, &mut Window, &mut Context<V>) + Clone + 'static,
+    on_drag_start: impl Fn(&mut V, SoundboardDragTarget, f32, &mut Window, &mut Context<V>)
+    + Clone
+    + 'static,
+    cx: &mut Context<V>,
+) -> AnyElement {
+    render_generic_studio_slider(
+        GenericStudioSliderProps {
+            id: SharedString::from(props.id),
+            target: props.target,
+            label: props.label,
+            readout: props.readout,
+            ratio: props.ratio,
+            muted: props.muted,
+            accent_rgb: props.accent_rgb,
+            bounds_map: props.bounds_map,
+        },
+        on_change,
+        on_drag_start,
+        cx,
+    )
 }
 
 #[cfg(test)]
