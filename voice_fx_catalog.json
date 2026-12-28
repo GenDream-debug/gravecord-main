@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "catalog_version": 1,
+  "catalog_version": 2,
   "recipes": [
     {
       "schema_version": 1,
@@ -161,6 +161,486 @@
       "schema_version": 1,
       "meta": { "id": "bionic_sentinel", "name": "Bionic Sentinel", "category": "Sci-Fi & Robot", "emoji": "🛡️", "accent_color": "#0ea5e9", "author": "Gravecord", "tags": ["armor", "robot", "ring"] },
       "params": { "pitch_enabled": true, "pitch_semitones": -1.6, "robot_enabled": true, "robot_freq_hz": 82.0, "robot_resonance": 0.78, "robot_damping": 0.34, "robot_mix": 0.62, "ring_enabled": true, "ring_freq_hz": 58.0, "ring_mix": 0.34 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "swamp_ogre", "name": "Swamp Ogre", "category": "Character & Fun", "emoji": "👹", "accent_color": "#4d7c0f", "author": "Gravecord", "tags": ["monster", "deep", "gravel"], "description": "Thick, grumbling swamp brute with a muddy low end." },
+      "params": { "pitch_enabled": true, "pitch_semitones": -7.5, "tone_enabled": true, "lpf_hz": 3800.0, "low_shelf_db": 6.0, "low_shelf_hz": 140.0, "mid_peak_db": 3.0, "mid_peak_hz": 600.0, "mid_peak_q": 1.2, "drive_enabled": true, "drive_amount": 0.45, "drive_hardness": 0.4, "drive_mix": 0.55, "output_gain_db": -1.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "hellfire_demon", "name": "Hellfire Demon", "category": "Character & Fun", "emoji": "😈", "accent_color": "#b91c1c", "author": "Gravecord", "tags": ["demon", "deep", "dark"], "description": "Infernal growl with metallic undertones and a burning hall." },
+      "params": { "pitch_enabled": true, "pitch_semitones": -9.5, "tone_enabled": true, "low_shelf_db": 5.0, "low_shelf_hz": 110.0, "high_shelf_db": -3.0, "high_shelf_hz": 5000.0, "ring_enabled": true, "ring_freq_hz": 55.0, "ring_mix": 0.25, "drive_enabled": true, "drive_amount": 0.6, "drive_hardness": 0.6, "drive_mix": 0.6, "reverb_enabled": true, "reverb_size": 0.7, "reverb_decay": 0.55, "reverb_damping": 0.5, "reverb_mix": 0.28, "output_gain_db": -2.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "mountain_giant", "name": "Mountain Giant", "category": "Character & Fun", "emoji": "🗿", "accent_color": "#78716c", "author": "Gravecord", "tags": ["giant", "deep", "echo"], "description": "Colossal, slow-booming voice echoing off cliffs." },
+      "params": { "pitch_enabled": true, "pitch_semitones": -11.0, "tone_enabled": true, "lpf_hz": 3000.0, "low_shelf_db": 6.0, "low_shelf_hz": 90.0, "echo_enabled": true, "echo_delay_ms": 180.0, "echo_feedback": 0.25, "echo_damping": 0.6, "echo_mix": 0.18, "reverb_enabled": true, "reverb_size": 1.0, "reverb_decay": 0.7, "reverb_damping": 0.6, "reverb_mix": 0.38, "output_gain_db": -1.5 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "squeaky_squirrel", "name": "Squeaky Squirrel", "category": "Character & Fun", "emoji": "🐿️", "accent_color": "#f59e0b", "author": "Gravecord", "tags": ["chipmunk", "high", "cute"], "description": "Hyper-fast, ultra-high chatter with nervous flutter." },
+      "params": { "pitch_enabled": true, "pitch_semitones": 11.0, "tone_enabled": true, "hpf_hz": 220.0, "mid_peak_db": 2.0, "mid_peak_hz": 3000.0, "high_shelf_db": 3.0, "high_shelf_hz": 6000.0, "mod_enabled": true, "mod_rate_hz": 6.5, "mod_depth_ms": 0.6, "mod_base_delay_ms": 2.0, "mod_feedback": 0.0, "mod_mix": 0.18 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "cartoon_duck", "name": "Cartoon Duck", "category": "Character & Fun", "emoji": "🦆", "accent_color": "#facc15", "author": "Gravecord", "tags": ["cartoon", "funny", "nasal"], "description": "Nasal, quacky toon voice squeezed through a honk." },
+      "params": { "pitch_enabled": true, "pitch_semitones": 4.0, "tone_enabled": true, "hpf_hz": 500.0, "lpf_hz": 3500.0, "mid_peak_db": 8.0, "mid_peak_hz": 1700.0, "mid_peak_q": 4.0, "ring_enabled": true, "ring_freq_hz": 380.0, "ring_mix": 0.18, "drive_enabled": true, "drive_amount": 0.3, "drive_hardness": 0.5, "drive_mix": 0.35 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "mad_scientist", "name": "Mad Scientist", "category": "Character & Fun", "emoji": "🧪", "accent_color": "#84cc16", "author": "Gravecord", "tags": ["cartoon", "villain", "lab"], "description": "Unhinged, swirling cackle from the lab." },
+      "params": { "pitch_enabled": true, "pitch_semitones": 2.5, "tone_enabled": true, "mid_peak_db": 4.0, "mid_peak_hz": 2200.0, "mid_peak_q": 1.5, "mod_enabled": true, "mod_rate_hz": 4.5, "mod_depth_ms": 3.0, "mod_base_delay_ms": 6.0, "mod_feedback": 0.45, "mod_mix": 0.35, "echo_enabled": true, "echo_delay_ms": 120.0, "echo_feedback": 0.3, "echo_damping": 0.4, "echo_mix": 0.2 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "evil_overlord", "name": "Evil Overlord", "category": "Character & Fun", "emoji": "🦹", "accent_color": "#581c87", "author": "Gravecord", "tags": ["villain", "deep", "dark"], "description": "Menacing commander voice with a throne-room slap." },
+      "params": { "pitch_enabled": true, "pitch_semitones": -3.5, "mod_enabled": true, "mod_rate_hz": 0.3, "mod_depth_ms": 1.2, "mod_base_delay_ms": 12.0, "mod_feedback": 0.2, "mod_mix": 0.25, "echo_enabled": true, "echo_delay_ms": 220.0, "echo_feedback": 0.35, "echo_damping": 0.5, "echo_mix": 0.22, "reverb_enabled": true, "reverb_size": 0.85, "reverb_decay": 0.65, "reverb_damping": 0.45, "reverb_mix": 0.3, "output_gain_db": -1.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "ancient_wizard", "name": "Ancient Wizard", "category": "Character & Fun", "emoji": "🧙", "accent_color": "#6d28d9", "author": "Gravecord", "tags": ["wizard", "magic", "reverb"], "description": "Wise, shimmering elder echoing through a tower." },
+      "params": { "pitch_enabled": true, "pitch_semitones": -2.0, "tone_enabled": true, "high_shelf_db": 3.0, "high_shelf_hz": 7000.0, "mod_enabled": true, "mod_rate_hz": 0.8, "mod_depth_ms": 2.5, "mod_base_delay_ms": 9.0, "mod_feedback": 0.25, "mod_mix": 0.28, "reverb_enabled": true, "reverb_size": 0.95, "reverb_decay": 0.78, "reverb_damping": 0.3, "reverb_mix": 0.45, "output_gain_db": -1.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "wailing_ghost", "name": "Wailing Ghost", "category": "Character & Fun", "emoji": "👻", "accent_color": "#94a3b8", "author": "Gravecord", "tags": ["ghost", "spooky", "ethereal"], "description": "Ethereal, wavering apparition fading in and out." },
+      "params": { "pitch_enabled": true, "pitch_semitones": 3.0, "tone_enabled": true, "hpf_hz": 400.0, "lpf_hz": 5000.0, "mod_enabled": true, "mod_rate_hz": 0.4, "mod_depth_ms": 4.0, "mod_base_delay_ms": 12.0, "mod_feedback": 0.3, "mod_mix": 0.35, "reverb_enabled": true, "reverb_size": 1.0, "reverb_decay": 0.8, "reverb_damping": 0.2, "reverb_mix": 0.55, "rhythm_enabled": true, "tremolo_rate_hz": 6.0, "tremolo_depth": 0.5, "output_gain_db": 1.5 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "sneaky_gremlin", "name": "Sneaky Gremlin", "category": "Character & Fun", "emoji": "🦎", "accent_color": "#16a34a", "author": "Gravecord", "tags": ["goblin", "raspy", "high"], "description": "Raspy, crunchy little troublemaker." },
+      "params": { "pitch_enabled": true, "pitch_semitones": 7.0, "tone_enabled": true, "mid_peak_db": 6.0, "mid_peak_hz": 2800.0, "mid_peak_q": 2.5, "drive_enabled": true, "drive_amount": 0.55, "drive_hardness": 0.7, "drive_mix": 0.55, "crush_enabled": true, "crush_bits": 10.0, "crush_downsample": 2, "crush_mix": 0.2 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "trailer_narrator", "name": "Trailer Narrator", "category": "Character & Fun", "emoji": "🎬", "accent_color": "#1e293b", "author": "Gravecord", "tags": ["narrator", "deep", "epic"], "description": "In a world... deep, polished blockbuster narrator." },
+      "params": { "pitch_enabled": true, "pitch_semitones": -3.0, "tone_enabled": true, "low_shelf_db": 5.0, "low_shelf_hz": 100.0, "mid_peak_db": 2.0, "mid_peak_hz": 2500.0, "high_shelf_db": 2.0, "high_shelf_hz": 8000.0, "drive_enabled": true, "drive_amount": 0.2, "drive_hardness": 0.2, "drive_mix": 0.3, "reverb_enabled": true, "reverb_size": 0.6, "reverb_decay": 0.4, "reverb_damping": 0.5, "reverb_mix": 0.15, "output_gain_db": -0.5 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "nature_documentary", "name": "Nature Documentary", "category": "Character & Fun", "emoji": "🌿", "accent_color": "#15803d", "author": "Gravecord", "tags": ["narrator", "calm", "warm"], "description": "Calm, intimate narrator with airy presence." },
+      "params": { "pitch_enabled": true, "pitch_semitones": -1.2, "tone_enabled": true, "hpf_hz": 70.0, "low_shelf_db": 3.0, "low_shelf_hz": 150.0, "mid_peak_db": -2.0, "mid_peak_hz": 500.0, "high_shelf_db": 4.0, "high_shelf_hz": 6000.0, "reverb_enabled": true, "reverb_size": 0.4, "reverb_decay": 0.3, "reverb_damping": 0.6, "reverb_mix": 0.12 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "bass_boosted_meme", "name": "Bass Boosted Meme", "category": "Character & Fun", "emoji": "💥", "accent_color": "#e11d48", "author": "Gravecord", "tags": ["meme", "bass", "funny"], "description": "Overblown meme bass, crunchy but level-safe." },
+      "params": { "tone_enabled": true, "low_shelf_db": 8.0, "low_shelf_hz": 90.0, "mid_peak_db": -3.0, "mid_peak_hz": 800.0, "drive_enabled": true, "drive_amount": 0.8, "drive_hardness": 0.85, "drive_mix": 0.75, "crush_enabled": true, "crush_bits": 8.0, "crush_downsample": 1, "crush_mix": 0.25, "output_gain_db": -4.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "emergency_meeting", "name": "Emergency Meeting", "category": "Character & Fun", "emoji": "🚨", "accent_color": "#ff2d55", "author": "Gravecord", "tags": ["meme", "alarm", "funny"], "description": "Sus spaceship-alarm meme voice with a ringing slap." },
+      "params": { "tone_enabled": true, "hpf_hz": 300.0, "lpf_hz": 4000.0, "mid_peak_db": 5.0, "mid_peak_hz": 1800.0, "ring_enabled": true, "ring_freq_hz": 120.0, "ring_mix": 0.2, "echo_enabled": true, "echo_delay_ms": 300.0, "echo_feedback": 0.35, "echo_damping": 0.5, "echo_mix": 0.28, "output_gain_db": -1.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "party_balloon", "name": "Party Balloon", "category": "Character & Fun", "emoji": "🎈", "accent_color": "#f472b6", "author": "Gravecord", "tags": ["helium", "high", "funny"], "description": "Squeaky helium-balloon giggle with wobble." },
+      "params": { "pitch_enabled": true, "pitch_semitones": 9.0, "tone_enabled": true, "hpf_hz": 180.0, "mod_enabled": true, "mod_rate_hz": 5.0, "mod_depth_ms": 1.5, "mod_base_delay_ms": 4.0, "mod_feedback": 0.2, "mod_mix": 0.3 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "sleepy_sloth", "name": "Sleepy Sloth", "category": "Character & Fun", "emoji": "🦥", "accent_color": "#a16207", "author": "Gravecord", "tags": ["slow", "meme", "deep"], "description": "Drowsy, slow-motion drawl with lazy wobble." },
+      "params": { "pitch_enabled": true, "pitch_semitones": -3.5, "tone_enabled": true, "lpf_hz": 2800.0, "low_shelf_db": 3.0, "low_shelf_hz": 150.0, "mod_enabled": true, "mod_rate_hz": 0.25, "mod_depth_ms": 4.0, "mod_base_delay_ms": 14.0, "mod_feedback": 0.1, "mod_mix": 0.3, "rhythm_enabled": true, "tremolo_rate_hz": 1.2, "tremolo_depth": 0.35 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "pirate_captain", "name": "Pirate Captain", "category": "Character & Fun", "emoji": "🦜", "accent_color": "#9a3412", "author": "Gravecord", "tags": ["character", "gravel", "fun"], "description": "Gravelly sea-dog bark from the quarterdeck." },
+      "params": { "pitch_enabled": true, "pitch_semitones": -2.5, "tone_enabled": true, "lpf_hz": 5000.0, "mid_peak_db": 4.0, "mid_peak_hz": 900.0, "mid_peak_q": 1.4, "drive_enabled": true, "drive_amount": 0.45, "drive_hardness": 0.5, "drive_mix": 0.45, "echo_enabled": true, "echo_delay_ms": 140.0, "echo_feedback": 0.2, "echo_damping": 0.5, "echo_mix": 0.15 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "zombie_horde", "name": "Zombie Horde", "category": "Character & Fun", "emoji": "🧟", "accent_color": "#3f6212", "author": "Gravecord", "tags": ["monster", "spooky", "undead"], "description": "Rotten, throaty undead groan." },
+      "params": { "pitch_enabled": true, "pitch_semitones": -6.0, "tone_enabled": true, "hpf_hz": 120.0, "lpf_hz": 2600.0, "ring_enabled": true, "ring_freq_hz": 30.0, "ring_mix": 0.35, "drive_enabled": true, "drive_amount": 0.4, "drive_hardness": 0.6, "drive_mix": 0.5, "rhythm_enabled": true, "tremolo_rate_hz": 2.5, "tremolo_depth": 0.3, "output_gain_db": -1.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "vampire_count", "name": "Vampire Count", "category": "Character & Fun", "emoji": "🧛", "accent_color": "#4c1d95", "author": "Gravecord", "tags": ["villain", "dark", "gothic"], "description": "Aristocratic night stalker in a stone castle." },
+      "params": { "pitch_enabled": true, "pitch_semitones": -3.0, "tone_enabled": true, "low_shelf_db": 2.0, "low_shelf_hz": 120.0, "high_shelf_db": 3.0, "high_shelf_hz": 6000.0, "mod_enabled": true, "mod_rate_hz": 0.6, "mod_depth_ms": 2.0, "mod_base_delay_ms": 8.0, "mod_feedback": -0.3, "mod_mix": 0.25, "reverb_enabled": true, "reverb_size": 0.8, "reverb_decay": 0.7, "reverb_damping": 0.35, "reverb_mix": 0.42, "output_gain_db": -1.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "baby_dragon", "name": "Baby Dragon", "category": "Character & Fun", "emoji": "🐉", "accent_color": "#ea580c", "author": "Gravecord", "tags": ["monster", "cute", "fire"], "description": "Small but fiery hatchling with a smoky rasp." },
+      "params": { "pitch_enabled": true, "pitch_semitones": 3.0, "tone_enabled": true, "mid_peak_db": 4.0, "mid_peak_hz": 1400.0, "ring_enabled": true, "ring_freq_hz": 70.0, "ring_mix": 0.2, "drive_enabled": true, "drive_amount": 0.5, "drive_hardness": 0.55, "drive_mix": 0.5, "reverb_enabled": true, "reverb_size": 0.5, "reverb_decay": 0.4, "reverb_damping": 0.5, "reverb_mix": 0.2 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "orc_warlord", "name": "Orc Warlord", "category": "Character & Fun", "emoji": "🪓", "accent_color": "#991b1b", "author": "Gravecord", "tags": ["monster", "deep", "war"], "description": "Brutal war-chief roar with snarling mids." },
+      "params": { "pitch_enabled": true, "pitch_semitones": -6.5, "tone_enabled": true, "mid_peak_db": 5.0, "mid_peak_hz": 700.0, "mid_peak_q": 1.6, "high_shelf_db": -4.0, "high_shelf_hz": 5000.0, "drive_enabled": true, "drive_amount": 0.7, "drive_hardness": 0.7, "drive_mix": 0.65, "reverb_enabled": true, "reverb_size": 0.7, "reverb_decay": 0.5, "reverb_damping": 0.5, "reverb_mix": 0.2, "output_gain_db": -2.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "chipmunk_choir", "name": "Chipmunk Choir", "category": "Character & Fun", "emoji": "🎶", "accent_color": "#db2777", "author": "Gravecord", "tags": ["chipmunk", "chorus", "high"], "description": "Tiny high voices stacked into a cheerful chorus." },
+      "params": { "pitch_enabled": true, "pitch_semitones": 8.0, "mod_enabled": true, "mod_rate_hz": 1.2, "mod_depth_ms": 6.0, "mod_base_delay_ms": 15.0, "mod_feedback": 0.15, "mod_mix": 0.5, "reverb_enabled": true, "reverb_size": 0.6, "reverb_decay": 0.5, "reverb_damping": 0.3, "reverb_mix": 0.25, "output_gain_db": -1.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "grumpy_grandpa", "name": "Grumpy Grandpa", "category": "Character & Fun", "emoji": "👴", "accent_color": "#b45309", "author": "Gravecord", "tags": ["character", "old", "funny"], "description": "Shaky, cranky old-timer with a thin tone." },
+      "params": { "pitch_enabled": true, "pitch_semitones": -1.5, "tone_enabled": true, "hpf_hz": 250.0, "lpf_hz": 4200.0, "mid_peak_db": 3.0, "mid_peak_hz": 1500.0, "drive_enabled": true, "drive_amount": 0.2, "drive_hardness": 0.3, "drive_mix": 0.3, "rhythm_enabled": true, "tremolo_rate_hz": 7.5, "tremolo_depth": 0.25 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "creepy_clown", "name": "Creepy Clown", "category": "Character & Fun", "emoji": "🤡", "accent_color": "#be185d", "author": "Gravecord", "tags": ["spooky", "cartoon", "villain"], "description": "Unsettling carnival voice with a warped edge." },
+      "params": { "pitch_enabled": true, "pitch_semitones": 5.0, "ring_enabled": true, "ring_freq_hz": 220.0, "ring_mix": 0.3, "mod_enabled": true, "mod_rate_hz": 3.0, "mod_depth_ms": 3.5, "mod_base_delay_ms": 7.0, "mod_feedback": 0.4, "mod_mix": 0.3, "reverb_enabled": true, "reverb_size": 0.6, "reverb_decay": 0.55, "reverb_damping": 0.4, "reverb_mix": 0.25, "output_gain_db": -1.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "kraken_beast", "name": "Kraken Beast", "category": "Character & Fun", "emoji": "🐙", "accent_color": "#0f766e", "author": "Gravecord", "tags": ["monster", "deep", "ocean"], "description": "Abyssal leviathan rumbling from the deep." },
+      "params": { "pitch_enabled": true, "pitch_semitones": -10.0, "tone_enabled": true, "lpf_hz": 2200.0, "low_shelf_db": 6.0, "low_shelf_hz": 100.0, "mod_enabled": true, "mod_rate_hz": 0.3, "mod_depth_ms": 8.0, "mod_base_delay_ms": 18.0, "mod_feedback": 0.4, "mod_mix": 0.45, "echo_enabled": true, "echo_delay_ms": 260.0, "echo_feedback": 0.35, "echo_damping": 0.7, "echo_mix": 0.25, "output_gain_db": -2.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "monologue_villain", "name": "Monologue Villain", "category": "Character & Fun", "emoji": "🎭", "accent_color": "#7e22ce", "author": "Gravecord", "tags": ["villain", "narrator", "echo"], "description": "Theatrical baddie gloating in an echoing lair." },
+      "params": { "pitch_enabled": true, "pitch_semitones": -1.8, "tone_enabled": true, "mid_peak_db": 3.0, "mid_peak_hz": 1800.0, "echo_enabled": true, "echo_delay_ms": 380.0, "echo_feedback": 0.45, "echo_damping": 0.4, "echo_mix": 0.3, "reverb_enabled": true, "reverb_size": 0.75, "reverb_decay": 0.6, "reverb_damping": 0.4, "reverb_mix": 0.3, "output_gain_db": -1.5 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "android_butler", "name": "Android Butler", "category": "Sci-Fi & Robot", "emoji": "🛎️", "accent_color": "#0891b2", "author": "Gravecord", "tags": ["android", "robot", "clean"], "description": "Polite, precise synthetic servant." },
+      "params": { "tone_enabled": true, "hpf_hz": 150.0, "mid_peak_db": 3.0, "mid_peak_hz": 2000.0, "high_shelf_db": 2.0, "high_shelf_hz": 5000.0, "robot_enabled": true, "robot_freq_hz": 200.0, "robot_resonance": 0.6, "robot_damping": 0.4, "robot_mix": 0.45, "mod_enabled": true, "mod_rate_hz": 0.3, "mod_depth_ms": 0.4, "mod_base_delay_ms": 3.0, "mod_feedback": 0.0, "mod_mix": 0.15 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "grey_visitor", "name": "Grey Visitor", "category": "Sci-Fi & Robot", "emoji": "👽", "accent_color": "#2dd4bf", "author": "Gravecord", "tags": ["alien", "ring", "space"], "description": "Shrill extraterrestrial with ring-mod shimmer." },
+      "params": { "pitch_enabled": true, "pitch_semitones": 4.0, "tone_enabled": true, "hpf_hz": 300.0, "ring_enabled": true, "ring_freq_hz": 450.0, "ring_mix": 0.45, "mod_enabled": true, "mod_rate_hz": 7.0, "mod_depth_ms": 1.0, "mod_base_delay_ms": 3.0, "mod_feedback": 0.5, "mod_mix": 0.3 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "martian_overlord", "name": "Martian Overlord", "category": "Sci-Fi & Robot", "emoji": "🛸", "accent_color": "#4338ca", "author": "Gravecord", "tags": ["alien", "deep", "robot"], "description": "Deep invader broadcasting from the mothership." },
+      "params": { "pitch_enabled": true, "pitch_semitones": -4.0, "ring_enabled": true, "ring_freq_hz": 180.0, "ring_mix": 0.5, "robot_enabled": true, "robot_freq_hz": 90.0, "robot_resonance": 0.7, "robot_damping": 0.3, "robot_mix": 0.35, "reverb_enabled": true, "reverb_size": 0.7, "reverb_decay": 0.55, "reverb_damping": 0.4, "reverb_mix": 0.25, "output_gain_db": 1.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "sentient_ai_core", "name": "Sentient AI Core", "category": "Sci-Fi & Robot", "emoji": "💠", "accent_color": "#2563eb", "author": "Gravecord", "tags": ["ai", "robot", "flanger"], "description": "Resonant, flanged mainframe consciousness." },
+      "params": { "tone_enabled": true, "high_shelf_db": 3.0, "high_shelf_hz": 8000.0, "robot_enabled": true, "robot_freq_hz": 220.0, "robot_resonance": 0.8, "robot_damping": 0.2, "robot_mix": 0.5, "mod_enabled": true, "mod_rate_hz": 0.15, "mod_depth_ms": 0.6, "mod_base_delay_ms": 2.0, "mod_feedback": 0.6, "mod_mix": 0.35, "reverb_enabled": true, "reverb_size": 0.5, "reverb_decay": 0.4, "reverb_damping": 0.3, "reverb_mix": 0.2, "output_gain_db": 1.5 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "battle_mech", "name": "Battle Mech", "category": "Sci-Fi & Robot", "emoji": "🦿", "accent_color": "#475569", "author": "Gravecord", "tags": ["mech", "heavy", "robot"], "description": "Heavy armored walker with servo grind." },
+      "params": { "pitch_enabled": true, "pitch_semitones": -5.0, "tone_enabled": true, "lpf_hz": 4500.0, "mid_peak_db": 4.0, "mid_peak_hz": 600.0, "robot_enabled": true, "robot_freq_hz": 60.0, "robot_resonance": 0.82, "robot_damping": 0.35, "robot_mix": 0.55, "drive_enabled": true, "drive_amount": 0.55, "drive_hardness": 0.65, "drive_mix": 0.55, "output_gain_db": -2.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "cyborg_soldier", "name": "Cyborg Soldier", "category": "Sci-Fi & Robot", "emoji": "🦾", "accent_color": "#0e7490", "author": "Gravecord", "tags": ["cyborg", "combat", "grit"], "description": "Half-human trooper with metallic grit." },
+      "params": { "pitch_enabled": true, "pitch_semitones": -2.0, "tone_enabled": true, "hpf_hz": 200.0, "lpf_hz": 6000.0, "mid_peak_db": 4.0, "mid_peak_hz": 1600.0, "robot_enabled": true, "robot_freq_hz": 130.0, "robot_resonance": 0.7, "robot_damping": 0.3, "robot_mix": 0.5, "drive_enabled": true, "drive_amount": 0.4, "drive_hardness": 0.5, "drive_mix": 0.45, "crush_enabled": true, "crush_bits": 12.0, "crush_downsample": 1, "crush_mix": 0.2, "output_gain_db": -1.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "hologram_guide", "name": "Hologram Guide", "category": "Sci-Fi & Robot", "emoji": "🌐", "accent_color": "#38a169", "author": "Gravecord", "tags": ["hologram", "ai", "shimmer"], "description": "Shimmering projected assistant with flicker." },
+      "params": { "tone_enabled": true, "hpf_hz": 350.0, "high_shelf_db": 4.0, "high_shelf_hz": 6000.0, "mod_enabled": true, "mod_rate_hz": 6.0, "mod_depth_ms": 1.2, "mod_base_delay_ms": 4.0, "mod_feedback": 0.3, "mod_mix": 0.45, "reverb_enabled": true, "reverb_size": 0.4, "reverb_decay": 0.3, "reverb_damping": 0.4, "reverb_mix": 0.15, "rhythm_enabled": true, "tremolo_rate_hz": 12.0, "tremolo_depth": 0.25 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "eva_spacesuit", "name": "EVA Spacesuit", "category": "Sci-Fi & Robot", "emoji": "🌑", "accent_color": "#334155", "author": "Gravecord", "tags": ["space", "helmet", "comms"], "description": "Astronaut inside a sealed helmet on a spacewalk." },
+      "params": { "tone_enabled": true, "hpf_hz": 400.0, "lpf_hz": 3000.0, "mid_peak_db": 5.0, "mid_peak_hz": 1400.0, "mid_peak_q": 1.8, "robot_enabled": true, "robot_freq_hz": 300.0, "robot_resonance": 0.4, "robot_damping": 0.6, "robot_mix": 0.2, "drive_enabled": true, "drive_amount": 0.25, "drive_hardness": 0.4, "drive_mix": 0.3, "echo_enabled": true, "echo_delay_ms": 25.0, "echo_feedback": 0.4, "echo_damping": 0.3, "echo_mix": 0.25, "output_gain_db": -1.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "corrupted_drone", "name": "Corrupted Drone", "category": "Sci-Fi & Robot", "emoji": "⚠️", "accent_color": "#ca8a04", "author": "Gravecord", "tags": ["glitch", "drone", "crush"], "description": "Malfunctioning drone chopping and crushing data." },
+      "params": { "tone_enabled": true, "hpf_hz": 250.0, "robot_enabled": true, "robot_freq_hz": 110.0, "robot_resonance": 0.6, "robot_damping": 0.3, "robot_mix": 0.3, "crush_enabled": true, "crush_bits": 6.0, "crush_downsample": 6, "crush_mix": 0.55, "rhythm_enabled": true, "stutter_rate_hz": 14.0, "stutter_duty": 0.55, "stutter_depth": 0.6, "output_gain_db": -1.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "packet_loss", "name": "Packet Loss", "category": "Sci-Fi & Robot", "emoji": "📶", "accent_color": "#0284d7", "author": "Gravecord", "tags": ["glitch", "lag", "digital"], "description": "Laggy voice chat breaking into digital fragments." },
+      "params": { "crush_enabled": true, "crush_bits": 9.0, "crush_downsample": 4, "crush_mix": 0.4, "mod_enabled": true, "mod_rate_hz": 8.0, "mod_depth_ms": 0.5, "mod_base_delay_ms": 1.5, "mod_feedback": 0.0, "mod_mix": 0.2, "rhythm_enabled": true, "stutter_rate_hz": 18.0, "stutter_duty": 0.35, "stutter_depth": 0.8 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "cyber_hunter", "name": "Cyber Hunter", "category": "Sci-Fi & Robot", "emoji": "🎯", "accent_color": "#be123c", "author": "Gravecord", "tags": ["cyborg", "dark", "robot"], "description": "Cold, relentless machine assassin." },
+      "params": { "pitch_enabled": true, "pitch_semitones": -3.0, "tone_enabled": true, "hpf_hz": 120.0, "mid_peak_db": 5.0, "mid_peak_hz": 2500.0, "mid_peak_q": 2.0, "robot_enabled": true, "robot_freq_hz": 100.0, "robot_resonance": 0.75, "robot_damping": 0.25, "robot_mix": 0.55, "drive_enabled": true, "drive_amount": 0.35, "drive_hardness": 0.6, "drive_mix": 0.4, "echo_enabled": true, "echo_delay_ms": 60.0, "echo_feedback": 0.2, "echo_damping": 0.5, "echo_mix": 0.15, "output_gain_db": -1.5 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "starship_computer", "name": "Starship Computer", "category": "Sci-Fi & Robot", "emoji": "🖥️", "accent_color": "#1d4ed8", "author": "Gravecord", "tags": ["ai", "space", "clean"], "description": "Calm bridge computer with clean resonance." },
+      "params": { "pitch_enabled": true, "pitch_semitones": 1.5, "tone_enabled": true, "hpf_hz": 300.0, "lpf_hz": 7000.0, "high_shelf_db": 2.0, "high_shelf_hz": 5000.0, "robot_enabled": true, "robot_freq_hz": 250.0, "robot_resonance": 0.5, "robot_damping": 0.4, "robot_mix": 0.2, "mod_enabled": true, "mod_rate_hz": 0.5, "mod_depth_ms": 0.5, "mod_base_delay_ms": 3.0, "mod_feedback": 0.2, "mod_mix": 0.2, "reverb_enabled": true, "reverb_size": 0.55, "reverb_decay": 0.4, "reverb_damping": 0.3, "reverb_mix": 0.25 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "insectoid_hive", "name": "Insectoid Hive", "category": "Sci-Fi & Robot", "emoji": "🐜", "accent_color": "#65a30d", "author": "Gravecord", "tags": ["alien", "swarm", "buzz"], "description": "Buzzing, chittering swarm mind." },
+      "params": { "pitch_enabled": true, "pitch_semitones": 6.0, "tone_enabled": true, "hpf_hz": 600.0, "ring_enabled": true, "ring_freq_hz": 680.0, "ring_mix": 0.5, "mod_enabled": true, "mod_rate_hz": 8.0, "mod_depth_ms": 0.4, "mod_base_delay_ms": 1.2, "mod_feedback": 0.6, "mod_mix": 0.4, "output_gain_db": 1.5 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "void_entity", "name": "Void Entity", "category": "Sci-Fi & Robot", "emoji": "🌌", "accent_color": "#312e81", "author": "Gravecord", "tags": ["cosmic", "deep", "reverb"], "description": "Ancient cosmic presence from the edge of space." },
+      "params": { "pitch_enabled": true, "pitch_semitones": -8.0, "ring_enabled": true, "ring_freq_hz": 35.0, "ring_mix": 0.4, "mod_enabled": true, "mod_rate_hz": 0.2, "mod_depth_ms": 6.0, "mod_base_delay_ms": 15.0, "mod_feedback": 0.4, "mod_mix": 0.3, "reverb_enabled": true, "reverb_size": 1.0, "reverb_decay": 0.84, "reverb_damping": 0.25, "reverb_mix": 0.5, "output_gain_db": 0.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "tin_can_robot", "name": "Tin Can Robot", "category": "Sci-Fi & Robot", "emoji": "🥫", "accent_color": "#71717a", "author": "Gravecord", "tags": ["robot", "retro", "metal"], "description": "Clanky retro robot made of sheet metal." },
+      "params": { "tone_enabled": true, "hpf_hz": 500.0, "lpf_hz": 3500.0, "mid_peak_db": 6.0, "mid_peak_hz": 2200.0, "mid_peak_q": 3.0, "robot_enabled": true, "robot_freq_hz": 280.0, "robot_resonance": 0.85, "robot_damping": 0.15, "robot_mix": 0.7, "output_gain_db": -1.5 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "vocoder_synth", "name": "Vocoder Synth", "category": "Sci-Fi & Robot", "emoji": "🎹", "accent_color": "#7c3aed", "author": "Gravecord", "tags": ["robot", "synth", "electro"], "description": "Tuned synth-robot chant, pure electro." },
+      "params": { "tone_enabled": true, "high_shelf_db": 3.0, "high_shelf_hz": 5000.0, "ring_enabled": true, "ring_freq_hz": 175.0, "ring_mix": 0.25, "robot_enabled": true, "robot_freq_hz": 175.0, "robot_resonance": 0.86, "robot_damping": 0.1, "robot_mix": 0.8, "output_gain_db": -1.5 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "nanobot_swarm", "name": "Nanobot Swarm", "category": "Sci-Fi & Robot", "emoji": "🦠", "accent_color": "#10b981", "author": "Gravecord", "tags": ["drone", "swarm", "digital"], "description": "Thousands of micro-machines speaking at once." },
+      "params": { "pitch_enabled": true, "pitch_semitones": 7.0, "mod_enabled": true, "mod_rate_hz": 7.5, "mod_depth_ms": 2.0, "mod_base_delay_ms": 3.0, "mod_feedback": 0.55, "mod_mix": 0.5, "crush_enabled": true, "crush_bits": 10.0, "crush_downsample": 3, "crush_mix": 0.3, "rhythm_enabled": true, "tremolo_rate_hz": 16.0, "tremolo_depth": 0.3, "output_gain_db": -1.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "rogue_ai", "name": "Rogue AI", "category": "Sci-Fi & Robot", "emoji": "🔴", "accent_color": "#dc2626", "author": "Gravecord", "tags": ["ai", "glitch", "dark"], "description": "Unstable AI stuttering between threats." },
+      "params": { "pitch_enabled": true, "pitch_semitones": -1.0, "robot_enabled": true, "robot_freq_hz": 140.0, "robot_resonance": 0.7, "robot_damping": 0.3, "robot_mix": 0.4, "crush_enabled": true, "crush_bits": 11.0, "crush_downsample": 2, "crush_mix": 0.25, "echo_enabled": true, "echo_delay_ms": 90.0, "echo_feedback": 0.3, "echo_damping": 0.5, "echo_mix": 0.2, "rhythm_enabled": true, "stutter_rate_hz": 6.0, "stutter_duty": 0.6, "stutter_depth": 0.5 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "helmet_trooper", "name": "Helmet Trooper", "category": "Sci-Fi & Robot", "emoji": "🪖", "accent_color": "#52525b", "author": "Gravecord", "tags": ["helmet", "space", "soldier"], "description": "Armored trooper muffled behind a visor." },
+      "params": { "tone_enabled": true, "hpf_hz": 450.0, "lpf_hz": 3200.0, "mid_peak_db": 6.0, "mid_peak_hz": 1500.0, "mid_peak_q": 2.0, "robot_enabled": true, "robot_freq_hz": 240.0, "robot_resonance": 0.45, "robot_damping": 0.5, "robot_mix": 0.25, "drive_enabled": true, "drive_amount": 0.3, "drive_hardness": 0.45, "drive_mix": 0.35, "echo_enabled": true, "echo_delay_ms": 18.0, "echo_feedback": 0.3, "echo_damping": 0.5, "echo_mix": 0.2, "output_gain_db": -1.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "quantum_phase", "name": "Quantum Phase", "category": "Sci-Fi & Robot", "emoji": "⚛️", "accent_color": "#6366f1", "author": "Gravecord", "tags": ["flanger", "space", "echo"], "description": "Voice slipping between parallel timelines." },
+      "params": { "tone_enabled": true, "high_shelf_db": 3.0, "high_shelf_hz": 7000.0, "mod_enabled": true, "mod_rate_hz": 0.9, "mod_depth_ms": 7.0, "mod_base_delay_ms": 10.0, "mod_feedback": -0.6, "mod_mix": 0.5, "echo_enabled": true, "echo_delay_ms": 200.0, "echo_feedback": 0.5, "echo_damping": 0.4, "echo_mix": 0.3, "output_gain_db": -1.5 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "titan_mech_core", "name": "Titan Mech Core", "category": "Sci-Fi & Robot", "emoji": "🏗️", "accent_color": "#3b4252", "author": "Gravecord", "tags": ["mech", "giant", "deep"], "description": "Skyscraper-sized war machine reactor voice." },
+      "params": { "pitch_enabled": true, "pitch_semitones": -9.0, "tone_enabled": true, "lpf_hz": 3500.0, "ring_enabled": true, "ring_freq_hz": 50.0, "ring_mix": 0.25, "robot_enabled": true, "robot_freq_hz": 50.0, "robot_resonance": 0.86, "robot_damping": 0.4, "robot_mix": 0.6, "drive_enabled": true, "drive_amount": 0.4, "drive_hardness": 0.5, "drive_mix": 0.4, "output_gain_db": -3.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "distress_hologram", "name": "Distress Hologram", "category": "Sci-Fi & Robot", "emoji": "📽️", "accent_color": "#0ea5a4", "author": "Gravecord", "tags": ["hologram", "retro", "glitch"], "description": "Flickering, degraded recorded message." },
+      "params": { "tone_enabled": true, "hpf_hz": 500.0, "lpf_hz": 4500.0, "crush_enabled": true, "crush_bits": 10.0, "crush_downsample": 3, "crush_mix": 0.3, "mod_enabled": true, "mod_rate_hz": 4.0, "mod_depth_ms": 1.0, "mod_base_delay_ms": 3.0, "mod_feedback": 0.0, "mod_mix": 0.3, "reverb_enabled": true, "reverb_size": 0.3, "reverb_decay": 0.3, "reverb_damping": 0.5, "reverb_mix": 0.12, "rhythm_enabled": true, "tremolo_rate_hz": 9.0, "tremolo_depth": 0.35 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "android_child", "name": "Android Child", "category": "Sci-Fi & Robot", "emoji": "🧸", "accent_color": "#f43f8e", "author": "Gravecord", "tags": ["android", "high", "uncanny"], "description": "Innocent, slightly uncanny synthetic kid." },
+      "params": { "pitch_enabled": true, "pitch_semitones": 5.0, "tone_enabled": true, "hpf_hz": 200.0, "high_shelf_db": 2.0, "high_shelf_hz": 6000.0, "robot_enabled": true, "robot_freq_hz": 260.0, "robot_resonance": 0.65, "robot_damping": 0.3, "robot_mix": 0.45 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "walkie_talkie", "name": "Walkie-Talkie", "category": "Broadcast & Retro", "emoji": "📟", "accent_color": "#0d9488", "author": "Gravecord", "tags": ["radio", "tactical", "comms"], "description": "Crisp handheld two-way radio." },
+      "params": { "tone_enabled": true, "hpf_hz": 900.0, "lpf_hz": 3400.0, "mid_peak_db": 7.0, "mid_peak_hz": 2400.0, "mid_peak_q": 3.0, "drive_enabled": true, "drive_amount": 0.35, "drive_hardness": 0.5, "drive_mix": 0.5, "crush_enabled": true, "crush_bits": 11.0, "crush_downsample": 2, "crush_mix": 0.2, "output_gain_db": -1.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "riot_bullhorn", "name": "Riot Bullhorn", "category": "Broadcast & Retro", "emoji": "📢", "accent_color": "#e63946", "author": "Gravecord", "tags": ["megaphone", "loud", "street"], "description": "Blaring handheld megaphone, hard and honky." },
+      "params": { "tone_enabled": true, "hpf_hz": 650.0, "lpf_hz": 4000.0, "mid_peak_db": 8.0, "mid_peak_hz": 1200.0, "mid_peak_q": 1.5, "drive_enabled": true, "drive_amount": 0.75, "drive_hardness": 0.8, "drive_mix": 0.8, "output_gain_db": -3.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "rotary_phone", "name": "Rotary Phone", "category": "Broadcast & Retro", "emoji": "☎️", "accent_color": "#92400e", "author": "Gravecord", "tags": ["phone", "vintage", "retro"], "description": "Crackly vintage landline handset." },
+      "params": { "tone_enabled": true, "hpf_hz": 350.0, "lpf_hz": 2400.0, "low_shelf_db": -6.0, "low_shelf_hz": 200.0, "mid_peak_db": 5.0, "mid_peak_hz": 1000.0, "mid_peak_q": 1.2, "drive_enabled": true, "drive_amount": 0.25, "drive_hardness": 0.35, "drive_mix": 0.35, "crush_enabled": true, "crush_bits": 7.0, "crush_downsample": 5, "crush_mix": 0.18 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "cb_trucker", "name": "CB Trucker", "category": "Broadcast & Retro", "emoji": "🚚", "accent_color": "#c2410c", "author": "Gravecord", "tags": ["radio", "cb", "grit"], "description": "Breaker-breaker highway CB chatter." },
+      "params": { "tone_enabled": true, "hpf_hz": 300.0, "lpf_hz": 3200.0, "mid_peak_db": 5.0, "mid_peak_hz": 900.0, "mid_peak_q": 1.3, "ring_enabled": true, "ring_freq_hz": 25.0, "ring_mix": 0.15, "drive_enabled": true, "drive_amount": 0.6, "drive_hardness": 0.55, "drive_mix": 0.65, "crush_enabled": true, "crush_bits": 10.0, "crush_downsample": 2, "crush_mix": 0.15, "output_gain_db": -1.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "cockpit_atc", "name": "Cockpit ATC", "category": "Broadcast & Retro", "emoji": "✈️", "accent_color": "#0369a1", "author": "Gravecord", "tags": ["aviation", "radio", "comms"], "description": "Pilot-to-tower aviation radio." },
+      "params": { "tone_enabled": true, "hpf_hz": 700.0, "lpf_hz": 3800.0, "mid_peak_db": 3.0, "mid_peak_hz": 2600.0, "high_shelf_db": 2.0, "high_shelf_hz": 3000.0, "drive_enabled": true, "drive_amount": 0.3, "drive_hardness": 0.3, "drive_mix": 0.4, "crush_enabled": true, "crush_bits": 12.0, "crush_downsample": 3, "crush_mix": 0.2, "mod_enabled": true, "mod_rate_hz": 0.2, "mod_depth_ms": 0.3, "mod_base_delay_ms": 2.0, "mod_feedback": 0.0, "mod_mix": 0.12 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "vhs_tape", "name": "VHS Tape", "category": "Broadcast & Retro", "emoji": "📼", "accent_color": "#6b21a8", "author": "Gravecord", "tags": ["vhs", "tape", "vintage"], "description": "Worn videotape with wow, flutter and soft highs." },
+      "params": { "tone_enabled": true, "hpf_hz": 120.0, "lpf_hz": 5000.0, "high_shelf_db": -4.0, "high_shelf_hz": 6000.0, "drive_enabled": true, "drive_amount": 0.2, "drive_hardness": 0.2, "drive_mix": 0.25, "crush_enabled": true, "crush_bits": 12.0, "crush_downsample": 2, "crush_mix": 0.15, "mod_enabled": true, "mod_rate_hz": 0.7, "mod_depth_ms": 3.5, "mod_base_delay_ms": 8.0, "mod_feedback": 0.0, "mod_mix": 0.45 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "cassette_walkman", "name": "Cassette Walkman", "category": "Broadcast & Retro", "emoji": "🎞️", "accent_color": "#d946ef", "author": "Gravecord", "tags": ["cassette", "tape", "retro"], "description": "Warm portable tape with fast flutter." },
+      "params": { "tone_enabled": true, "hpf_hz": 90.0, "lpf_hz": 7000.0, "low_shelf_db": 2.0, "low_shelf_hz": 120.0, "high_shelf_db": -3.0, "high_shelf_hz": 8000.0, "drive_enabled": true, "drive_amount": 0.25, "drive_hardness": 0.25, "drive_mix": 0.3, "mod_enabled": true, "mod_rate_hz": 4.5, "mod_depth_ms": 0.6, "mod_base_delay_ms": 3.0, "mod_feedback": 0.0, "mod_mix": 0.3 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "am_static", "name": "AM Static", "category": "Broadcast & Retro", "emoji": "🔉", "accent_color": "#647480", "author": "Gravecord", "tags": ["radio", "am", "static"], "description": "Distant AM station fading through interference." },
+      "params": { "tone_enabled": true, "hpf_hz": 300.0, "lpf_hz": 2500.0, "mid_peak_db": 3.0, "mid_peak_hz": 1300.0, "drive_enabled": true, "drive_amount": 0.3, "drive_hardness": 0.4, "drive_mix": 0.4, "crush_enabled": true, "crush_bits": 8.0, "crush_downsample": 4, "crush_mix": 0.3, "rhythm_enabled": true, "tremolo_rate_hz": 11.0, "tremolo_depth": 0.15 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "fm_morning_dj", "name": "FM Morning DJ", "category": "Broadcast & Retro", "emoji": "🌅", "accent_color": "#f97300", "author": "Gravecord", "tags": ["radio", "fm", "broadcast"], "description": "Big, glossy commercial radio voice." },
+      "params": { "tone_enabled": true, "hpf_hz": 60.0, "low_shelf_db": 5.0, "low_shelf_hz": 110.0, "mid_peak_db": -2.0, "mid_peak_hz": 450.0, "high_shelf_db": 3.0, "high_shelf_hz": 7000.0, "drive_enabled": true, "drive_amount": 0.3, "drive_hardness": 0.2, "drive_mix": 0.35, "reverb_enabled": true, "reverb_size": 0.3, "reverb_decay": 0.2, "reverb_damping": 0.6, "reverb_mix": 0.06 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "arcade_8bit", "name": "Arcade 8-Bit", "category": "Broadcast & Retro", "emoji": "👾", "accent_color": "#8b5cf0", "author": "Gravecord", "tags": ["arcade", "8bit", "retro"], "description": "Coin-op cabinet speech chip." },
+      "params": { "pitch_enabled": true, "pitch_semitones": 3.0, "tone_enabled": true, "hpf_hz": 250.0, "crush_enabled": true, "crush_bits": 5.0, "crush_downsample": 10, "crush_mix": 0.65 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "console_16bit", "name": "16-Bit Console", "category": "Broadcast & Retro", "emoji": "🎮", "accent_color": "#4f46e5", "author": "Gravecord", "tags": ["retro", "gaming", "crush"], "description": "Crunchy cartridge-era sampled voice." },
+      "params": { "tone_enabled": true, "hpf_hz": 150.0, "lpf_hz": 9000.0, "crush_enabled": true, "crush_bits": 8.0, "crush_downsample": 4, "crush_mix": 0.55, "mod_enabled": true, "mod_rate_hz": 5.0, "mod_depth_ms": 0.3, "mod_base_delay_ms": 2.0, "mod_feedback": 0.0, "mod_mix": 0.2 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "blown_out_mic", "name": "Blown-Out Mic", "category": "Broadcast & Retro", "emoji": "🎤", "accent_color": "#ef4400", "author": "Gravecord", "tags": ["meme", "drive", "loud"], "description": "Meme-tier overdriven mic, loud but level-safe." },
+      "params": { "tone_enabled": true, "hpf_hz": 100.0, "low_shelf_db": 6.0, "low_shelf_hz": 150.0, "mid_peak_db": 6.0, "mid_peak_hz": 2000.0, "drive_enabled": true, "drive_amount": 0.85, "drive_hardness": 0.9, "drive_mix": 0.85, "crush_enabled": true, "crush_bits": 9.0, "crush_downsample": 1, "crush_mix": 0.2, "output_gain_db": -5.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "school_intercom", "name": "School Intercom", "category": "Broadcast & Retro", "emoji": "🏫", "accent_color": "#b85d19", "author": "Gravecord", "tags": ["intercom", "pa", "hall"], "description": "Hallway PA bouncing off lockers." },
+      "params": { "tone_enabled": true, "hpf_hz": 450.0, "lpf_hz": 3500.0, "mid_peak_db": 4.0, "mid_peak_hz": 1700.0, "drive_enabled": true, "drive_amount": 0.3, "drive_hardness": 0.4, "drive_mix": 0.35, "echo_enabled": true, "echo_delay_ms": 70.0, "echo_feedback": 0.35, "echo_damping": 0.5, "echo_mix": 0.22, "reverb_enabled": true, "reverb_size": 0.55, "reverb_decay": 0.45, "reverb_damping": 0.5, "reverb_mix": 0.2, "output_gain_db": -1.5 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "airport_gate_pa", "name": "Airport Gate PA", "category": "Broadcast & Retro", "emoji": "🛫", "accent_color": "#0284a0", "author": "Gravecord", "tags": ["intercom", "pa", "echo"], "description": "Terminal announcement echoing across the hall." },
+      "params": { "tone_enabled": true, "hpf_hz": 350.0, "lpf_hz": 5000.0, "mid_peak_db": 3.0, "mid_peak_hz": 2200.0, "echo_enabled": true, "echo_delay_ms": 180.0, "echo_feedback": 0.3, "echo_damping": 0.6, "echo_mix": 0.18, "reverb_enabled": true, "reverb_size": 0.9, "reverb_decay": 0.65, "reverb_damping": 0.5, "reverb_mix": 0.35, "output_gain_db": -1.5 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "newsreel_1950s", "name": "1950s Newsreel", "category": "Broadcast & Retro", "emoji": "🗞️", "accent_color": "#78716a", "author": "Gravecord", "tags": ["vintage", "cinema", "broadcast"], "description": "Vintage cinema newsreel announcer." },
+      "params": { "tone_enabled": true, "hpf_hz": 300.0, "lpf_hz": 4000.0, "mid_peak_db": 4.0, "mid_peak_hz": 1500.0, "drive_enabled": true, "drive_amount": 0.35, "drive_hardness": 0.3, "drive_mix": 0.4, "crush_enabled": true, "crush_bits": 11.0, "crush_downsample": 2, "crush_mix": 0.15, "mod_enabled": true, "mod_rate_hz": 0.4, "mod_depth_ms": 0.8, "mod_base_delay_ms": 4.0, "mod_feedback": 0.0, "mod_mix": 0.15 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "numbers_station", "name": "Numbers Station", "category": "Broadcast & Retro", "emoji": "🔢", "accent_color": "#3f3f46", "author": "Gravecord", "tags": ["shortwave", "spooky", "radio"], "description": "Eerie shortwave numbers broadcast." },
+      "params": { "tone_enabled": true, "hpf_hz": 600.0, "lpf_hz": 2400.0, "crush_enabled": true, "crush_bits": 7.0, "crush_downsample": 4, "crush_mix": 0.35, "echo_enabled": true, "echo_delay_ms": 330.0, "echo_feedback": 0.3, "echo_damping": 0.6, "echo_mix": 0.2, "rhythm_enabled": true, "tremolo_rate_hz": 0.7, "tremolo_depth": 0.4, "output_gain_db": -1.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "baby_monitor", "name": "Baby Monitor", "category": "Broadcast & Retro", "emoji": "🍼", "accent_color": "#60a5fa", "author": "Gravecord", "tags": ["radio", "lofi", "grit"], "description": "Hissy nursery receiver with digital grit." },
+      "params": { "tone_enabled": true, "hpf_hz": 500.0, "lpf_hz": 2800.0, "mid_peak_db": 3.0, "mid_peak_hz": 2500.0, "mid_peak_q": 2.0, "drive_enabled": true, "drive_amount": 0.2, "drive_hardness": 0.3, "drive_mix": 0.3, "crush_enabled": true, "crush_bits": 6.0, "crush_downsample": 3, "crush_mix": 0.25 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "drive_in_speaker", "name": "Drive-In Speaker", "category": "Broadcast & Retro", "emoji": "🍿", "accent_color": "#dc6c1f", "author": "Gravecord", "tags": ["retro", "speaker", "slap"], "description": "Car-window movie speaker with tinny slap." },
+      "params": { "tone_enabled": true, "hpf_hz": 400.0, "lpf_hz": 3000.0, "mid_peak_db": 6.0, "mid_peak_hz": 1100.0, "mid_peak_q": 2.0, "drive_enabled": true, "drive_amount": 0.35, "drive_hardness": 0.45, "drive_mix": 0.45, "echo_enabled": true, "echo_delay_ms": 45.0, "echo_feedback": 0.25, "echo_damping": 0.5, "echo_mix": 0.2, "output_gain_db": -1.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "play_by_play", "name": "Play-by-Play Radio", "category": "Broadcast & Retro", "emoji": "⚾", "accent_color": "#22a55e", "author": "Gravecord", "tags": ["radio", "sports", "am"], "description": "Excited sports commentator on AM radio." },
+      "params": { "tone_enabled": true, "hpf_hz": 200.0, "lpf_hz": 6000.0, "mid_peak_db": 5.0, "mid_peak_hz": 2800.0, "mid_peak_q": 1.2, "drive_enabled": true, "drive_amount": 0.4, "drive_hardness": 0.35, "drive_mix": 0.5, "output_gain_db": -1.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "dial_up_modem", "name": "Dial-Up Modem", "category": "Broadcast & Retro", "emoji": "💾", "accent_color": "#0891a2", "author": "Gravecord", "tags": ["retro", "modem", "glitch"], "description": "Screechy 56k-era digital handshake voice." },
+      "params": { "tone_enabled": true, "hpf_hz": 500.0, "lpf_hz": 3500.0, "ring_enabled": true, "ring_freq_hz": 600.0, "ring_mix": 0.3, "crush_enabled": true, "crush_bits": 6.0, "crush_downsample": 5, "crush_mix": 0.45, "rhythm_enabled": true, "stutter_rate_hz": 10.0, "stutter_duty": 0.6, "stutter_depth": 0.3 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "shortwave_ham", "name": "Shortwave Ham", "category": "Broadcast & Retro", "emoji": "🌍", "accent_color": "#14b8a6", "author": "Gravecord", "tags": ["radio", "ham", "vintage"], "description": "Warbling long-distance ham radio." },
+      "params": { "tone_enabled": true, "hpf_hz": 450.0, "lpf_hz": 2700.0, "mid_peak_db": 4.0, "mid_peak_hz": 1600.0, "ring_enabled": true, "ring_freq_hz": 22.0, "ring_mix": 0.3, "crush_enabled": true, "crush_bits": 10.0, "crush_downsample": 3, "crush_mix": 0.2, "rhythm_enabled": true, "tremolo_rate_hz": 3.5, "tremolo_depth": 0.35 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "jukebox_1960s", "name": "1960s Jukebox", "category": "Broadcast & Retro", "emoji": "📀", "accent_color": "#c026d3", "author": "Gravecord", "tags": ["vintage", "warm", "reverb"], "description": "Warm diner jukebox with spring reverb." },
+      "params": { "tone_enabled": true, "hpf_hz": 120.0, "lpf_hz": 6500.0, "low_shelf_db": 3.0, "low_shelf_hz": 140.0, "mid_peak_db": 2.0, "mid_peak_hz": 1200.0, "drive_enabled": true, "drive_amount": 0.3, "drive_hardness": 0.25, "drive_mix": 0.35, "reverb_enabled": true, "reverb_size": 0.5, "reverb_decay": 0.35, "reverb_damping": 0.5, "reverb_mix": 0.18 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "toy_radio", "name": "Toy Radio", "category": "Broadcast & Retro", "emoji": "🎁", "accent_color": "#fb7185", "author": "Gravecord", "tags": ["radio", "tiny", "fun"], "description": "Plastic kids' walkie with a tiny speaker." },
+      "params": { "pitch_enabled": true, "pitch_semitones": 2.0, "tone_enabled": true, "hpf_hz": 900.0, "lpf_hz": 3000.0, "mid_peak_db": 5.0, "mid_peak_hz": 2000.0, "mid_peak_q": 3.0, "crush_enabled": true, "crush_bits": 7.0, "crush_downsample": 3, "crush_mix": 0.3 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "answering_machine", "name": "Answering Machine", "category": "Broadcast & Retro", "emoji": "📠", "accent_color": "#475580", "author": "Gravecord", "tags": ["tape", "phone", "retro"], "description": "Microcassette voicemail playback." },
+      "params": { "tone_enabled": true, "hpf_hz": 350.0, "lpf_hz": 3100.0, "mid_peak_db": 3.0, "mid_peak_hz": 1400.0, "drive_enabled": true, "drive_amount": 0.3, "drive_hardness": 0.35, "drive_mix": 0.35, "crush_enabled": true, "crush_bits": 9.0, "crush_downsample": 3, "crush_mix": 0.25, "mod_enabled": true, "mod_rate_hz": 1.2, "mod_depth_ms": 0.8, "mod_base_delay_ms": 3.0, "mod_feedback": 0.0, "mod_mix": 0.2 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "late_night_host", "name": "Late-Night Host", "category": "Space & Studio", "emoji": "🌙", "accent_color": "#1e3a8a", "author": "Gravecord", "tags": ["studio", "broadcast", "warm"], "description": "Velvety, close-mic radio host warmth." },
+      "params": { "tone_enabled": true, "hpf_hz": 60.0, "low_shelf_db": 5.0, "low_shelf_hz": 120.0, "mid_peak_db": -3.0, "mid_peak_hz": 400.0, "mid_peak_q": 0.8, "high_shelf_db": 2.0, "high_shelf_hz": 6000.0, "drive_enabled": true, "drive_amount": 0.15, "drive_hardness": 0.1, "drive_mix": 0.25 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "asmr_crisp", "name": "ASMR Crisp", "category": "Space & Studio", "emoji": "🎧", "accent_color": "#a855f7", "author": "Gravecord", "tags": ["asmr", "studio", "bright"], "description": "Ultra-detailed, breathy close-up whisper tone." },
+      "params": { "tone_enabled": true, "hpf_hz": 120.0, "low_shelf_db": -2.0, "low_shelf_hz": 150.0, "mid_peak_db": -2.0, "mid_peak_hz": 600.0, "high_shelf_db": 7.0, "high_shelf_hz": 7000.0, "reverb_enabled": true, "reverb_size": 0.25, "reverb_decay": 0.2, "reverb_damping": 0.6, "reverb_mix": 0.08, "output_gain_db": -1.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "arena_pa", "name": "Arena PA", "category": "Space & Studio", "emoji": "🔈", "accent_color": "#1d4ed0", "author": "Gravecord", "tags": ["stadium", "echo", "reverb"], "description": "Massive stadium speakers with long slapback." },
+      "params": { "tone_enabled": true, "hpf_hz": 250.0, "lpf_hz": 6000.0, "mid_peak_db": 3.0, "mid_peak_hz": 2000.0, "echo_enabled": true, "echo_delay_ms": 330.0, "echo_feedback": 0.38, "echo_damping": 0.55, "echo_mix": 0.3, "reverb_enabled": true, "reverb_size": 1.0, "reverb_decay": 0.78, "reverb_damping": 0.45, "reverb_mix": 0.42, "output_gain_db": -2.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "gothic_cathedral", "name": "Gothic Cathedral", "category": "Space & Studio", "emoji": "⛪", "accent_color": "#4c1d80", "author": "Gravecord", "tags": ["cathedral", "reverb", "space"], "description": "Vast stone nave with an endless tail." },
+      "params": { "tone_enabled": true, "low_shelf_db": 2.0, "low_shelf_hz": 150.0, "high_shelf_db": -2.0, "high_shelf_hz": 6000.0, "echo_enabled": true, "echo_delay_ms": 120.0, "echo_feedback": 0.2, "echo_damping": 0.6, "echo_mix": 0.1, "reverb_enabled": true, "reverb_size": 1.0, "reverb_decay": 0.84, "reverb_damping": 0.3, "reverb_mix": 0.55, "output_gain_db": -2.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "ice_cave", "name": "Ice Cave", "category": "Space & Studio", "emoji": "🧊", "accent_color": "#67e8f9", "author": "Gravecord", "tags": ["cave", "bright", "echo"], "description": "Bright, glassy echoes in frozen tunnels." },
+      "params": { "tone_enabled": true, "hpf_hz": 150.0, "high_shelf_db": 4.0, "high_shelf_hz": 8000.0, "echo_enabled": true, "echo_delay_ms": 210.0, "echo_feedback": 0.4, "echo_damping": 0.15, "echo_mix": 0.25, "reverb_enabled": true, "reverb_size": 0.85, "reverb_decay": 0.78, "reverb_damping": 0.12, "reverb_mix": 0.5, "output_gain_db": -2.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "ocean_floor", "name": "Ocean Floor", "category": "Space & Studio", "emoji": "🌊", "accent_color": "#0369c1", "author": "Gravecord", "tags": ["underwater", "deep", "ambient"], "description": "Muffled, swaying voice deep underwater." },
+      "params": { "tone_enabled": true, "lpf_hz": 1300.0, "low_shelf_db": 4.0, "low_shelf_hz": 120.0, "mod_enabled": true, "mod_rate_hz": 0.5, "mod_depth_ms": 5.0, "mod_base_delay_ms": 10.0, "mod_feedback": 0.3, "mod_mix": 0.5, "reverb_enabled": true, "reverb_size": 0.7, "reverb_decay": 0.6, "reverb_damping": 0.8, "reverb_mix": 0.35, "output_gain_db": -1.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "grand_canyon", "name": "Grand Canyon", "category": "Space & Studio", "emoji": "🦅", "accent_color": "#d97700", "author": "Gravecord", "tags": ["canyon", "echo", "space"], "description": "Long distant echoes across open rock." },
+      "params": { "tone_enabled": true, "hpf_hz": 100.0, "echo_enabled": true, "echo_delay_ms": 450.0, "echo_feedback": 0.5, "echo_damping": 0.55, "echo_mix": 0.38, "reverb_enabled": true, "reverb_size": 0.9, "reverb_decay": 0.5, "reverb_damping": 0.6, "reverb_mix": 0.2, "output_gain_db": -2.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "subway_tunnel", "name": "Subway Tunnel", "category": "Space & Studio", "emoji": "🚉", "accent_color": "#52526a", "author": "Gravecord", "tags": ["tunnel", "echo", "reverb"], "description": "Fluttery concrete tunnel reflections." },
+      "params": { "tone_enabled": true, "lpf_hz": 4500.0, "mid_peak_db": 3.0, "mid_peak_hz": 800.0, "echo_enabled": true, "echo_delay_ms": 35.0, "echo_feedback": 0.55, "echo_damping": 0.6, "echo_mix": 0.3, "reverb_enabled": true, "reverb_size": 0.75, "reverb_decay": 0.7, "reverb_damping": 0.65, "reverb_mix": 0.38, "output_gain_db": -2.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "dreamscape", "name": "Dreamscape", "category": "Space & Studio", "emoji": "💭", "accent_color": "#c084fc", "author": "Gravecord", "tags": ["dream", "reverb", "ambient"], "description": "Floating, chorused ambient haze." },
+      "params": { "tone_enabled": true, "high_shelf_db": 3.0, "high_shelf_hz": 7000.0, "mod_enabled": true, "mod_rate_hz": 0.35, "mod_depth_ms": 4.0, "mod_base_delay_ms": 12.0, "mod_feedback": 0.3, "mod_mix": 0.4, "reverb_enabled": true, "reverb_size": 1.0, "reverb_decay": 0.82, "reverb_damping": 0.35, "reverb_mix": 0.55, "output_gain_db": -2.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "opera_house", "name": "Opera House", "category": "Space & Studio", "emoji": "🎻", "accent_color": "#b45330", "author": "Gravecord", "tags": ["hall", "reverb", "classic"], "description": "Gilded hall with early reflections and presence." },
+      "params": { "tone_enabled": true, "mid_peak_db": 3.0, "mid_peak_hz": 2500.0, "mid_peak_q": 0.8, "echo_enabled": true, "echo_delay_ms": 60.0, "echo_feedback": 0.2, "echo_damping": 0.4, "echo_mix": 0.12, "reverb_enabled": true, "reverb_size": 0.98, "reverb_decay": 0.8, "reverb_damping": 0.32, "reverb_mix": 0.46, "output_gain_db": -1.5 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "smoky_jazz_club", "name": "Smoky Jazz Club", "category": "Space & Studio", "emoji": "🎷", "accent_color": "#78350f", "author": "Gravecord", "tags": ["club", "warm", "intimate"], "description": "Intimate low-ceiling club, warm and dark." },
+      "params": { "tone_enabled": true, "low_shelf_db": 3.0, "low_shelf_hz": 180.0, "mid_peak_db": 3.0, "mid_peak_hz": 1000.0, "high_shelf_db": -3.0, "high_shelf_hz": 7000.0, "drive_enabled": true, "drive_amount": 0.25, "drive_hardness": 0.25, "drive_mix": 0.3, "reverb_enabled": true, "reverb_size": 0.45, "reverb_decay": 0.5, "reverb_damping": 0.6, "reverb_mix": 0.3 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "bathroom_singer", "name": "Bathroom Singer", "category": "Space & Studio", "emoji": "🚿", "accent_color": "#22d3ee", "author": "Gravecord", "tags": ["room", "bright", "reverb"], "description": "Tiled shower with bright, tight reflections." },
+      "params": { "tone_enabled": true, "high_shelf_db": 3.0, "high_shelf_hz": 5000.0, "echo_enabled": true, "echo_delay_ms": 22.0, "echo_feedback": 0.3, "echo_damping": 0.2, "echo_mix": 0.15, "reverb_enabled": true, "reverb_size": 0.3, "reverb_decay": 0.7, "reverb_damping": 0.15, "reverb_mix": 0.4, "output_gain_db": -1.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "tiny_closet", "name": "Tiny Closet", "category": "Space & Studio", "emoji": "🚪", "accent_color": "#a16230", "author": "Gravecord", "tags": ["room", "boxy", "studio"], "description": "Boxy, cramped room tone." },
+      "params": { "tone_enabled": true, "lpf_hz": 5000.0, "mid_peak_db": 4.0, "mid_peak_hz": 500.0, "mid_peak_q": 1.5, "reverb_enabled": true, "reverb_size": 0.2, "reverb_decay": 0.35, "reverb_damping": 0.85, "reverb_mix": 0.3 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "parking_garage", "name": "Parking Garage", "category": "Space & Studio", "emoji": "🅿️", "accent_color": "#57534e", "author": "Gravecord", "tags": ["garage", "concrete", "reverb"], "description": "Concrete multi-storey slap and wash." },
+      "params": { "tone_enabled": true, "hpf_hz": 120.0, "mid_peak_db": 2.0, "mid_peak_hz": 1200.0, "echo_enabled": true, "echo_delay_ms": 85.0, "echo_feedback": 0.45, "echo_damping": 0.5, "echo_mix": 0.25, "reverb_enabled": true, "reverb_size": 0.8, "reverb_decay": 0.75, "reverb_damping": 0.5, "reverb_mix": 0.42, "output_gain_db": -2.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "alpine_valley", "name": "Alpine Valley", "category": "Space & Studio", "emoji": "🏔️", "accent_color": "#0ea5d9", "author": "Gravecord", "tags": ["mountain", "echo", "air"], "description": "Crisp mountain air with a far yodel echo." },
+      "params": { "tone_enabled": true, "high_shelf_db": 2.0, "high_shelf_hz": 6000.0, "echo_enabled": true, "echo_delay_ms": 400.0, "echo_feedback": 0.42, "echo_damping": 0.4, "echo_mix": 0.32, "reverb_enabled": true, "reverb_size": 0.6, "reverb_decay": 0.35, "reverb_damping": 0.4, "reverb_mix": 0.12, "output_gain_db": -1.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "orbital_station", "name": "Orbital Station", "category": "Space & Studio", "emoji": "🛰️", "accent_color": "#3b82e6", "author": "Gravecord", "tags": ["space", "metal", "reverb"], "description": "Metallic space-station module ambience." },
+      "params": { "tone_enabled": true, "hpf_hz": 200.0, "high_shelf_db": 3.0, "high_shelf_hz": 6000.0, "robot_enabled": true, "robot_freq_hz": 310.0, "robot_resonance": 0.35, "robot_damping": 0.6, "robot_mix": 0.15, "mod_enabled": true, "mod_rate_hz": 0.2, "mod_depth_ms": 1.0, "mod_base_delay_ms": 5.0, "mod_feedback": 0.2, "mod_mix": 0.15, "reverb_enabled": true, "reverb_size": 0.65, "reverb_decay": 0.6, "reverb_damping": 0.3, "reverb_mix": 0.3 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "zero_g_void", "name": "Zero-G Void", "category": "Space & Studio", "emoji": "🌠", "accent_color": "#1e1b4b", "author": "Gravecord", "tags": ["space", "ambient", "dream"], "description": "Weightless, swirling deep-space float." },
+      "params": { "tone_enabled": true, "hpf_hz": 300.0, "mod_enabled": true, "mod_rate_hz": 0.15, "mod_depth_ms": 6.0, "mod_base_delay_ms": 18.0, "mod_feedback": 0.5, "mod_mix": 0.35, "reverb_enabled": true, "reverb_size": 1.0, "reverb_decay": 0.84, "reverb_damping": 0.2, "reverb_mix": 0.6, "output_gain_db": 0.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "vocal_booth_pro", "name": "Vocal Booth Pro", "category": "Space & Studio", "emoji": "🎚️", "accent_color": "#34d399", "author": "Gravecord", "tags": ["studio", "vocal", "clean"], "description": "Polished, upfront studio vocal chain." },
+      "params": { "tone_enabled": true, "hpf_hz": 90.0, "low_shelf_db": 3.0, "low_shelf_hz": 150.0, "mid_peak_db": 4.0, "mid_peak_hz": 3000.0, "mid_peak_q": 1.2, "high_shelf_db": 5.0, "high_shelf_hz": 10000.0, "drive_enabled": true, "drive_amount": 0.12, "drive_hardness": 0.1, "drive_mix": 0.2, "reverb_enabled": true, "reverb_size": 0.25, "reverb_decay": 0.25, "reverb_damping": 0.7, "reverb_mix": 0.07, "output_gain_db": -1.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "rock_concert_stage", "name": "Rock Concert Stage", "category": "Space & Studio", "emoji": "🎸", "accent_color": "#e11d60", "author": "Gravecord", "tags": ["concert", "stage", "live"], "description": "Live stage vocal in a roaring venue." },
+      "params": { "tone_enabled": true, "low_shelf_db": 3.0, "low_shelf_hz": 100.0, "high_shelf_db": 2.0, "high_shelf_hz": 5000.0, "drive_enabled": true, "drive_amount": 0.3, "drive_hardness": 0.3, "drive_mix": 0.3, "echo_enabled": true, "echo_delay_ms": 280.0, "echo_feedback": 0.3, "echo_damping": 0.6, "echo_mix": 0.2, "reverb_enabled": true, "reverb_size": 1.0, "reverb_decay": 0.7, "reverb_damping": 0.5, "reverb_mix": 0.4, "output_gain_db": -2.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "enchanted_forest", "name": "Enchanted Forest", "category": "Space & Studio", "emoji": "🌲", "accent_color": "#166534", "author": "Gravecord", "tags": ["nature", "echo", "ambient"], "description": "Airy woodland ambience with sparkling echoes." },
+      "params": { "tone_enabled": true, "hpf_hz": 120.0, "high_shelf_db": 3.0, "high_shelf_hz": 8000.0, "mod_enabled": true, "mod_rate_hz": 1.0, "mod_depth_ms": 1.0, "mod_base_delay_ms": 6.0, "mod_feedback": 0.1, "mod_mix": 0.2, "echo_enabled": true, "echo_delay_ms": 260.0, "echo_feedback": 0.25, "echo_damping": 0.3, "echo_mix": 0.18, "reverb_enabled": true, "reverb_size": 0.7, "reverb_decay": 0.55, "reverb_damping": 0.25, "reverb_mix": 0.3 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "pharaoh_tomb", "name": "Pharaoh Tomb", "category": "Space & Studio", "emoji": "🏺", "accent_color": "#a16200", "author": "Gravecord", "tags": ["cave", "stone", "dark"], "description": "Dusty sealed chamber with heavy stone reverb." },
+      "params": { "pitch_enabled": true, "pitch_semitones": -1.0, "tone_enabled": true, "lpf_hz": 3500.0, "low_shelf_db": 3.0, "low_shelf_hz": 150.0, "echo_enabled": true, "echo_delay_ms": 170.0, "echo_feedback": 0.35, "echo_damping": 0.7, "echo_mix": 0.22, "reverb_enabled": true, "reverb_size": 0.9, "reverb_decay": 0.8, "reverb_damping": 0.7, "reverb_mix": 0.45, "output_gain_db": -2.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "sewer_pipe", "name": "Sewer Pipe", "category": "Space & Studio", "emoji": "🕳️", "accent_color": "#3f4f46", "author": "Gravecord", "tags": ["tunnel", "metal", "echo"], "description": "Resonant metal pipe with dripping reflections." },
+      "params": { "tone_enabled": true, "hpf_hz": 150.0, "lpf_hz": 4000.0, "robot_enabled": true, "robot_freq_hz": 210.0, "robot_resonance": 0.6, "robot_damping": 0.5, "robot_mix": 0.35, "echo_enabled": true, "echo_delay_ms": 40.0, "echo_feedback": 0.45, "echo_damping": 0.6, "echo_mix": 0.25, "reverb_enabled": true, "reverb_size": 0.55, "reverb_decay": 0.7, "reverb_damping": 0.6, "reverb_mix": 0.4, "output_gain_db": 1.0 }
+    },
+    {
+      "schema_version": 1,
+      "meta": { "id": "glass_dome", "name": "Glass Dome", "category": "Space & Studio", "emoji": "🔮", "accent_color": "#818cf8", "author": "Gravecord", "tags": ["atrium", "bright", "reverb"], "description": "Shimmering glass atrium with bright sparkle." },
+      "params": { "tone_enabled": true, "low_shelf_db": -2.0, "low_shelf_hz": 150.0, "high_shelf_db": 4.0, "high_shelf_hz": 9000.0, "mod_enabled": true, "mod_rate_hz": 2.5, "mod_depth_ms": 0.8, "mod_base_delay_ms": 4.0, "mod_feedback": 0.3, "mod_mix": 0.2, "reverb_enabled": true, "reverb_size": 0.7, "reverb_decay": 0.74, "reverb_damping": 0.1, "reverb_mix": 0.42, "output_gain_db": -1.5 }
     }
   ]
 }
