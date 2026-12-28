@@ -1,0 +1,280 @@
+name: Sign Setup from Portable Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag (e.g. v0.7.1 or build-20261227)'
+        required: true
+        type: string
+      channel:
+        description: 'Release channel for the signed update manifest'
+        required: false
+        type: choice
+        default: stable
+        options:
+          - stable
+          - nightly
+
+permissions:
+  contents: write
+
+jobs:
+  sign-and-upload-setup:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check fork signing secret readiness
+        shell: pwsh
+        env:
+          FORK_KEY: ${{ secrets.GRAVECORD_FORK_RELEASE_SIGNING_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:FORK_KEY)) {
+            throw "Missing required CI secret: GRAVECORD_FORK_RELEASE_SIGNING_KEY"
+          }
+          if ($env:FORK_KEY.Trim().Length -ne 64) {
+            throw "GRAVECORD_FORK_RELEASE_SIGNING_KEY must be exactly 64 hex characters."
+          }
+          Write-Host "Fork signing secret is present and well-formed."
+
+      - name: Resolve and checkout target tag
+        shell: pwsh
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          INPUT_CHANNEL: ${{ github.event.inputs.channel }}
+        run: |
+          $tag = ($env:INPUT_TAG).Trim()
+          $channel = if ([string]::IsNullOrWhiteSpace($env:INPUT_CHANNEL)) { 'stable' } else { ($env:INPUT_CHANNEL).Trim() }
+          if (-not $tag -or $tag -eq 'main' -or $tag -notmatch '^(v\d+\.\d+\.\d+|build-[A-Za-z0-9._-]+)$') {
+            throw "Invalid release tag '$tag'. Expected vX.Y.Z or build-* (never main)."
+          }
+          if ($channel -ne 'stable' -and $channel -ne 'nightly') {
+            throw "Invalid channel '$channel'. Expected stable or nightly."
+          }
+          git fetch origin --tags
+          if ($LASTEXITCODE -ne 0) { throw "git fetch origin --tags failed" }
+          $commit = (git rev-parse --verify "refs/tags/$tag^{commit}").Trim()
+          if ($LASTEXITCODE -ne 0 -or -not $commit) {
+            throw "Tag '$tag' does not exist in this repository."
+          }
+          git checkout --detach "$commit"
+          if ($LASTEXITCODE -ne 0) { throw "Failed to checkout tag commit '$commit'" }
+
+          $pkgVersion = ""
+          $cargoToml = Get-Content "app/Cargo.toml" -Raw
+          if ($cargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
+            $pkgVersion = $Matches[1]
+          }
+          if (-not $pkgVersion) { throw "No version found in app/Cargo.toml" }
+          if ($tag -match '^v(\d+\.\d+\.\d+)$') {
+            $expected = $Matches[1]
+            if ($pkgVersion -ne $expected) {
+              throw "app/Cargo.toml version '$pkgVersion' does not match stable tag '$tag'."
+            }
+          }
+          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RELEASE_VERSION=$pkgVersion" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RELEASE_CHANNEL=$channel" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Validated release tag: $tag (version=$pkgVersion, channel=$channel, HEAD=$commit)"
+
+      - name: Download and verify existing portable ZIP from release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          $incomingDir = "dist\incoming"
+          $portableDir = "dist\Gravecord-windows-x64-portable"
+          if (Test-Path $incomingDir) { Remove-Item $incomingDir -Recurse -Force }
+          if (Test-Path $portableDir) { Remove-Item $portableDir -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $incomingDir | Out-Null
+          New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
+
+          gh release download $env:RELEASE_TAG `
+            --repo $env:REPO `
+            --pattern "Gravecord-windows-x64-portable.zip" `
+            --pattern "SHA256SUMS.txt" `
+            --dir $incomingDir `
+            --clobber
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download portable assets from release $($env:RELEASE_TAG)" }
+
+          $zipPath = Join-Path $incomingDir "Gravecord-windows-x64-portable.zip"
+          $sumsPath = Join-Path $incomingDir "SHA256SUMS.txt"
+          if (-not (Test-Path $zipPath) -or -not (Test-Path $sumsPath)) {
+            throw "Missing Gravecord-windows-x64-portable.zip or SHA256SUMS.txt in release $($env:RELEASE_TAG)"
+          }
+
+          $zipHash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $sums = Get-Content $sumsPath
+          if (-not ($sums -contains "$zipHash  Gravecord-windows-x64-portable.zip")) {
+            throw "Portable zip SHA-256 ($zipHash) does not match SHA256SUMS.txt in release $($env:RELEASE_TAG)"
+          }
+
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $resolvedZip = (Resolve-Path $zipPath).Path
+          $resolvedDir = (Resolve-Path $portableDir).Path
+          [System.IO.Compression.ZipFile]::ExtractToDirectory($resolvedZip, $resolvedDir)
+
+          $appExe = Join-Path $portableDir "gravecord.exe"
+          if (-not (Test-Path $appExe)) {
+            throw "Extracted portable archive is missing gravecord.exe"
+          }
+          $appHash = (Get-FileHash $appExe -Algorithm SHA256).Hash.ToLowerInvariant()
+
+          foreach ($line in $sums) {
+            if ($line -match '^([0-9a-fA-F]{64})\s+\*?gravecord\.exe$') {
+              $expectedExeHash = $Matches[1].ToLowerInvariant()
+              if ($appHash -ne $expectedExeHash) {
+                throw "Extracted gravecord.exe SHA-256 ($appHash) does not match SHA256SUMS.txt ($expectedExeHash)"
+              }
+            }
+          }
+
+          "APP_EXE_SHA256=$appHash" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "PORTABLE_ZIP_SHA256=$zipHash" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Verified existing portable release assets:"
+          Write-Host "  Gravecord-windows-x64-portable.zip : $zipHash"
+          Write-Host "  gravecord.exe                      : $appHash"
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache vendored GPUI (pinned Zed commit + patch hash)
+        id: zed_cache
+        uses: actions/cache@v4
+        with:
+          path: vendor/zed
+          key: zed-${{ runner.os }}-b5cd310b3b54dfc659fcc06453e6358843dfe216-${{ hashFiles('patches/gpui.patch') }}
+
+      - name: Prepare vendored GPUI (pinned Zed commit + patch)
+        if: steps.zed_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          rm -rf vendor/zed
+          git init vendor/zed
+          git -C vendor/zed remote add origin https://github.com/zed-industries/zed
+          git -C vendor/zed fetch --depth 1 origin b5cd310b3b54dfc659fcc06453e6358843dfe216
+          git -C vendor/zed checkout FETCH_HEAD
+          git -C vendor/zed apply "$GITHUB_WORKSPACE/patches/gpui.patch"
+          test "$(git -C vendor/zed rev-parse HEAD)" = "b5cd310b3b54dfc659fcc06453e6358843dfe216"
+
+      - name: Verify vendored GPUI tree
+        shell: bash
+        run: |
+          test "$(git -C vendor/zed rev-parse HEAD)" = "b5cd310b3b54dfc659fcc06453e6358843dfe216"
+          test -f vendor/zed/crates/gpui/Cargo.toml
+
+      - name: Cache Cargo registry and git dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-deps-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-deps-${{ runner.os }}-
+
+      - name: Build static-CRT setup stub
+        shell: pwsh
+        run: |
+          $env:RUSTFLAGS = "-C target-feature=+crt-static"
+          cargo +stable build -p dc-setup --release --locked --target-dir target/setup-stub
+          if ($LASTEXITCODE -ne 0) { throw "Setup stub build failed ($LASTEXITCODE)" }
+          if (-not (Test-Path "target\setup-stub\release\gravecord-setup.exe")) {
+            throw "Missing target\setup-stub\release\gravecord-setup.exe"
+          }
+
+      - name: Package and sign Windows Setup reusing published gravecord.exe
+        shell: pwsh
+        env:
+          GRAVECORD_FORK_RELEASE_SIGNING_KEY: ${{ secrets.GRAVECORD_FORK_RELEASE_SIGNING_KEY }}
+        run: |
+          cargo +stable run -p xtask --locked -- package --fork-ci `
+            --prebuilt-app dist\Gravecord-windows-x64-portable\gravecord.exe `
+            --stub target\setup-stub\release\gravecord-setup.exe `
+            --runtime-dir dist\Gravecord-windows-x64-portable `
+            --out dist\gravecord-setup.exe `
+            --version $env:RELEASE_VERSION `
+            --channel $env:RELEASE_CHANNEL
+          if ($LASTEXITCODE -ne 0) { throw "Fork CI setup packaging failed ($LASTEXITCODE)" }
+
+      - name: Verify signed setup and write unified SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          cargo +stable run -p xtask --locked -- package --verify-setup `
+            dist\gravecord-setup.exe `
+            --version $env:RELEASE_VERSION `
+            --channel $env:RELEASE_CHANNEL `
+            --expected-exe-sha256 $env:APP_EXE_SHA256
+          if ($LASTEXITCODE -ne 0) { throw "Setup verification failed ($LASTEXITCODE)" }
+
+          $setupHash = (Get-FileHash "dist\gravecord-setup.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $zipHash = $env:PORTABLE_ZIP_SHA256.ToLowerInvariant()
+          @(
+            "$setupHash  gravecord-setup.exe"
+            "$zipHash  Gravecord-windows-x64-portable.zip"
+          ) | Set-Content -Path "dist\SHA256SUMS.txt" -Encoding ASCII
+
+          Write-Host "Prepared signed setup and unified SHA256SUMS.txt:"
+          Write-Host "  gravecord-setup.exe                : $setupHash"
+          Write-Host "  Gravecord-windows-x64-portable.zip : $zipHash"
+          Write-Host "  embedded gravecord.exe             : $($env:APP_EXE_SHA256)"
+
+      - name: Upload signed setup and updated SHA256SUMS.txt to existing release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh release upload $env:RELEASE_TAG `
+            dist/gravecord-setup.exe `
+            dist/SHA256SUMS.txt `
+            --repo $env:REPO `
+            --clobber
+          if ($LASTEXITCODE -ne 0) { throw "Failed to upload setup assets to release $($env:RELEASE_TAG)" }
+
+      - name: Verify live published release assets end-to-end
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          $verifyDir = Join-Path $env:RUNNER_TEMP "gc-release-verify"
+          if (Test-Path $verifyDir) { Remove-Item $verifyDir -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $verifyDir | Out-Null
+
+          gh release download $env:RELEASE_TAG `
+            --repo $env:REPO `
+            --pattern "gravecord-setup.exe" `
+            --pattern "Gravecord-windows-x64-portable.zip" `
+            --pattern "SHA256SUMS.txt" `
+            --dir $verifyDir `
+            --clobber
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download published release assets" }
+
+          $sums = Get-Content (Join-Path $verifyDir "SHA256SUMS.txt")
+          if ($sums.Count -ne 2) {
+            throw "Expected exactly 2 lines in SHA256SUMS.txt, found $($sums.Count)"
+          }
+          foreach ($file in @("gravecord-setup.exe", "Gravecord-windows-x64-portable.zip")) {
+            $full = Join-Path $verifyDir $file
+            if (-not (Test-Path $full) -or (Get-Item $full).Length -le 0) {
+              throw "Published asset missing or empty: $file"
+            }
+            $hash = (Get-FileHash $full -Algorithm SHA256).Hash.ToLowerInvariant()
+            if (-not ($sums -contains "$hash  $file")) {
+              throw "Published asset hash mismatch for $file ($hash)"
+            }
+            Write-Host "Verified published asset: $file ($hash, $((Get-Item $full).Length) bytes)"
+          }
+
+          cargo +stable run -p xtask --locked -- package --verify-setup `
+            (Join-Path $verifyDir "gravecord-setup.exe") `
+            --version $env:RELEASE_VERSION `
+            --channel $env:RELEASE_CHANNEL `
+            --expected-exe-sha256 $env:APP_EXE_SHA256
+          if ($LASTEXITCODE -ne 0) { throw "Downloaded setup verification failed ($LASTEXITCODE)" }
